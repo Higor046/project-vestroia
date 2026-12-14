@@ -56,6 +56,8 @@ namespace vestroia
         bool followFps = true;    // audio follows the video frame rate
         bool closeOnPlay = true;  // launcher closes when the game starts
         int language = 0;         // 0 auto, 1 Portuguese, 2 English
+        int icons = 0;            // button icons: 0 auto (controller in use), 1 Xbox, 2 PlayStation
+        bool mergePads = true;    // every controller drives player 1 (no double input with DS4Windows)
     };
     fs::path SettingsPath();
     Settings LoadSettings();

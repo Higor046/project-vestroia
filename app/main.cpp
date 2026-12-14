@@ -6,6 +6,8 @@
 #include "../runtime/xenia_glue/xe_glue.h"
 #include "../runtime/gpu/gpu.h"
 #include "first_run.h"
+#include "gamepad.h"
+#include "vestroia.h"
 
 #include <chrono>
 #include <csignal>
@@ -195,6 +197,12 @@ int main(int argc, char** argv)
 
     LogOpen(logPath);
     LogSystemInfo(gpu::UseNative() ? "native" : "xenia");
+    {
+        // Controllers (Xbox, DualShock 4, DualSense...) through SDL3; settings.ini [input] merge_pads.
+        vestroia::Settings settings = vestroia::LoadSettings();
+        vestroia::pad::SetLogCallback([](const char* text) { LOGI("%s", text); });
+        vestroia::pad::Start(settings.mergePads);
+    }
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
     SymInitialize(GetCurrentProcess(), nullptr, TRUE);
     // Last in the chain: xe::Memory's handler must see (and resolve) GPU write-watch faults first.

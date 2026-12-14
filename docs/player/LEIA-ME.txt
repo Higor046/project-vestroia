@@ -15,9 +15,10 @@ REQUISITOS
 - Placa de vídeo com DirectX 12 (driver atualizado)
 - Processador com AVX (praticamente qualquer um de 2011 em diante)
 - ~3,5 GB livres para os arquivos do jogo
-- Controle de Xbox (ou outro controle XInput). O teclado ainda NÃO controla o jogo.
-  Controle de PlayStation/Switch: use o Steam Input ou o DS4Windows para ele aparecer como
-  controle de Xbox.
+- Um controle: Xbox, PS4 (DualShock 4) ou PS5 (DualSense), por USB ou Bluetooth - os de
+  PlayStation funcionam direto, sem DS4Windows (se você usa DS4Windows/Steam Input, também
+  funciona). Nas Opções do launcher dá para escolher os ícones dos botões (Xbox ou PlayStation;
+  no automático segue o controle em uso). O teclado ainda NÃO controla o jogo.
 
 
 INSTALAÇÃO

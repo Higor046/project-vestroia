@@ -16,6 +16,7 @@
 #include <windows.h>
 #include <objidl.h>
 #include <xinput.h>
+#include "gamepad.h"
 using std::max;
 using std::min;
 #include <gdiplus.h>
@@ -585,15 +586,12 @@ namespace rt
             {
                 WORD buttons = 0;
                 SHORT lx = 0, ly = 0;
-                for (DWORD i = 0; i < 4; i++)
+                vestroia::pad::State st; // every controller (Xbox, DualShock 4, DualSense...)
+                if (vestroia::pad::GetMerged(st))
                 {
-                    XINPUT_STATE st;
-                    if (XInputGetState(i, &st) == ERROR_SUCCESS)
-                    {
-                        buttons |= st.Gamepad.wButtons;
-                        if (std::abs(st.Gamepad.sThumbLX) > std::abs(lx)) lx = st.Gamepad.sThumbLX;
-                        if (std::abs(st.Gamepad.sThumbLY) > std::abs(ly)) ly = st.Gamepad.sThumbLY;
-                    }
+                    buttons = st.buttons;
+                    lx = st.lx;
+                    ly = st.ly;
                 }
                 if (lx > 16000) buttons |= XINPUT_GAMEPAD_DPAD_RIGHT;
                 if (lx < -16000) buttons |= XINPUT_GAMEPAD_DPAD_LEFT;

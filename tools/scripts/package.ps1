@@ -48,7 +48,8 @@ $sections = @(
     @{ Title = "xxHash"; File = "tools\XenosRecomp\thirdparty\xxHash\LICENSE" },
     @{ Title = "{fmt}"; File = "tools\XenosRecomp\thirdparty\fmt\LICENSE" },
     @{ Title = "Dear ImGui (launcher and in-game menu UI)"; File = "third_party\imgui\LICENSE.txt" },
-    @{ Title = "miniz (bug report zip)"; File = "third_party\miniz\LICENSE" }
+    @{ Title = "miniz (bug report zip)"; File = "third_party\miniz\LICENSE" },
+    @{ Title = "SDL3 (controllers: Xbox, DualShock 4, DualSense...)"; File = "third_party\SDL\LICENSE.txt" }
 )
 $text = @"
 THIRD-PARTY NOTICES - Project Vestroia (Bakugan: Battle Brawlers PC recompilation)

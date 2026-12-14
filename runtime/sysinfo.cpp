@@ -121,14 +121,7 @@ namespace rt
         UINT dpi = GetDpiForSystem();
         LOGI("dpi scale: %u%%", dpi * 100 / 96);
 
-        std::string pads;
-        for (DWORD i = 0; i < 4; i++)
-        {
-            XINPUT_STATE st;
-            if (XInputGetState(i, &st) == ERROR_SUCCESS)
-                pads += (pads.empty() ? "" : ", ") + std::to_string(i);
-        }
-        LOGI("controllers (XInput): %s", pads.empty() ? "none" : pads.c_str());
+        // Controllers are logged by the pad thread (vestroia::pad) once SDL has enumerated them.
 
         ULARGE_INTEGER freeBytes = {};
         wchar_t exe[MAX_PATH];

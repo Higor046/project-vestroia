@@ -15,8 +15,10 @@ REQUIREMENTS
 - DirectX 12 graphics card (up-to-date driver)
 - CPU with AVX (practically any from 2011 on)
 - ~3.5 GB free for the game files
-- Xbox controller (or another XInput controller). The keyboard does NOT control the game yet.
-  PlayStation/Switch controllers: use Steam Input or DS4Windows so they show up as an Xbox pad.
+- A controller: Xbox, PS4 (DualShock 4) or PS5 (DualSense), over USB or Bluetooth - PlayStation
+  pads work directly, no DS4Windows needed (DS4Windows/Steam Input also work). The launcher's
+  Options pick the button icons (Xbox or PlayStation; automatic follows the controller in use).
+  The keyboard does NOT control the game yet.
 
 
 SETUP

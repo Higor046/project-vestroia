@@ -46,7 +46,8 @@ Nunca versionar: `game/`, `ppc/`, `shaders_pc/`, `config/image.bin`, saves, buil
 
 ## Créditos
 XenonRecomp / XenosRecomp (hedge-dev, MIT) · Xenia (BSD 3-Clause; referência e parte da lógica de
-layout de texturas) · FFmpeg (LGPL v3) · DirectX Shader Compiler (Microsoft) · xxHash, {fmt}.
+layout de texturas) · FFmpeg (LGPL v3) · DirectX Shader Compiler (Microsoft) · xxHash, {fmt} ·
+Dear ImGui (MIT) · miniz (MIT) · SDL3 (zlib; controles Xbox, DualShock 4 e DualSense nativos).
 
 *Bakugan* é marca registrada de seus respectivos donos. Projeto de fãs, sem afiliação com Activision,
 Spin Master ou Sega Toys.

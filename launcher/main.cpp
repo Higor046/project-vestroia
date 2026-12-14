@@ -4,6 +4,10 @@
 //   ProjectVestroia.exe --extract-iso <iso> <dir>   extraction only (setup scripts), exit code 0/1
 //   ProjectVestroia.exe --report <out.txt> <description> [--saves]   builds the report zip, writes its path to out.txt
 //   ProjectVestroia.exe --page <home|install|options|report>   opens on that page
+// Controllers (Xbox, DualShock 4, DualSense...) come through vestroia::pad (SDL3), read only while
+// the launcher window has the focus.
+#include "gamepad.h"
+#include "pad_glyphs.h"
 #include "vestroia.h"
 #include "resource.h"
 
@@ -256,6 +260,54 @@ namespace
         }
     }
 
+    // ---- controller -> ImGui (the Win32 backend's XInput path is compiled out) ----
+    pad::State g_padPrev;
+    bool g_padStart = false, g_padBack = false; // pressed this frame
+    bool g_padConnected = false;
+
+    void FeedGamepad()
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        pad::State s;
+        g_padConnected = pad::GetMerged(s);
+        if (GetForegroundWindow() != g_hwnd)
+            s = pad::State{};
+        if (g_padConnected)
+            io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+        else
+            io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+        auto key = [&](ImGuiKey k, uint16_t bit) {
+            bool now = (s.buttons & bit) != 0, was = (g_padPrev.buttons & bit) != 0;
+            if (now != was)
+                io.AddKeyEvent(k, now);
+        };
+        key(ImGuiKey_GamepadFaceDown, pad::kA);
+        key(ImGuiKey_GamepadFaceRight, pad::kB);
+        key(ImGuiKey_GamepadFaceLeft, pad::kX);
+        key(ImGuiKey_GamepadFaceUp, pad::kY);
+        key(ImGuiKey_GamepadDpadUp, pad::kDpadUp);
+        key(ImGuiKey_GamepadDpadDown, pad::kDpadDown);
+        key(ImGuiKey_GamepadDpadLeft, pad::kDpadLeft);
+        key(ImGuiKey_GamepadDpadRight, pad::kDpadRight);
+        key(ImGuiKey_GamepadStart, pad::kStart);
+        key(ImGuiKey_GamepadBack, pad::kBack);
+        key(ImGuiKey_GamepadL1, pad::kLeftShoulder);
+        key(ImGuiKey_GamepadR1, pad::kRightShoulder);
+        auto analog = [&](ImGuiKey k, float v) {
+            v = std::clamp((v - 0.3f) / 0.6f, 0.0f, 1.0f);
+            io.AddKeyAnalogEvent(k, v > 0.1f, v);
+        };
+        analog(ImGuiKey_GamepadLStickLeft, -s.lx / 32767.0f);
+        analog(ImGuiKey_GamepadLStickRight, s.lx / 32767.0f);
+        analog(ImGuiKey_GamepadLStickUp, s.ly / 32767.0f);
+        analog(ImGuiKey_GamepadLStickDown, -s.ly / 32767.0f);
+        g_padStart = (s.buttons & pad::kStart) && !(g_padPrev.buttons & pad::kStart);
+        g_padBack = (s.buttons & pad::kB) && !(g_padPrev.buttons & pad::kB);
+        g_padPrev = s;
+    }
+
+    bool PsIcons() { return glyph::PlayStation(g_settings.icons); }
+
     // ---- install ----
     struct Install
     {
@@ -303,7 +355,7 @@ namespace
         Heading(T("Bem-vindo, Brawler!", "Welcome, Brawler!"));
         Paragraph(T("Bakugan: Battle Brawlers (Xbox 360) rodando nativo no PC.", "Bakugan: Battle Brawlers (Xbox 360) running natively on PC."), kMuted);
         ImGui::Spacing();
-        ImGui::BeginChild("status", ImVec2(0, 150 * g_dpi), ImGuiChildFlags_None);
+        ImGui::BeginChild("status", ImVec2(0, 185 * g_dpi), ImGuiChildFlags_None);
         ImGui::PushFont(g_fontBold, 0.0f);
         ImGui::TextUnformatted(T("Estado", "Status"));
         ImGui::PopFont();
@@ -324,6 +376,12 @@ namespace
         }
         if (!g_root.empty())
             ImGui::TextColored(kMuted, "%s", (std::string(T("Pasta: ", "Folder: ")) + Narrow(g_root.wstring())).c_str());
+        std::string pads = pad::Describe();
+        if (g_padConnected && !pads.empty())
+            ImGui::TextColored(kMuted, "%s", (std::string(T("Controle: ", "Controller: ")) + pads).c_str());
+        else
+            ImGui::TextColored(kMuted, "%s", T("Nenhum controle conectado (Xbox, PS4 e PS5 funcionam por USB ou Bluetooth).",
+                                               "No controller connected (Xbox, PS4 and PS5 pads work over USB or Bluetooth)."));
         ImGui::EndChild();
         ImGui::Spacing();
         bool installed = g_version == Version::Ok || g_version == Version::Mismatch;
@@ -427,6 +485,36 @@ namespace
         changed |= ImGui::SliderInt(T("Volume", "Volume"), &g_settings.volume, 0, 100, "%d%%");
         changed |= ImGui::Checkbox(T("Áudio acompanha o FPS (sem cortes quando o jogo fica lento)", "Audio follows the frame rate (no gaps when the game slows down)"),
                                    &g_settings.followFps);
+        ImGui::Spacing();
+        ImGui::PushFont(g_fontBold, 0.0f);
+        ImGui::TextUnformatted(T("Controles", "Controllers"));
+        ImGui::PopFont();
+        const char* iconNames[] = { T("Automático (pelo controle em uso)", "Automatic (controller in use)"), "Xbox (A B X Y)", "PlayStation" };
+        ImGui::SetNextItemWidth(320 * g_dpi);
+        changed |= ImGui::Combo(T("Ícones dos botões (launcher e jogo)", "Button icons (launcher and game)"), &g_settings.icons, iconNames, 3);
+        {
+            bool ps = PsIcons();
+            float r = 13 * g_dpi;
+            ImGui::TextColored(kMuted, "%s", T("Agora:", "Now:"));
+            ImGui::SameLine();
+            const glyph::Button order[] = { glyph::Button::South, glyph::Button::East, glyph::Button::West, glyph::Button::North };
+            for (glyph::Button b : order)
+            {
+                glyph::Hint(b, "", ps, r, g_fontBold);
+                ImGui::SameLine(0, 4 * g_dpi);
+            }
+            glyph::Hint(glyph::Button::Start, "", ps, r, g_fontBold);
+        }
+        if (ImGui::Checkbox(T("Todos os controles comandam o jogador 1 (recomendado)", "Every controller drives player 1 (recommended)"),
+                            &g_settings.mergePads))
+        {
+            pad::Start(g_settings.mergePads);
+            changed = true;
+        }
+        Paragraph(T("Controles de PS4 (DualShock 4) e PS5 (DualSense) funcionam direto, por USB ou Bluetooth - não precisa de DS4Windows. "
+                    "Se você usa DS4Windows ou Steam Input, deixe a opção acima ligada para não ter comando duplo.",
+                    "PS4 (DualShock 4) and PS5 (DualSense) controllers work directly over USB or Bluetooth - no DS4Windows needed. "
+                    "If you use DS4Windows or Steam Input, keep the option above on to avoid double input."), kMuted);
         ImGui::Spacing();
         ImGui::PushFont(g_fontBold, 0.0f);
         ImGui::TextUnformatted("Launcher");
@@ -535,8 +623,36 @@ namespace
             ImGui::Separator();
             ImGui::TextColored(g_messageError ? kRed : kOk, "%s", g_message.c_str());
         }
+        // Controller: button hints at the bottom; circle/B goes back home, START/OPTIONS plays.
+        bool installed2 = g_version == Version::Ok || g_version == Version::Mismatch;
+        if (g_padConnected)
+        {
+            float r = 12 * g_dpi;
+            float y = ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - std::max(ImGui::GetTextLineHeight(), 2 * r);
+            if (ImGui::GetCursorPosY() < y)
+                ImGui::SetCursorPosY(y);
+            bool ps = PsIcons();
+            ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+            glyph::Hint(glyph::Button::South, T("Selecionar", "Select"), ps, r, g_fontBold);
+            ImGui::SameLine(0, 24 * g_dpi);
+            glyph::Hint(glyph::Button::East, T("Voltar", "Back"), ps, r, g_fontBold);
+            if (installed2)
+            {
+                ImGui::SameLine(0, 24 * g_dpi);
+                glyph::Hint(glyph::Button::Start, T("Jogar", "Play"), ps, r, g_fontBold);
+            }
+            ImGui::PopStyleColor();
+        }
         ImGui::EndChild();
         ImGui::End();
+        bool busy = g_install && g_install->state == 1;
+        if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) && !busy)
+        {
+            if (g_padBack && g_page != Page::Home)
+                g_page = Page::Home, g_message.clear();
+            else if (g_padStart && installed2)
+                Play();
+        }
     }
 
     LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -654,6 +770,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     LoadLogo();
 
     g_settings = LoadSettings();
+    pad::Start(g_settings.mergePads);
     CheckInstall();
     if (g_root.empty())
         g_page = Page::Install;
@@ -687,6 +804,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         }
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        FeedGamepad();
         ImGui::NewFrame();
         Frame();
         ImGui::Render();

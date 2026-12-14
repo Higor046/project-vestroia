@@ -118,12 +118,33 @@ target_compile_options(XenosRecompCore PRIVATE /FI${XENOS_DIR}/XenosRecomp/pch.h
 # Project Vestroia: shared code (ISO install, settings, bug reports), Dear ImGui, launcher
 # ---------------------------------------------------------------------------
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniz miniz EXCLUDE_FROM_ALL)
+
+# SDL3, static, only for controllers (native DualShock 4 / DualSense over USB and Bluetooth, Xbox,
+# others). Audio/render/GPU/camera are not used.
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+set(SDL_AUDIO OFF CACHE BOOL "" FORCE)
+set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+set(SDL_GPU OFF CACHE BOOL "" FORCE)
+set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
+set(SDL_TRAY OFF CACHE BOOL "" FORCE)
+set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
+set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+set(SDL_VULKAN OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL SDL EXCLUDE_FROM_ALL)
+
 add_library(VestroiaCommon STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/common/common.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/gamepad.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/common/iso.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/common/report.cpp)
 target_include_directories(VestroiaCommon PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/common)
-target_link_libraries(VestroiaCommon PRIVATE miniz)
+target_link_libraries(VestroiaCommon PRIVATE miniz SDL3::SDL3-static)
 target_compile_definitions(VestroiaCommon PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 
 set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
@@ -131,7 +152,8 @@ add_library(ImGui STATIC
     ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
     ${IMGUI_DIR}/backends/imgui_impl_win32.cpp ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp ${IMGUI_DIR}/backends/imgui_impl_dx12.cpp)
 target_include_directories(ImGui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
-target_compile_definitions(ImGui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_OBSOLETE_FUNCTIONS PRIVATE UNICODE _UNICODE)
+# Gamepads reach ImGui through vestroia::pad (SDL3: PlayStation pads too), not the backend's XInput.
+target_compile_definitions(ImGui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_OBSOLETE_FUNCTIONS PRIVATE UNICODE _UNICODE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
 
 enable_language(RC)
 add_executable(ProjectVestroia WIN32 ${CMAKE_CURRENT_SOURCE_DIR}/launcher/main.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/launcher.rc)

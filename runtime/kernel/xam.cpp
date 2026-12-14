@@ -1,4 +1,4 @@
-// XAM imports: users, input (host XInput), content (saves), system UI, notifications, misc.
+// XAM imports: users, input (host pads via vestroia::pad), content (saves), system UI, notifications, misc.
 #include "objects.h"
 #include "text_prompt.h"
 #include "thread.h"
@@ -19,6 +19,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <Xinput.h>
+#include "gamepad.h"
 
 #pragma comment(lib, "xinput.lib")
 
@@ -298,7 +299,7 @@ GUEST_IMPORT(XamGetExecutionId)
 }
 
 // ---------------------------------------------------------------------------
-// Input (host XInput, user 0..3 map to host pads)
+// Input (host pads through SDL3 - Xbox, DualShock 4, DualSense...; user 0..3 = player slots)
 // ---------------------------------------------------------------------------
 
 namespace rt
@@ -390,42 +391,7 @@ namespace rt
     }
 }
 
-// XamInputGetCapabilities(user, flags, caps*)
-GUEST_IMPORT(XamInputGetCapabilities)
-{
-    uint32_t user = ctx.r3.u32 & 0xFF;
-    XINPUT_CAPABILITIES caps;
-    XINPUT_STATE scripted;
-    if (user == 0 && ScriptedPad(scripted)) // the script (test aid) takes priority over a real pad
-    {
-        memset(&caps, 0, sizeof(caps));
-        caps.Type = XINPUT_DEVTYPE_GAMEPAD;
-        caps.SubType = XINPUT_DEVSUBTYPE_GAMEPAD;
-        caps.Gamepad.wButtons = 0xF3FF;
-    }
-    else if (user >= 4 || XInputGetCapabilities(user, 0, &caps) != ERROR_SUCCESS)
-    {
-        ctx.r3.u64 = ERROR_DEVICE_NOT_CONNECTED;
-        return;
-    }
-    uint32_t c = ctx.r5.u32;
-    memset(g2h<void>(c), 0, 0x14);
-    w8(c + 0, caps.Type);
-    w8(c + 1, caps.SubType);
-    w16(c + 2, caps.Flags);
-    w16(c + 4, caps.Gamepad.wButtons);
-    w8(c + 6, caps.Gamepad.bLeftTrigger);
-    w8(c + 7, caps.Gamepad.bRightTrigger);
-    w16(c + 8, uint16_t(caps.Gamepad.sThumbLX));
-    w16(c + 10, uint16_t(caps.Gamepad.sThumbLY));
-    w16(c + 12, uint16_t(caps.Gamepad.sThumbRX));
-    w16(c + 14, uint16_t(caps.Gamepad.sThumbRY));
-    w16(c + 16, caps.Vibration.wLeftMotorSpeed);
-    w16(c + 18, caps.Vibration.wRightMotorSpeed);
-    ctx.r3.u64 = ERROR_SUCCESS;
-}
-
-// XamInputGetState(user, flags, state*)
+// Call counters (traced with the imports).
 static std::atomic<uint32_t> s_inputCalls[3];
 static void CountInput(int which)
 {
@@ -437,15 +403,76 @@ static void CountInput(int which)
         LOGI("input calls: state %u, keystrokeEx %u, caps %u", s_inputCalls[0].exchange(0), s_inputCalls[1].exchange(0), s_inputCalls[2].exchange(0));
 }
 
+// Host pads come from vestroia::pad (SDL3: Xbox, DualShock 4, DualSense, ...), already in the
+// XInput layout. The input script (test aid) takes priority over a real pad on user 0.
+static bool HostPad(uint32_t user, XINPUT_STATE& st)
+{
+    if (user >= 4)
+        return false;
+    vestroia::pad::State s;
+    uint32_t packet = 0;
+    if (!vestroia::pad::Get(int(user), s, &packet))
+        return false;
+    memset(&st, 0, sizeof(st));
+    st.dwPacketNumber = packet;
+    st.Gamepad.wButtons = s.buttons;
+    st.Gamepad.bLeftTrigger = s.lt;
+    st.Gamepad.bRightTrigger = s.rt;
+    st.Gamepad.sThumbLX = s.lx;
+    st.Gamepad.sThumbLY = s.ly;
+    st.Gamepad.sThumbRX = s.rx;
+    st.Gamepad.sThumbRY = s.ry;
+    return true;
+}
+
+static bool PadState(uint32_t user, XINPUT_STATE& st, bool* scripted = nullptr)
+{
+    if (user == 0 && ScriptedPad(st))
+    {
+        if (scripted)
+            *scripted = true;
+        return true;
+    }
+    if (scripted)
+        *scripted = false;
+    return HostPad(user, st);
+}
+
+// XamInputGetCapabilities(user, flags, caps*)
+GUEST_IMPORT(XamInputGetCapabilities)
+{
+    CountInput(2);
+    uint32_t user = ctx.r3.u32 & 0xFF;
+    XINPUT_STATE st;
+    if (!PadState(user, st))
+    {
+        ctx.r3.u64 = ERROR_DEVICE_NOT_CONNECTED;
+        return;
+    }
+    // A standard Xbox 360 gamepad, whatever the real controller is.
+    uint32_t c = ctx.r5.u32;
+    memset(g2h<void>(c), 0, 0x14);
+    w8(c + 0, XINPUT_DEVTYPE_GAMEPAD);
+    w8(c + 1, XINPUT_DEVSUBTYPE_GAMEPAD);
+    w16(c + 2, 0);
+    w16(c + 4, 0xF3FF);
+    w8(c + 6, 0xFF);
+    w8(c + 7, 0xFF);
+    w16(c + 8, 0xFFC0);
+    w16(c + 10, 0xFFC0);
+    w16(c + 12, 0xFFC0);
+    w16(c + 14, 0xFFC0);
+    w16(c + 16, 0xFFFF);
+    w16(c + 18, 0xFFFF);
+    ctx.r3.u64 = ERROR_SUCCESS;
+}
+
 GUEST_IMPORT(XamInputGetState)
 {
     CountInput(0);
     uint32_t user = ctx.r3.u32 & 0xFF;
     XINPUT_STATE st;
-    if (user == 0 && ScriptedPad(st)) // the script (test aid) takes priority over a real pad
-    {
-    }
-    else if (user >= 4 || XInputGetState(user, &st) != ERROR_SUCCESS)
+    if (!PadState(user, st))
     {
         ctx.r3.u64 = ERROR_DEVICE_NOT_CONNECTED;
         return;
@@ -466,60 +493,80 @@ GUEST_IMPORT(XamInputGetState)
 GUEST_IMPORT(XamInputSetState)
 {
     uint32_t user = ctx.r3.u32 & 0xFF;
-    if (user >= 4) { ctx.r3.u64 = ERROR_DEVICE_NOT_CONNECTED; return; }
-    XINPUT_VIBRATION v{ r16(ctx.r5.u32), r16(ctx.r5.u32 + 2) };
-    ctx.r3.u64 = XInputSetState(user, &v);
+    XINPUT_STATE st;
+    if (user >= 4 || !HostPad(user, st))
+    {
+        ctx.r3.u64 = ERROR_DEVICE_NOT_CONNECTED;
+        return;
+    }
+    vestroia::pad::SetRumble(int(user), r16(ctx.r5.u32), r16(ctx.r5.u32 + 2));
+    ctx.r3.u64 = ERROR_SUCCESS;
 }
 
-// Keystroke events (menus with key repeat use these instead of the raw state). Real pads go
-// through the host's XInputGetKeystroke (same VK_PAD_* codes); the scripted pad is turned into
-// down/up/repeat events from its state changes.
+// Keystroke events (menus with key repeat use these instead of the raw state), synthesized from
+// the pad state like XInputGetKeystroke does: down / up / repeat (after 400 ms, every 100 ms), and
+// each thumbstick reported as one of 8 directions.
 namespace
 {
     struct KeyEvent { uint16_t vk, flags; };
     struct PadKeys
     {
-        uint32_t held = 0;               // bit per synthesized key
-        uint64_t downAt[32] = {};
-        uint64_t lastRepeat[32] = {};
+        uint64_t held = 0; // bit per synthesized key
+        uint64_t downAt[64] = {};
+        uint64_t lastRepeat[64] = {};
         std::deque<KeyEvent> queue;
     };
-    PadKeys s_padKeys;
+    PadKeys s_padKeys[4];
     std::mutex s_padKeysMutex;
 
-    // Bit index -> VK_PAD code (buttons, triggers, left stick directions).
-    constexpr uint16_t kPadVk[] = {
+    // Bit index -> VK_PAD code. 0..15 buttons (XINPUT bit order), 16/17 triggers, 18..25 left stick
+    // U D R L UL UR DR DL, 26..33 right stick (same order).
+    constexpr uint16_t kPadVk[34] = {
         0x5810, 0x5811, 0x5812, 0x5813, 0x5814, 0x5815, 0x5816, 0x5817, // dpad U D L R, start, back, LS, RS
         0x5805, 0x5804, 0, 0, 0x5800, 0x5801, 0x5802, 0x5803,             // LB RB - - A B X Y
-        0x5806, 0x5807, 0x5820, 0x5821, 0x5822, 0x5823,                   // LT RT, LS up down right left
+        0x5806, 0x5807,                                                   // LT RT
+        0x5820, 0x5821, 0x5822, 0x5823, 0x5824, 0x5825, 0x5826, 0x5827,   // left stick
+        0x5830, 0x5831, 0x5832, 0x5833, 0x5834, 0x5835, 0x5836, 0x5837,   // right stick
     };
 
-    uint32_t KeyBits(const XINPUT_STATE& st)
+    // 8-way direction of a stick (bit offset 0..7 as in kPadVk), -1 inside the dead zone.
+    int StickDirection(int x, int y)
     {
-        uint32_t bits = st.Gamepad.wButtons & 0xF3FF; // XINPUT button bits map 1:1 to indices 0..15
-        if (st.Gamepad.bLeftTrigger > 30) bits |= 1u << 16;
-        if (st.Gamepad.bRightTrigger > 30) bits |= 1u << 17;
-        if (st.Gamepad.sThumbLY > 16000) bits |= 1u << 18;
-        if (st.Gamepad.sThumbLY < -16000) bits |= 1u << 19;
-        if (st.Gamepad.sThumbLX > 16000) bits |= 1u << 20;
-        if (st.Gamepad.sThumbLX < -16000) bits |= 1u << 21;
+        if (x * x + y * y < 16000 * 16000)
+            return -1;
+        // Sector of 45 degrees, centered on each direction.
+        double angle = atan2(double(y), double(x)) * 180.0 / 3.14159265358979; // 0 = right, 90 = up
+        if (angle < 0)
+            angle += 360.0;
+        int sector = int((angle + 22.5) / 45.0) % 8; // 0 R, 1 UR, 2 U, 3 UL, 4 L, 5 DL, 6 D, 7 DR
+        static constexpr int kOffset[8] = { 2, 5, 0, 4, 3, 7, 1, 6 };
+        return kOffset[sector];
+    }
+
+    uint64_t KeyBits(const XINPUT_STATE& st)
+    {
+        uint64_t bits = st.Gamepad.wButtons & 0xF3FF; // XINPUT button bits map 1:1 to indices 0..15
+        if (st.Gamepad.bLeftTrigger > 30) bits |= 1ull << 16;
+        if (st.Gamepad.bRightTrigger > 30) bits |= 1ull << 17;
+        int l = StickDirection(st.Gamepad.sThumbLX, st.Gamepad.sThumbLY);
+        int r = StickDirection(st.Gamepad.sThumbRX, st.Gamepad.sThumbRY);
+        if (l >= 0) bits |= 1ull << (18 + l);
+        if (r >= 0) bits |= 1ull << (26 + r);
         return bits;
     }
 
-    bool ScriptedKeystroke(KeyEvent& out)
+    // Updates the key events of `user` from its current state; returns the next event, if any.
+    bool NextKey(uint32_t user, const XINPUT_STATE& st, KeyEvent& out)
     {
-        XINPUT_STATE st;
-        if (!ScriptedPad(st))
-            return false;
         std::lock_guard lock(s_padKeysMutex);
-        PadKeys& k = s_padKeys;
+        PadKeys& k = s_padKeys[user];
         uint64_t now = GetTickCount64();
-        uint32_t bits = KeyBits(st);
-        for (uint32_t i = 0; i < 22; i++)
+        uint64_t bits = KeyBits(st);
+        for (uint32_t i = 0; i < 34; i++)
         {
             if (!kPadVk[i])
                 continue;
-            uint32_t m = 1u << i;
+            uint64_t m = 1ull << i;
             if ((bits & m) && !(k.held & m))
             {
                 k.queue.push_back({ kPadVk[i], 1 }); // KEYDOWN
@@ -535,10 +582,9 @@ namespace
         }
         k.held = bits;
         if (k.queue.empty())
-            return true; // scripted pad active, nothing pending
+            return false;
         out = k.queue.front();
         k.queue.pop_front();
-        out.flags |= 0x8000; // marker: event present
         return true;
     }
 
@@ -546,33 +592,27 @@ namespace
     uint32_t GetKeystroke(uint32_t user, uint32_t keystroke, uint32_t& outUser)
     {
         constexpr uint32_t ERROR_EMPTY_ = 0x10D2;
-        if (user == 0 || user == 0xFF)
+        bool any = false;
+        for (uint32_t u = 0; u < 4; u++)
         {
+            if (user != 0xFF && u != user)
+                continue;
+            XINPUT_STATE st;
+            if (!PadState(u, st))
+                continue;
+            any = true;
             KeyEvent e{};
-            if (ScriptedKeystroke(e))
-            {
-                if (!(e.flags & 0x8000))
-                    return ERROR_EMPTY_;
-                w16(keystroke + 0, e.vk);
-                w16(keystroke + 2, 0);
-                w16(keystroke + 4, e.flags & 0x7FFF);
-                w8(keystroke + 6, 0);
-                w8(keystroke + 7, 0);
-                outUser = 0;
-                return ERROR_SUCCESS;
-            }
+            if (!NextKey(u, st, e))
+                continue;
+            w16(keystroke + 0, e.vk);
+            w16(keystroke + 2, 0);
+            w16(keystroke + 4, e.flags);
+            w8(keystroke + 6, uint8_t(u));
+            w8(keystroke + 7, 0);
+            outUser = u;
+            return ERROR_SUCCESS;
         }
-        XINPUT_KEYSTROKE ks{};
-        DWORD r = XInputGetKeystroke(user == 0xFF ? XUSER_INDEX_ANY : user, 0, &ks);
-        if (r != ERROR_SUCCESS)
-            return r == ERROR_EMPTY ? ERROR_EMPTY_ : r;
-        w16(keystroke + 0, ks.VirtualKey);
-        w16(keystroke + 2, ks.Unicode);
-        w16(keystroke + 4, ks.Flags);
-        w8(keystroke + 6, ks.UserIndex);
-        w8(keystroke + 7, ks.HidCode);
-        outUser = ks.UserIndex;
-        return ERROR_SUCCESS;
+        return any ? ERROR_EMPTY_ : ERROR_DEVICE_NOT_CONNECTED;
     }
 }
 

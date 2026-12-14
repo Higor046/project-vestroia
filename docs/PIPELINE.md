@@ -423,6 +423,32 @@ Plano completo em `C:\Users\<usuário>\.claude\plans\scalable-foraging-thompson.
   o launcher não estiver junto). Janela: "Project Vestroia - Bakugan: Battle Brawlers".
 - Pacote: `dist\ProjectVestroia_<versão>\` (launcher + jogo).
 
+## Controles de PlayStation e ícones dos botões (2026-12-14)
+Pedido do usuário: controles de PS4/PS5 nativos + ícones do PlayStation no launcher e no jogo.
+- **Entrada** (`common\gamepad.cpp`, `vestroia::pad`): SDL 3.4.22 estático (submódulo `third_party\SDL`,
+  só joystick/gamepad) numa thread própria a ~250 Hz → estado no layout XInput. DualShock 4 / DualSense
+  por USB e Bluetooth (HIDAPI do SDL), Xbox, Switch, genéricos. `settings.ini [input] merge_pads=1`
+  (padrão): todos os controles = jogador 1 → sem comando duplo quando DS4Windows/Steam expõem o controle
+  de PlayStation também como Xbox virtual. Touchpad = Back. LED do DS4/DualSense em vermelho Vestroia.
+  O log ganha `controllers (n): ...` quando conecta/desconecta.
+- **Jogo** (`runtime\kernel\xam.cpp`): `XamInputGetState/GetCapabilities/SetState` usam `vestroia::pad`
+  (vibração via `SDL_RumbleGamepad`, reenviada a cada 1 s); `XamInputGetKeystrokeEx` agora é sintetizado
+  do estado (down/up/repeat 400/100 ms; analógicos em 8 direções como o XInput). O pad do script de
+  teste continua tendo prioridade. Name prompt (`text_prompt.cpp`) também usa o estado mesclado.
+- **Launcher**: o backend Win32 do ImGui é compilado com `IMGUI_IMPL_WIN32_DISABLE_GAMEPAD`; o launcher
+  alimenta o ImGui com `vestroia::pad` (só com a janela em foco). ○/B volta ao Início, START/OPTIONS joga.
+  Barra de dicas e ícones desenhados por `common\pad_glyphs.h` (sem imagens).
+- **Ícones no jogo** (`runtime\gpu\button_icons.cpp`): o atlas de botões do jogo é a textura
+  `EC07092E426584F3` (256x256, k_8_8_8_8, swizzle 0x60A: R/B trocados). Com ícones PlayStation
+  (`[input] icons` = 2, ou 0 = automático com controle de PlayStation em uso) o renderer decodifica o
+  atlas no upload e pinta ✕ ○ □ △ sobre A B X Y e L1 R1 L2 R2 sobre LB RB LT RT (supersampling 4x4; texto
+  via GDI). Nada do jogo é salvo no repositório: só hash + retângulos. O estilo entra na chave do cache
+  (`ModeSalt`), então trocar de controle troca os ícones na hora. Faltam: BACK/START (→ SHARE/OPTIONS)
+  e os direcionais/analógicos, que ficaram como estão. Outras telas podem ter outros atlas: achar com
+  `BAKUGAN_TEX_DUMP=<pasta>` (PNG de cada textura distinta, canais crus) e adicionar na tabela `Table()`.
+- Sem controle físico neste PC: entrada real de DS4/DualSense ainda **não testada** aqui (só o pad de
+  script). Batalha de 200 s: 0 erros, 0 underruns, ícones PS conferidos nas capturas.
+
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
 

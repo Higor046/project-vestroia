@@ -13,6 +13,7 @@
 //  * rectangle lists are expanded by a geometry shader, quads/fans by index conversion.
 #include "renderer.h"
 #include "gpu.h"
+#include "button_icons.h"
 #include "raw_shaders.h"
 #include "shader_compiler.h"
 #include "shader_registry.h"
@@ -1040,8 +1041,47 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             uint64_t hash = XXH3_64bits(src, totalSize);
             if (mipBytes)
                 hash ^= XXH3_64bits(detail::Physical(mipAddress), mipBytes) * 0x9E3779B97F4A7C15ull;
+            // Controller button icons (button_icons.cpp): textures holding the game's Xbox glyphs get
+            // PlayStation ones painted over them; the icon style is part of the cache key.
+            uint64_t contentId = hash; // game data: the same in every run
+            bool plain2D = dimension == 1 && faces == 1;
+            bool iconTexture = plain2D && icons::IsIconTexture(contentId);
+            if (iconTexture)
+                hash ^= icons::ModeSalt();
             if (t.resource && hash == t.contentHash)
                 return t.descriptor;
+            std::vector<uint8_t> patched; // RGBA8 level 0 replacing the guest texture
+            if (plain2D && fi.convert == 0 && (iconTexture || (icons::Dumping() && width * height <= 1024 * 1024)))
+            {
+                uint32_t hostW = bw * fi.blockSize, hostH = bh * fi.blockSize, rowBytes = bw * fi.bytesPerBlock;
+                std::vector<uint8_t> host(size_t(rowBytes) * bh), blockData(fi.bytesPerBlock);
+                for (uint32_t y = 0; y < bh; y++)
+                    for (uint32_t x = 0; x < bw; x++)
+                    {
+                        size_t offset = tiled ? Tiled2D(x + packedX, y + packedY, pitchAligned, bppLog2)
+                                              : size_t(y + packedY) * linearRowBytes + size_t(x + packedX) * fi.bytesPerBlock;
+                        memcpy(blockData.data(), src + offset, fi.bytesPerBlock);
+                        SwapBytes(blockData.data(), fi.bytesPerBlock, endian);
+                        memcpy(&host[size_t(y) * rowBytes + size_t(x) * fi.bytesPerBlock], blockData.data(), fi.bytesPerBlock);
+                    }
+                std::vector<uint8_t> rgba;
+                if (icons::DecodeRGBA(fi.dxgi, host.data(), hostW, hostH, rowBytes, rgba))
+                {
+                    icons::Dump(contentId, hostW, hostH, format, swizzle, rgba);
+                    if (iconTexture && icons::Patch(contentId, hostW, hostH, swizzle, rgba))
+                    {
+                        icons::Dump(contentId ^ 1, hostW, hostH, format, swizzle, rgba); // the painted version
+                        patched = std::move(rgba);
+                    }
+                }
+            }
+            if (!patched.empty())
+            {
+                bw *= fi.blockSize;
+                bh *= fi.blockSize;
+                fi = { DXGI_FORMAT_R8G8B8A8_UNORM, 1, 4, 0 };
+                levels = 1;
+            }
 
             // (Re)create and upload.
             if (!t.resource || t.width != width || t.height != height || t.format != fi.dxgi || t.levels != levels)
@@ -1123,7 +1163,12 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                     Alloc a;
                     if (!UploadAlloc(uint64_t(rowPitch) * lbh, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, a))
                         return t.descriptor;
-                    if (fi.convert == 0 && (fi.bytesPerBlock == 1 || fi.bytesPerBlock == 2 || fi.bytesPerBlock == 4 ||
+                    if (!patched.empty())
+                    {
+                        for (uint32_t y = 0; y < lbh; y++)
+                            memcpy(a.cpu + size_t(y) * rowPitch, &patched[size_t(y) * bw * 4], size_t(bw) * 4);
+                    }
+                    else if (fi.convert == 0 && (fi.bytesPerBlock == 1 || fi.bytesPerBlock == 2 || fi.bytesPerBlock == 4 ||
                                             fi.bytesPerBlock == 8 || fi.bytesPerBlock == 16))
                     {
                         auto copy = fi.bytesPerBlock == 1 ? CopyRowFast<1> : fi.bytesPerBlock == 2 ? CopyRowFast<2>

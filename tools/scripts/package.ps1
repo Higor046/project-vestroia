@@ -39,6 +39,7 @@ Copy-Item (Join-Path $root "shaders_pc\hlsl") (Join-Path $out "shaders_pc\hlsl")
 # Player docs.
 Copy-Item (Join-Path $root "docs\player\LEIA-ME.txt") $out
 Copy-Item (Join-Path $root "docs\player\README.txt") $out
+Copy-Item (Join-Path $root "LICENSE") (Join-Path $out "LICENSE.txt")
 
 # Third-party notices, from the license files in the tree.
 $ffmpeg = (Get-ChildItem (Join-Path $root "tools\ffmpeg") -Directory | Select-Object -First 1).FullName

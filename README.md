@@ -49,6 +49,10 @@ XenonRecomp / XenosRecomp (hedge-dev, MIT) · Xenia (BSD 3-Clause; referência e
 layout de texturas) · FFmpeg (LGPL v3) · DirectX Shader Compiler (Microsoft) · xxHash, {fmt} ·
 Dear ImGui (MIT) · miniz (MIT) · SDL3 (zlib; controles Xbox, DualShock 4 e DualSense nativos).
 
+## Licença
+O código deste projeto está sob a [licença MIT](LICENSE). Ela **não** cobre o jogo, seus arquivos nem nada
+gerado a partir deles, nem as bibliotecas de terceiros (cada uma tem a sua licença, listada acima).
+
 *Bakugan* é marca registrada de seus respectivos donos. Projeto de fãs, sem afiliação com Activision,
 Spin Master ou Sega Toys.
 
@@ -65,6 +69,9 @@ copy of the game; recompiled code and shaders are generated locally from your IS
 - Build: Windows 10 1803+, VS 2022+ MSVC x64, LLVM `clang-cl`, CMake, Ninja, Python 3.12; then follow
   `docs/PIPELINE.md`. A one-command `setup.ps1 -Iso <file>` is planned.
 - Status: playable and stable in menus, Battle Arena and early story mode; under testing.
+
+License: the project's own code is [MIT](LICENSE). It does **not** cover the game, its files or anything
+generated from them, nor the third-party libraries (each has its own license).
 
 *Bakugan* is a trademark of its respective owners. Fan project, not affiliated with Activision, Spin Master
 or Sega Toys.

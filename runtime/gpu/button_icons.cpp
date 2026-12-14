@@ -250,7 +250,7 @@ namespace rt::gpu::icons
     // ---- PlayStation glyphs over the Xbox ones ----
     namespace
     {
-        enum class Glyph : uint8_t { Cross, Circle, Square, Triangle, L1, R1, L2, R2 };
+        enum class Glyph : uint8_t { Cross, Circle, Square, Triangle, L1, R1, L2, R2, Share, Options };
         struct Spot { uint16_t x0, y0, x1, y1; Glyph glyph; }; // inclusive pixel box of the Xbox glyph
         struct IconTexture { uint64_t hash; uint16_t w, h; std::vector<Spot> spots; };
 
@@ -269,6 +269,8 @@ namespace rt::gpu::icons
                       { 38, 88, 71, 102, Glyph::R1 },     // RB
                       { 77, 86, 90, 112, Glyph::L2 },     // LT
                       { 97, 86, 111, 112, Glyph::R2 },    // RT
+                      { 130, 3, 155, 12, Glyph::Share },  // "BACK" label above the back button
+                      { 170, 3, 200, 12, Glyph::Options }, // "START" label
                   } },
             };
             return table;
@@ -403,10 +405,10 @@ namespace rt::gpu::icons
         }
 
         // Anti-aliased text coverage from GDI (Arial bold), trimmed to its ink.
-        std::vector<float> TextMask(const wchar_t* text, int pixelHeight, int& tw, int& th)
+        std::vector<float> TextMask(const wchar_t* text, int pixelHeight, int& tw, int& th, int charWidth = 0)
         {
             tw = th = 0;
-            const int W = 96, H = 48;
+            const int W = 512, H = 160;
             BITMAPINFO bi = {};
             bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
             bi.bmiHeader.biWidth = W;
@@ -426,7 +428,7 @@ namespace rt::gpu::icons
                 return out;
             }
             HGDIOBJ oldBmp = SelectObject(dc, bmp);
-            HFONT font = CreateFontW(-pixelHeight, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+            HFONT font = CreateFontW(-pixelHeight, charWidth, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                                      ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Arial");
             HGDIOBJ oldFont = SelectObject(dc, font);
             memset(bits, 0, size_t(W) * H * 4);
@@ -457,6 +459,37 @@ namespace rt::gpu::icons
             return out;
         }
 
+        // Text coverage fitting a maxW x maxH box: drawn 4x larger, then box-filtered down (keeps letter
+        // shapes at 6-10 px, squeezing horizontally if needed).
+        std::vector<float> TextFit(const wchar_t* text, int maxW, int maxH, int& tw, int& th)
+        {
+            int bw = 0, bh = 0;
+            std::vector<float> big = TextMask(text, maxH * 4 * 4 / 3, bw, bh); // cap height ~ 3/4 of the em
+            tw = th = 0;
+            if (big.empty())
+                return big;
+            th = std::min(maxH, std::max(1, int(std::lround(bh / 4.0))));
+            float sy = float(bh) / th;
+            tw = std::min(maxW, std::max(1, int(std::lround(bw / sy))));
+            float sx = float(bw) / tw;
+            std::vector<float> out(size_t(tw) * th);
+            for (int y = 0; y < th; y++)
+                for (int x = 0; x < tw; x++)
+                {
+                    float x0 = x * sx, x1 = (x + 1) * sx, y0 = y * sy, y1 = (y + 1) * sy, sum = 0, area = 0;
+                    for (int by = int(y0); by < int(std::ceil(y1)) && by < bh; by++)
+                        for (int bx = int(x0); bx < int(std::ceil(x1)) && bx < bw; bx++)
+                        {
+                            float wx = std::min(x1, bx + 1.0f) - std::max(x0, float(bx));
+                            float wy = std::min(y1, by + 1.0f) - std::max(y0, float(by));
+                            sum += big[size_t(by) * bw + bx] * wx * wy;
+                            area += wx * wy;
+                        }
+                    out[size_t(y) * tw + x] = area > 0 ? std::min(1.0f, sum / area * 1.15f) : 0.0f;
+                }
+            return out;
+        }
+
         // Shoulder / trigger: light rounded pill with a dark outline and L1 / R1 / L2 / R2.
         void PaintShoulder(Canvas& c, const Spot& s)
         {
@@ -481,11 +514,8 @@ namespace rt::gpu::icons
             const wchar_t* label = s.glyph == Glyph::L1 ? L"L1" : s.glyph == Glyph::R1 ? L"R1" : s.glyph == Glyph::L2 ? L"L2" : L"R2";
             bool vertical = (s.y1 - s.y0) > (s.x1 - s.x0);
             int boxW = s.x1 - s.x0 + 1, boxH = s.y1 - s.y0 + 1;
-            int height = vertical ? std::max(8, boxW) : std::max(8, boxH - 4);
             int tw = 0, th = 0;
-            std::vector<float> mask = TextMask(label, height, tw, th);
-            while (!mask.empty() && tw > boxW - (vertical ? 3 : 4) && height > 7)
-                mask = TextMask(label, --height, tw, th);
+            std::vector<float> mask = vertical ? TextFit(label, boxW - 3, 8, tw, th) : TextFit(label, boxW - 6, boxH - 6, tw, th);
             if (mask.empty())
                 return;
             int ox = s.x0 + (boxW - tw) / 2;
@@ -493,6 +523,34 @@ namespace rt::gpu::icons
             for (int y = 0; y < th; y++)
                 for (int x = 0; x < tw; x++)
                     c.Blend(ox + x, oy + y, 16, 16, 18, mask[size_t(y) * tw + x]);
+        }
+    }
+
+    namespace
+    {
+        // Small label (white, dark outline) like the game's BACK / START captions: SHARE / OPTIONS,
+        // condensed until it fits the original width.
+        void PaintLabel(Canvas& c, const Spot& s)
+        {
+            c.Clear(s.x0, s.y0, s.x1, s.y1);
+            const wchar_t* label = s.glyph == Glyph::Share ? L"SHARE" : L"OPTIONS";
+            int boxW = s.x1 - s.x0 + 1, boxH = s.y1 - s.y0 + 1;
+            int tw = 0, th = 0;
+            std::vector<float> mask = TextFit(label, boxW - 2, boxH - 2, tw, th);
+            if (mask.empty())
+                return;
+            int ox = s.x0 + (boxW - tw) / 2, oy = s.y0 + (boxH - th) / 2;
+            auto at = [&](int x, int y) { return (x < 0 || y < 0 || x >= tw || y >= th) ? 0.0f : mask[size_t(y) * tw + x]; };
+            for (int y = -1; y <= th; y++)
+                for (int x = -1; x <= tw; x++)
+                {
+                    float outline = 0;
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                            outline = std::max(outline, at(x + dx, y + dy));
+                    c.Blend(ox + x, oy + y, 24, 24, 28, outline);
+                    c.Blend(ox + x, oy + y, 255, 255, 255, at(x, y));
+                }
         }
     }
 
@@ -532,8 +590,10 @@ namespace rt::gpu::icons
         {
             if (s.glyph <= Glyph::Triangle)
                 PaintFace(c, s);
-            else
+            else if (s.glyph <= Glyph::R2)
                 PaintShoulder(c, s);
+            else
+                PaintLabel(c, s);
         }
         static bool logged = false;
         if (!logged)

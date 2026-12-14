@@ -1,0 +1,62 @@
+# Builds the launcher (ProjectVestroia.exe) on every push to main and publishes it in the rolling
+# release "launcher-latest" with version.txt ("commit <sha>", "sha256 <hex>"). Launchers downloaded
+# from GitHub read version.txt and replace themselves with the new exe (launcher/update.cpp).
+# Only the launcher is built here: the game (Bakugan.exe) needs the user's own ISO and never goes online.
+name: launcher
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: launcher-release
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Submodules (launcher only)
+        run: git submodule update --init --depth 1 third_party/imgui third_party/miniz third_party/SDL
+
+      - name: Ninja
+        run: python -m pip install --disable-pip-version-check ninja
+
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DVESTROIA_LAUNCHER_ONLY=ON || exit /b 1
+          ninja -C build ProjectVestroia || exit /b 1
+
+      - name: version.txt
+        shell: pwsh
+        run: |
+          $sha = (Get-FileHash build\ProjectVestroia.exe -Algorithm SHA256).Hash
+          "commit $env:GITHUB_SHA`nsha256 $sha`n" | Set-Content -NoNewline -Encoding ascii build\version.txt
+          Get-Content build\version.txt
+
+      - name: Publish (release launcher-latest)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "launcher-latest"
+          $notes = "Launcher do Project Vestroia, compilado automaticamente do commit $env:GITHUB_SHA.`n`nO launcher se atualiza sozinho a partir desta release. O jogo (Bakugan.exe) não vem aqui: ele é gerado a partir da sua própria cópia do jogo."
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "Launcher (automático)" --notes $notes --target $env:GITHUB_SHA --latest
+          } else {
+            gh release edit $tag --notes $notes --latest
+          }
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          gh release upload $tag build\ProjectVestroia.exe build\version.txt --clobber
+          if ($LASTEXITCODE -ne 0) { exit 1 }

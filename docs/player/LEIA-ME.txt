@@ -39,6 +39,7 @@ TECLAS
 ------
 - Alt+Enter ou F11 : tela cheia / janela (fica salvo em settings.ini)
 - F12              : marca no log o momento de um problema (veja abaixo)
+- Esc, F1, botão PS/Xbox ou SHARE+OPTIONS (BACK+START): menu de pausa (continuar, opções,
 - Fechar a janela  : sai do jogo (o jogo salva sozinho nos pontos de salvamento dele)
 
 

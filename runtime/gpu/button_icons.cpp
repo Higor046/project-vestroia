@@ -248,29 +248,84 @@ namespace rt::gpu::icons
     }
 
     // ---- PlayStation glyphs over the Xbox ones ----
+    // Style (reference supplied by the user): face buttons = dark disc with a coloured ring and
+    // symbol; L / R / L1 / L2... = light blue-grey shapes with dark lettering; OPTIONS / SHARE = small
+    // caption over a pill; D-pad = four arms, the highlighted ones bright.
     namespace
     {
-        enum class Glyph : uint8_t { Cross, Circle, Square, Triangle, L1, R1, L2, R2, Share, Options };
-        struct Spot { uint16_t x0, y0, x1, y1; Glyph glyph; }; // inclusive pixel box of the Xbox glyph
+        enum class Glyph : uint8_t
+        {
+            Cross, Circle, Square, Triangle,     // face
+            L1, R1, L2, R2,                      // shoulders / triggers
+            Share, Options,                      // BACK / START (caption + button)
+            StickL, StickR, StickL3, StickR3,    // analog sticks (move / press)
+            DpadUD, DpadLR, DpadR, DpadL, Dpad,  // D-pad with highlighted arms
+            Pad,                                 // picture of the whole controller
+        };
+        // Inclusive pixel box of the Xbox glyph. `round`: the glyph sits on other artwork, so only
+        // the disc inscribed in the box is replaced (face buttons).
+        struct Spot { uint16_t x0, y0, x1, y1; Glyph glyph; bool round = false; };
         struct IconTexture { uint64_t hash; uint16_t w, h; std::vector<Spot> spots; };
 
-        // From texture dumps (BAKUGAN_TEX_DUMP): the game's button atlas (256x256, k_8_8_8_8) with
-        // B A Y X balls on top, BACK/START, sticks, and LB RB / LT RT pills.
+        // From texture dumps (BAKUGAN_TEX_DUMP, see docs\PIPELINE.md): the button atlas (256x256,
+        // k_8_8_8_8) and the UI atlases (DXT5) that carry Xbox buttons of their own.
         const std::vector<IconTexture>& Table()
         {
             static const std::vector<IconTexture> table = {
+                { 0x83B5837F60704A2Cull, 1024, 512, // battle HUD / tutorial
+                  {
+                      { 365, 4, 585, 174, Glyph::Pad },      // Xbox 360 controller
+                      { 371, 193, 442, 223, Glyph::L1 },     // LB
+                      { 454, 192, 526, 222, Glyph::R1 },     // RB
+                      { 768, 284, 796, 331, Glyph::L2 },     // LT
+                      { 806, 284, 836, 331, Glyph::R2 },     // RT (throw)
+                      { 439, 288, 480, 329, Glyph::Options }, // START (Info)
+                      { 374, 301, 419, 329, Glyph::StickL }, // "LS"
+                      { 242, 356, 299, 412, Glyph::Cross },  // A
+                  } },
+                { 0x27FAA840DA560B8Aull, 1024, 1024, // menus
+                  {
+                      { 673, 26, 744, 56, Glyph::L1 },       // LB
+                      { 756, 26, 827, 56, Glyph::R1 },       // RB
+                      { 438, 329, 470, 360, Glyph::Cross },  // A
+                  } },
+                { 0x9C9B03C6D8BF70C6ull, 1024, 1024, // battle HUD
+                  {
+                      { 351, 503, 381, 534, Glyph::Square, true }, // X on the card icon
+                  } },
+                { 0xD849ABF336BB656Eull, 1024, 256, // dialogue box ("next" prompt)
+                  {
+                      { 746, 2, 778, 33, Glyph::Cross },    // A
+                      { 748, 63, 781, 96, Glyph::Cross },   // A (outline)
+                  } },
+                { 0xD81AC1F05EC679ACull, 1024, 512, // "PRESS A" and friends
+                  {
+                      { 610, 299, 640, 328, Glyph::Cross, true },  // PRESS (A), blue
+                      { 610, 335, 640, 364, Glyph::Cross, true },  // PRESS (A), red
+                      { 252, 413, 283, 444, Glyph::Circle, true }, // B on the "back" icon
+                      { 488, 385, 544, 429, Glyph::Pad },          // small Xbox 360 controller
+                  } },
                 { 0xEC07092E426584F3ull, 256, 256,
                   {
-                      { 4, 4, 24, 24, Glyph::Circle },    // B
-                      { 32, 3, 52, 23, Glyph::Cross },    // A
-                      { 60, 3, 80, 23, Glyph::Triangle }, // Y
-                      { 89, 3, 109, 23, Glyph::Square },  // X
-                      { 2, 88, 35, 102, Glyph::L1 },      // LB
-                      { 38, 88, 71, 102, Glyph::R1 },     // RB
-                      { 77, 86, 90, 112, Glyph::L2 },     // LT
-                      { 97, 86, 111, 112, Glyph::R2 },    // RT
-                      { 130, 3, 155, 12, Glyph::Share },  // "BACK" label above the back button
-                      { 170, 3, 200, 12, Glyph::Options }, // "START" label
+                      { 4, 4, 24, 24, Glyph::Circle },     // B
+                      { 32, 3, 52, 23, Glyph::Cross },     // A
+                      { 60, 3, 80, 23, Glyph::Triangle },  // Y
+                      { 89, 3, 109, 23, Glyph::Square },   // X
+                      { 130, 3, 155, 35, Glyph::Share },   // BACK
+                      { 170, 3, 200, 35, Glyph::Options }, // START
+                      { 217, 7, 242, 32, Glyph::Dpad },    // D-pad
+                      { 8, 41, 33, 66, Glyph::DpadUD },    // D-pad up/down
+                      { 42, 41, 68, 66, Glyph::DpadLR },   // D-pad left/right
+                      { 77, 41, 102, 66, Glyph::DpadR },   // D-pad right
+                      { 111, 41, 137, 66, Glyph::DpadL },  // D-pad left
+                      { 152, 37, 179, 64, Glyph::StickL }, // LS
+                      { 186, 37, 213, 64, Glyph::StickR }, // RS
+                      { 152, 68, 179, 100, Glyph::StickL3 }, // LS click
+                      { 186, 68, 213, 100, Glyph::StickR3 }, // RS click
+                      { 2, 88, 35, 102, Glyph::L1 },       // LB
+                      { 38, 88, 71, 102, Glyph::R1 },      // RB
+                      { 77, 86, 90, 112, Glyph::L2 },      // LT
+                      { 97, 86, 111, 112, Glyph::R2 },     // RT
                   } },
             };
             return table;
@@ -283,6 +338,12 @@ namespace rt::gpu::icons
                     return &t;
             return nullptr;
         }
+
+        struct Rgb { float r, g, b; };
+        constexpr Rgb kDark{ 28, 32, 44 };     // disc / outline
+        constexpr Rgb kLight{ 182, 200, 222 }; // L / R shapes
+        constexpr Rgb kDim{ 104, 118, 140 };   // D-pad arms not highlighted
+        constexpr Rgb kBright{ 226, 236, 250 };
 
         // RGBA in the texture's own component order; the fetch swizzle says which component each
         // shader channel (R G B A) reads, so painting goes through that mapping.
@@ -299,8 +360,8 @@ namespace rt::gpu::icons
                         memset(&px[(size_t(y) * w + x) * 4], 0, 4);
             }
 
-            // Straight-alpha "over" of colour (r g b, 0..255) with coverage `a` (0..1).
-            void Blend(int x, int y, float r, float g, float b, float a)
+            // Straight-alpha "over" with coverage `a` (0..1).
+            void Blend(int x, int y, Rgb c, float a)
             {
                 if (x < 0 || y < 0 || x >= int(w) || y >= int(h) || a <= 0.0f)
                     return;
@@ -309,7 +370,7 @@ namespace rt::gpu::icons
                 for (int i = 0; i < 4; i++)
                     dst[i] = map[i] >= 0 ? p[map[i]] : (i == 3 ? 255.0f : 0.0f);
                 float da = dst[3] / 255.0f, oa = a + da * (1.0f - a);
-                float src[3] = { r, g, b };
+                float src[3] = { c.r, c.g, c.b };
                 for (int i = 0; i < 3; i++)
                 {
                     float v = oa > 0 ? (src[i] * a + dst[i] * da * (1.0f - a)) / oa : 0.0f;
@@ -331,81 +392,39 @@ namespace rt::gpu::icons
             return std::sqrt(dx * dx + dy * dy);
         }
 
-        // Coverage of a pixel by `inside(x, y)` with 4x4 supersampling.
+        // Paints `inside(x, y)` (sub-pixel coordinates) inside the spot with 4x4 supersampling.
         template <class F>
-        float Coverage(int x, int y, F&& inside)
+        void Fill(Canvas& c, const Spot& s, Rgb color, F&& inside, float alpha = 1.0f)
         {
-            int n = 0;
-            for (int sy = 0; sy < 4; sy++)
-                for (int sx = 0; sx < 4; sx++)
-                    n += inside(x + (sx + 0.5f) / 4.0f, y + (sy + 0.5f) / 4.0f) ? 1 : 0;
-            return n / 16.0f;
-        }
-
-        // Face button: dark glossy disc with the coloured PlayStation symbol.
-        void PaintFace(Canvas& c, const Spot& s)
-        {
-            c.Clear(s.x0, s.y0, s.x1, s.y1);
-            float cx = (s.x0 + s.x1 + 1) / 2.0f, cy = (s.y0 + s.y1 + 1) / 2.0f;
-            float r = std::min(s.x1 - s.x0 + 1, s.y1 - s.y0 + 1) / 2.0f - 0.25f;
-            float sym = r * 0.47f, t = std::max(1.4f, r * 0.19f);
-            float col[3];
-            switch (s.glyph)
-            {
-            case Glyph::Cross: col[0] = 124, col[1] = 178, col[2] = 232; break;
-            case Glyph::Circle: col[0] = 255, col[1] = 102, col[2] = 102; break;
-            case Glyph::Square: col[0] = 228, col[1] = 145, col[2] = 196; break;
-            default: col[0] = 64, col[1] = 224, col[2] = 196; break;
-            }
             for (int y = s.y0; y <= s.y1; y++)
                 for (int x = s.x0; x <= s.x1; x++)
                 {
-                    float disc = Coverage(x, y, [&](float px, float py) { return (px - cx) * (px - cx) + (py - cy) * (py - cy) < r * r; });
-                    if (disc <= 0)
-                        continue;
-                    // Body: vertical gradient, lighter rim, soft highlight on the upper half.
-                    float k = Clamp01((y + 0.5f - (cy - r)) / (2 * r));
-                    float base = 74 - 50 * k;
-                    float d = std::sqrt((x + 0.5f - cx) * (x + 0.5f - cx) + (y + 0.5f - cy) * (y + 0.5f - cy));
-                    if (d > r - 1.3f)
-                        base += 38;
-                    c.Blend(x, y, base, base, base + 8, disc);
-                    float gloss = Coverage(x, y, [&](float px, float py) {
-                        float ex = (px - cx) / (r * 0.78f), ey = (py - (cy - r * 0.38f)) / (r * 0.5f);
-                        return ex * ex + ey * ey < 1.0f;
-                    });
-                    c.Blend(x, y, 255, 255, 255, gloss * 0.16f * disc);
-                    float mark = Coverage(x, y, [&](float px, float py) {
-                        switch (s.glyph)
-                        {
-                        case Glyph::Cross:
-                            return SegmentDistance(px, py, cx - sym, cy - sym, cx + sym, cy + sym) < t / 2 ||
-                                   SegmentDistance(px, py, cx - sym, cy + sym, cx + sym, cy - sym) < t / 2;
-                        case Glyph::Circle:
-                        {
-                            float dd = std::sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
-                            return std::abs(dd - sym * 1.05f) < t / 2;
-                        }
-                        case Glyph::Square:
-                        {
-                            float m = std::max(std::abs(px - cx), std::abs(py - cy));
-                            return std::abs(m - sym * 0.88f) < t / 2;
-                        }
-                        default:
-                        {
-                            float ty = cy + sym * 0.12f;
-                            float ax = cx, ay = ty - sym * 1.08f, bx = cx - sym * 1.1f, by = ty + sym * 0.8f, ex = cx + sym * 1.1f, ey = by;
-                            return SegmentDistance(px, py, ax, ay, bx, by) < t / 2 || SegmentDistance(px, py, bx, by, ex, ey) < t / 2 ||
-                                   SegmentDistance(px, py, ex, ey, ax, ay) < t / 2;
-                        }
-                        }
-                    });
-                    c.Blend(x, y, col[0], col[1], col[2], mark * disc);
+                    int n = 0;
+                    for (int sy = 0; sy < 4; sy++)
+                        for (int sx = 0; sx < 4; sx++)
+                            n += inside(x + (sx + 0.5f) / 4.0f, y + (sy + 0.5f) / 4.0f) ? 1 : 0;
+                    if (n)
+                        c.Blend(x, y, color, alpha * n / 16.0f);
                 }
         }
 
-        // Anti-aliased text coverage from GDI (Arial bold), trimmed to its ink.
-        std::vector<float> TextMask(const wchar_t* text, int pixelHeight, int& tw, int& th, int charWidth = 0)
+        // Rounded rectangle (corner radii top / bottom), optionally grown by `grow`.
+        bool InRoundRect(float px, float py, float x0, float y0, float x1, float y1, float rTop, float rBottom, float grow = 0)
+        {
+            x0 -= grow, y0 -= grow, x1 += grow, y1 += grow;
+            rTop = std::max(rTop + grow, 0.0f);
+            rBottom = std::max(rBottom + grow, 0.0f);
+            if (px < x0 || px > x1 || py < y0 || py > y1)
+                return false;
+            float r = py < (y0 + y1) / 2 ? rTop : rBottom;
+            float cy = py < (y0 + y1) / 2 ? y0 + r : y1 - r;
+            float qx = std::max({ x0 + r - px, px - (x1 - r), 0.0f });
+            float qy = py < (y0 + y1) / 2 ? std::max(cy - py, 0.0f) : std::max(py - cy, 0.0f);
+            return qx * qx + qy * qy <= r * r;
+        }
+
+        // ---- text: GDI (Arial bold) drawn 4x larger, box-filtered down to fit ----
+        std::vector<float> TextMask(const wchar_t* text, int pixelHeight, int& tw, int& th)
         {
             tw = th = 0;
             const int W = 512, H = 160;
@@ -417,7 +436,7 @@ namespace rt::gpu::icons
             bi.bmiHeader.biBitCount = 32;
             void* bits = nullptr;
             HDC dc = CreateCompatibleDC(nullptr);
-            HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            HBITMAP bmp = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
             std::vector<float> out;
             if (!dc || !bmp || !bits)
             {
@@ -428,7 +447,7 @@ namespace rt::gpu::icons
                 return out;
             }
             HGDIOBJ oldBmp = SelectObject(dc, bmp);
-            HFONT font = CreateFontW(-pixelHeight, charWidth, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+            HFONT font = CreateFontW(-pixelHeight, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                                      ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Arial");
             HGDIOBJ oldFont = SelectObject(dc, font);
             memset(bits, 0, size_t(W) * H * 4);
@@ -459,15 +478,13 @@ namespace rt::gpu::icons
             return out;
         }
 
-        // Text coverage fitting a maxW x maxH box: drawn 4x larger, then box-filtered down (keeps letter
-        // shapes at 6-10 px, squeezing horizontally if needed).
         std::vector<float> TextFit(const wchar_t* text, int maxW, int maxH, int& tw, int& th)
         {
             int bw = 0, bh = 0;
             std::vector<float> big = TextMask(text, maxH * 4 * 4 / 3, bw, bh); // cap height ~ 3/4 of the em
             tw = th = 0;
-            if (big.empty())
-                return big;
+            if (big.empty() || maxW < 1 || maxH < 1)
+                return {};
             th = std::min(maxH, std::max(1, int(std::lround(bh / 4.0))));
             float sy = float(bh) / th;
             tw = std::min(maxW, std::max(1, int(std::lround(bw / sy))));
@@ -490,82 +507,293 @@ namespace rt::gpu::icons
             return out;
         }
 
-        // Shoulder / trigger: light rounded pill with a dark outline and L1 / R1 / L2 / R2.
-        void PaintShoulder(Canvas& c, const Spot& s)
+        // Text centered on (cx, cy) inside maxW x maxH; `outline` adds a 1 px dark halo.
+        void Text(Canvas& c, const wchar_t* text, float cx, float cy, int maxW, int maxH, Rgb color, bool outline = false)
         {
-            c.Clear(s.x0, s.y0, s.x1, s.y1);
-            float x0 = s.x0 + 0.5f, y0 = s.y0 + 0.5f, x1 = s.x1 + 0.5f, y1 = s.y1 + 0.5f;
-            float rad = std::min(x1 - x0, y1 - y0) * 0.32f;
-            auto inRound = [&](float px, float py, float inset) {
-                float ax = x0 + inset, ay = y0 + inset, bx = x1 - inset, by = y1 - inset, rr = std::max(rad - inset, 0.5f);
-                float qx = std::max({ ax + rr - px, px - (bx - rr), 0.0f }), qy = std::max({ ay + rr - py, py - (by - rr), 0.0f });
-                return px >= ax && px <= bx && py >= ay && py <= by && qx * qx + qy * qy <= rr * rr;
-            };
-            for (int y = s.y0; y <= s.y1; y++)
-                for (int x = s.x0; x <= s.x1; x++)
-                {
-                    float outer = Coverage(x, y, [&](float px, float py) { return inRound(px, py, 0.0f); });
-                    float inner = Coverage(x, y, [&](float px, float py) { return inRound(px, py, 1.2f); });
-                    c.Blend(x, y, 28, 28, 32, outer);
-                    float k = Clamp01((y + 0.5f - y0) / (y1 - y0));
-                    float v = 250 - 44 * k;
-                    c.Blend(x, y, v, v, v + 4, inner);
-                }
-            const wchar_t* label = s.glyph == Glyph::L1 ? L"L1" : s.glyph == Glyph::R1 ? L"R1" : s.glyph == Glyph::L2 ? L"L2" : L"R2";
-            bool vertical = (s.y1 - s.y0) > (s.x1 - s.x0);
-            int boxW = s.x1 - s.x0 + 1, boxH = s.y1 - s.y0 + 1;
             int tw = 0, th = 0;
-            std::vector<float> mask = vertical ? TextFit(label, boxW - 3, 8, tw, th) : TextFit(label, boxW - 6, boxH - 6, tw, th);
+            std::vector<float> mask = TextFit(text, maxW, maxH, tw, th);
             if (mask.empty())
                 return;
-            int ox = s.x0 + (boxW - tw) / 2;
-            int oy = vertical ? s.y1 - 3 - th : s.y0 + (boxH - th) / 2; // triggers: label in the lower part
-            for (int y = 0; y < th; y++)
-                for (int x = 0; x < tw; x++)
-                    c.Blend(ox + x, oy + y, 16, 16, 18, mask[size_t(y) * tw + x]);
-        }
-    }
-
-    namespace
-    {
-        // Small label (white, dark outline) like the game's BACK / START captions: SHARE / OPTIONS,
-        // condensed until it fits the original width.
-        void PaintLabel(Canvas& c, const Spot& s)
-        {
-            c.Clear(s.x0, s.y0, s.x1, s.y1);
-            const wchar_t* label = s.glyph == Glyph::Share ? L"SHARE" : L"OPTIONS";
-            int boxW = s.x1 - s.x0 + 1, boxH = s.y1 - s.y0 + 1;
-            int tw = 0, th = 0;
-            std::vector<float> mask = TextFit(label, boxW - 2, boxH - 2, tw, th);
-            if (mask.empty())
-                return;
-            int ox = s.x0 + (boxW - tw) / 2, oy = s.y0 + (boxH - th) / 2;
+            int ox = int(std::lround(cx - tw / 2.0f)), oy = int(std::lround(cy - th / 2.0f));
             auto at = [&](int x, int y) { return (x < 0 || y < 0 || x >= tw || y >= th) ? 0.0f : mask[size_t(y) * tw + x]; };
             for (int y = -1; y <= th; y++)
                 for (int x = -1; x <= tw; x++)
                 {
-                    float outline = 0;
-                    for (int dy = -1; dy <= 1; dy++)
-                        for (int dx = -1; dx <= 1; dx++)
-                            outline = std::max(outline, at(x + dx, y + dy));
-                    c.Blend(ox + x, oy + y, 24, 24, 28, outline);
-                    c.Blend(ox + x, oy + y, 255, 255, 255, at(x, y));
+                    if (outline)
+                    {
+                        float o = 0;
+                        for (int dy = -1; dy <= 1; dy++)
+                            for (int dx = -1; dx <= 1; dx++)
+                                o = std::max(o, at(x + dx, y + dy));
+                        c.Blend(ox + x, oy + y, kDark, o);
+                    }
+                    c.Blend(ox + x, oy + y, color, at(x, y));
                 }
         }
+
+        // Face button: dark disc, thin coloured ring, coloured symbol.
+        void PaintFace(Canvas& c, const Spot& s)
+        {
+            float cx = (s.x0 + s.x1 + 1) / 2.0f, cy = (s.y0 + s.y1 + 1) / 2.0f;
+            float r = std::min(s.x1 - s.x0 + 1, s.y1 - s.y0 + 1) / 2.0f - 0.2f;
+            if (s.round) // keep the artwork around the disc
+            {
+                for (int y = s.y0; y <= s.y1; y++)
+                    for (int x = s.x0; x <= s.x1; x++)
+                        if ((x + 0.5f - cx) * (x + 0.5f - cx) + (y + 0.5f - cy) * (y + 0.5f - cy) < r * r)
+                            c.Clear(x, y, x, y);
+            }
+            else
+                c.Clear(s.x0, s.y0, s.x1, s.y1);
+            float ring = std::max(1.25f, r * 0.11f), t = std::max(1.5f, r * 0.2f), sym = r * 0.46f;
+            Rgb col = s.glyph == Glyph::Cross ? Rgb{ 146, 156, 220 } : s.glyph == Glyph::Circle ? Rgb{ 234, 86, 96 }
+                    : s.glyph == Glyph::Square ? Rgb{ 230, 116, 168 } : Rgb{ 40, 200, 176 };
+            auto dist = [&](float px, float py) { return std::sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy)); };
+            Fill(c, s, kDark, [&](float px, float py) { return dist(px, py) < r; });
+            Fill(c, s, col, [&](float px, float py) { float d = dist(px, py); return d < r && d > r - ring; });
+            Fill(c, s, col, [&](float px, float py) {
+                switch (s.glyph)
+                {
+                case Glyph::Cross:
+                    return SegmentDistance(px, py, cx - sym, cy - sym, cx + sym, cy + sym) < t / 2 ||
+                           SegmentDistance(px, py, cx - sym, cy + sym, cx + sym, cy - sym) < t / 2;
+                case Glyph::Circle:
+                    return std::abs(dist(px, py) - sym * 1.0f) < t / 2;
+                case Glyph::Square:
+                    return std::abs(std::max(std::abs(px - cx), std::abs(py - cy)) - sym * 0.86f) < t / 2;
+                default:
+                {
+                    float ty = cy + sym * 0.15f;
+                    float ax = cx, ay = ty - sym * 1.05f, bx = cx - sym * 1.08f, by = ty + sym * 0.78f, ex = cx + sym * 1.08f, ey = by;
+                    return SegmentDistance(px, py, ax, ay, bx, by) < t / 2 || SegmentDistance(px, py, bx, by, ex, ey) < t / 2 ||
+                           SegmentDistance(px, py, ex, ey, ax, ay) < t / 2;
+                }
+                }
+            });
+        }
+
+        // L1 / R1 (wide pill), L2 / R2 (tall trigger, rounded top): light shape, dark outline and text.
+        void PaintShoulder(Canvas& c, const Spot& s)
+        {
+            c.Clear(s.x0, s.y0, s.x1, s.y1);
+            bool trigger = s.glyph == Glyph::L2 || s.glyph == Glyph::R2;
+            float x0 = s.x0 + 1.0f, y0 = s.y0 + 1.0f, x1 = s.x1, y1 = s.y1;
+            float w = x1 - x0, h = y1 - y0;
+            float rTop = trigger ? w * 0.48f : h * 0.42f, rBottom = trigger ? w * 0.18f : h * 0.30f;
+            Fill(c, s, kDark, [&](float px, float py) { return InRoundRect(px, py, x0, y0, x1, y1, rTop, rBottom, 1.0f); });
+            Fill(c, s, kLight, [&](float px, float py) { return InRoundRect(px, py, x0, y0, x1, y1, rTop, rBottom); });
+            const wchar_t* label = s.glyph == Glyph::L1 ? L"L1" : s.glyph == Glyph::R1 ? L"R1" : s.glyph == Glyph::L2 ? L"L2" : L"R2";
+            if (trigger)
+                Text(c, label, (x0 + x1) / 2, y1 - h * 0.36f, int(w) - 2, std::max(6, int(w * 0.58f)), kDark);
+            else
+                Text(c, label, (x0 + x1) / 2, (y0 + y1) / 2, int(w) - 6, int(h) - 5, kDark);
+        }
+
+        // OPTIONS / SHARE: caption on top, small vertical pill under it (filled / outlined).
+        void PaintMenuButton(Canvas& c, const Spot& s)
+        {
+            c.Clear(s.x0, s.y0, s.x1, s.y1);
+            float cx = (s.x0 + s.x1 + 1) / 2.0f;
+            int capH = 9;
+            Text(c, s.glyph == Glyph::Share ? L"SHARE" : L"OPTIONS", cx, s.y0 + capH / 2.0f + 0.5f, s.x1 - s.x0 - 1, capH - 2, kBright, true);
+            float pw = 9.0f, py0 = s.y0 + capH + 3.0f, py1 = float(s.y1);
+            float x0 = cx - pw / 2, x1 = cx + pw / 2;
+            Spot body{ s.x0, uint16_t(s.y0 + capH), s.x1, s.y1, s.glyph };
+            Fill(c, body, kDark, [&](float px, float py) { return InRoundRect(px, py, x0, py0, x1, py1, pw / 2, pw / 2, 1.0f); });
+            if (s.glyph == Glyph::Options)
+                Fill(c, body, kLight, [&](float px, float py) { return InRoundRect(px, py, x0, py0, x1, py1, pw / 2, pw / 2); });
+            else
+                Fill(c, body, kLight, [&](float px, float py) {
+                    return InRoundRect(px, py, x0, py0, x1, py1, pw / 2, pw / 2) && !InRoundRect(px, py, x0, py0, x1, py1, pw / 2, pw / 2, -1.4f);
+                });
+        }
+
+        // Analog stick: light disc, dark inner ring, L / R (L3 / R3 when pressed, with an arrow).
+        void PaintStick(Canvas& c, const Spot& s)
+        {
+            c.Clear(s.x0, s.y0, s.x1, s.y1);
+            bool press = s.glyph == Glyph::StickL3 || s.glyph == Glyph::StickR3;
+            float w = float(std::min(s.x1 - s.x0 + 1, s.y1 - s.y0 + 1));
+            float r = w / 2.0f - 1.2f;
+            float cx = (s.x0 + s.x1 + 1) / 2.0f, cy = s.y1 + 1 - w / 2.0f; // disc at the bottom of the box
+            auto dist = [&](float px, float py) { return std::sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy)); };
+            Fill(c, s, kDark, [&](float px, float py) { return dist(px, py) < r + 1.0f; });
+            Fill(c, s, kLight, [&](float px, float py) { return dist(px, py) < r; });
+            float ring = std::max(1.2f, r * 0.1f);
+            Fill(c, s, kDark, [&](float px, float py) { float d = dist(px, py); return d < r * 0.84f && d > r * 0.84f - ring; });
+            bool left = s.glyph == Glyph::StickL || s.glyph == Glyph::StickL3;
+            const wchar_t* label = press ? (left ? L"L3" : L"R3") : (left ? L"L" : L"R");
+            Text(c, label, cx, cy, int(r * 1.2f), int(r * 0.85f), kDark);
+            if (press)
+            {
+                // Down arrow above the disc ("press").
+                float top = float(s.y0), tip = cy - r - 1.5f, half = r * 0.42f;
+                Spot arrow{ s.x0, s.y0, s.x1, uint16_t(std::max<int>(s.y0, int(tip) + 1)), s.glyph };
+                auto inTri = [&](float px, float py) {
+                    if (py < top + 0.5f || py > tip)
+                        return false;
+                    float k = (tip - py) / std::max(tip - top - 0.5f, 1.0f); // 1 at the top, 0 at the tip
+                    return std::abs(px - cx) < half * k + 0.01f;
+                };
+                Fill(c, arrow, kDark, [&](float px, float py) { return inTri(px, py) || inTri(px - 0.8f, py) || inTri(px + 0.8f, py - 0.8f); });
+                Fill(c, arrow, kBright, inTri);
+            }
+        }
+
+        // D-pad: four arms pointing at the centre; highlighted arms bright, the others dim.
+        void PaintDpad(Canvas& c, const Spot& s)
+        {
+            c.Clear(s.x0, s.y0, s.x1, s.y1);
+            float cx = (s.x0 + s.x1 + 1) / 2.0f, cy = (s.y0 + s.y1 + 1) / 2.0f;
+            float R = std::min(s.x1 - s.x0 + 1, s.y1 - s.y0 + 1) / 2.0f - 0.8f;
+            float a = R * 0.34f, gap = R * 0.07f;
+            bool lit[4] = {}; // up, right, down, left
+            if (s.glyph == Glyph::DpadUD) lit[0] = lit[2] = true;
+            if (s.glyph == Glyph::DpadLR) lit[1] = lit[3] = true;
+            if (s.glyph == Glyph::DpadR) lit[1] = true;
+            if (s.glyph == Glyph::DpadL) lit[3] = true;
+            // Arm along +u (u = distance from the centre, v = across): square end, pointed inner end.
+            auto inArm = [&](float u, float v, float grow) {
+                float av = std::abs(v);
+                if (av > a + grow || u > R + grow)
+                    return false;
+                return u - gap + grow >= av; // 45-degree point towards the centre
+            };
+            auto arm = [&](int i, float px, float py, float grow) {
+                float dx = px - cx, dy = py - cy;
+                float u = i == 0 ? -dy : i == 1 ? dx : i == 2 ? dy : -dx;
+                float v = i == 0 || i == 2 ? dx : dy;
+                return inArm(u, v, grow);
+            };
+            Fill(c, s, kDark, [&](float px, float py) {
+                for (int i = 0; i < 4; i++)
+                    if (arm(i, px, py, 1.0f))
+                        return true;
+                return false;
+            });
+            for (int i = 0; i < 4; i++)
+                Fill(c, s, lit[i] ? kBright : kDim, [&](float px, float py) { return arm(i, px, py, 0.0f); });
+        }
+
+        // Signed distances (pixels; < 0 inside).
+        float SdRoundRect(float px, float py, float cx, float cy, float hw, float hh, float r)
+        {
+            float qx = std::abs(px - cx) - hw + r, qy = std::abs(py - cy) - hh + r;
+            float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
+            return std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f) - r;
+        }
+        float SdCapsule(float px, float py, float ax, float ay, float bx, float by, float r)
+        {
+            return SegmentDistance(px, py, ax, ay, bx, by) - r;
+        }
+
+        // DualShock 4 seen from the front, drawn over the Xbox 360 controller picture.
+        void PaintPad(Canvas& c, const Spot& s)
+        {
+            c.Clear(s.x0, s.y0, s.x1, s.y1);
+            float w = float(s.x1 - s.x0 + 1), h = float(s.y1 - s.y0 + 1);
+            float X = float(s.x0), Y = float(s.y0);
+            auto P = [&](float u, float v) { return std::pair<float, float>(X + u * w, Y + v * h); };
+            auto body = [&](float px, float py) {
+                auto [cx, cy] = P(0.5f, 0.36f);
+                float d = SdRoundRect(px, py, cx, cy, w * 0.40f, h * 0.24f, h * 0.16f);
+                auto [lax, lay] = P(0.24f, 0.42f);
+                auto [lbx, lby] = P(0.15f, 0.84f);
+                auto [rax, ray] = P(0.76f, 0.42f);
+                auto [rbx, rby] = P(0.85f, 0.84f);
+                d = std::min(d, SdCapsule(px, py, lax, lay, lbx, lby, w * 0.115f));
+                d = std::min(d, SdCapsule(px, py, rax, ray, rbx, rby, w * 0.115f));
+                auto [mx, my] = P(0.5f, 0.56f);
+                d = std::min(d, SdRoundRect(px, py, mx, my, w * 0.24f, h * 0.15f, h * 0.08f));
+                return d;
+            };
+            float line = std::max(1.0f, w * 0.012f);
+            Fill(c, s, kDark, [&](float px, float py) { return body(px, py) < line; });
+            Fill(c, s, Rgb{ 214, 220, 230 }, [&](float px, float py) { return body(px, py) < 0; });
+            // Touchpad, light bar line, SHARE / OPTIONS, PS button.
+            auto [tx, ty] = P(0.5f, 0.27f);
+            Fill(c, s, Rgb{ 70, 78, 94 }, [&](float px, float py) { return SdRoundRect(px, py, tx, ty, w * 0.15f, h * 0.13f, h * 0.03f) < 0; });
+            for (float u : { 0.31f, 0.69f })
+            {
+                auto [ox, oy] = P(u, 0.19f);
+                Fill(c, s, kDark, [&](float px, float py) { return SdRoundRect(px, py, ox, oy, w * 0.012f + 0.5f, h * 0.04f, w * 0.012f) < 0; });
+            }
+            auto [gx, gy] = P(0.5f, 0.52f);
+            Fill(c, s, kDark, [&](float px, float py) { return std::hypot(px - gx, py - gy) < w * 0.028f + 0.4f; });
+            // D-pad.
+            auto [dx, dy] = P(0.21f, 0.34f);
+            float arm = w * 0.06f, thick = w * 0.022f + 0.4f;
+            Fill(c, s, Rgb{ 84, 92, 108 }, [&](float px, float py) {
+                return SdRoundRect(px, py, dx, dy, arm, thick, 0.5f) < 0 || SdRoundRect(px, py, dx, dy, thick, arm, 0.5f) < 0;
+            });
+            // Face buttons: triangle up, circle right, cross down, square left.
+            auto [fx, fy] = P(0.79f, 0.34f);
+            float off = w * 0.062f, br = w * 0.026f + 0.4f, sym = br * 0.55f, st = std::max(0.8f, br * 0.3f);
+            struct F { float ox, oy; Rgb col; int kind; };
+            const F faces[4] = { { 0, -off, Rgb{ 40, 200, 176 }, 3 }, { off, 0, Rgb{ 234, 86, 96 }, 1 },
+                                 { 0, off, Rgb{ 146, 156, 220 }, 0 }, { -off, 0, Rgb{ 230, 116, 168 }, 2 } };
+            for (const F& f : faces)
+            {
+                float bx = fx + f.ox, by = fy + f.oy;
+                Fill(c, s, kDark, [&](float px, float py) { return std::hypot(px - bx, py - by) < br; });
+                Fill(c, s, f.col, [&](float px, float py) {
+                    float qx = px - bx, qy = py - by;
+                    if (w < 120) // too small for symbols: coloured dot
+                        return std::hypot(qx, qy) < br * 0.5f;
+                    switch (f.kind)
+                    {
+                    case 0: return SegmentDistance(qx, qy, -sym, -sym, sym, sym) < st || SegmentDistance(qx, qy, -sym, sym, sym, -sym) < st;
+                    case 1: return std::abs(std::hypot(qx, qy) - sym) < st;
+                    case 2: return std::abs(std::max(std::abs(qx), std::abs(qy)) - sym * 0.85f) < st;
+                    default:
+                        return SegmentDistance(qx, qy, 0, -sym, -sym, sym * 0.75f) < st || SegmentDistance(qx, qy, -sym, sym * 0.75f, sym, sym * 0.75f) < st ||
+                               SegmentDistance(qx, qy, sym, sym * 0.75f, 0, -sym) < st;
+                    }
+                });
+            }
+            // Sticks.
+            for (float u : { 0.36f, 0.64f })
+            {
+                auto [sx, sy] = P(u, 0.6f);
+                float sr = w * 0.075f;
+                Fill(c, s, kDark, [&](float px, float py) { return std::hypot(px - sx, py - sy) < sr + line; });
+                Fill(c, s, Rgb{ 58, 64, 78 }, [&](float px, float py) { return std::hypot(px - sx, py - sy) < sr; });
+                Fill(c, s, Rgb{ 92, 100, 118 }, [&](float px, float py) { float d = std::hypot(px - sx, py - sy); return d < sr * 0.72f && d > sr * 0.72f - line * 1.2f; });
+            }
+        }
+
+        // The game's BACK/START glyphs are taller than their caption; the face buttons etc. use the
+        // whole box.
+        void Paint(Canvas& c, const Spot& s)
+        {
+            switch (s.glyph)
+            {
+            case Glyph::Cross: case Glyph::Circle: case Glyph::Square: case Glyph::Triangle: PaintFace(c, s); break;
+            case Glyph::L1: case Glyph::R1: case Glyph::L2: case Glyph::R2: PaintShoulder(c, s); break;
+            case Glyph::Share: case Glyph::Options: PaintMenuButton(c, s); break;
+            case Glyph::StickL: case Glyph::StickR: case Glyph::StickL3: case Glyph::StickR3: PaintStick(c, s); break;
+            case Glyph::Pad: PaintPad(c, s); break;
+            default: PaintDpad(c, s); break;
+            }
+        }
+
+        std::atomic<int> s_iconSetting{ -1 };
+        std::atomic<uint64_t> s_iconSettingAt{ 0 };
     }
 
     bool IsIconTexture(uint64_t hash) { return Find(hash) != nullptr; }
 
+    void ReloadSettings() { s_iconSetting = -1; }
+
     bool PlayStationActive()
     {
-        static std::atomic<int> setting{ -1 };
-        static std::atomic<uint64_t> readAt{ 0 };
         uint64_t now = GetTickCount64();
-        if (setting < 0 || now - readAt > 2000) // settings.ini may change (launcher / in-game menu)
+        if (s_iconSetting < 0 || now - s_iconSettingAt > 2000) // settings.ini may change (launcher / in-game menu)
         {
-            setting = vestroia::LoadSettings().icons;
-            readAt = now;
+            s_iconSetting = vestroia::LoadSettings().icons;
+            s_iconSettingAt = now;
         }
+        int setting = s_iconSetting;
         if (setting == 2)
             return true;
         if (setting == 1)
@@ -587,14 +815,7 @@ namespace rt::gpu::icons
             c.map[i] = s < 4 ? int(s) : -1;
         }
         for (const Spot& s : t->spots)
-        {
-            if (s.glyph <= Glyph::Triangle)
-                PaintFace(c, s);
-            else if (s.glyph <= Glyph::R2)
-                PaintShoulder(c, s);
-            else
-                PaintLabel(c, s);
-        }
+            Paint(c, s);
         static bool logged = false;
         if (!logged)
         {

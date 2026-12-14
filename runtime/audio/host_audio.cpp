@@ -3,6 +3,7 @@
 // XAudioSubmitRenderDriverFrame; they are downmixed to stereo and played here.
 #include "../common.h"
 #include "../kernel/thread.h"
+#include "vestroia.h"
 
 #include <algorithm>
 #include <atomic>
@@ -36,6 +37,10 @@ namespace rt
         std::atomic<bool> s_ok{ false };
         bool s_buffering = true;
         std::atomic<uint32_t> s_underruns{ 0 };
+        // Player options (settings.ini [audio] volume / follow_fps; the pause menu changes them live).
+        std::atomic<float> s_volume{ 1.0f };
+        std::atomic<bool> s_followSetting{ true };
+        std::atomic<bool> s_paused{ false }; // in-game menu: silence, the queue is not consumed
 
         // ---- Audio follows the video frame rate ----
         // When the game drops below 30 fps the picture runs slow while audio would stay in real
@@ -73,8 +78,9 @@ namespace rt
 
         bool FollowVideoEnabled()
         {
-            static const bool on = [] { const char* v = getenv("BAKUGAN_AUDIO_FOLLOW_VIDEO"); return !(v && v[0] == '0'); }();
-            return on;
+            // The environment variable (tests) wins over settings.ini.
+            static const int env = [] { const char* v = getenv("BAKUGAN_AUDIO_FOLLOW_VIDEO"); return v ? (v[0] == '0' ? 0 : 1) : -1; }();
+            return env >= 0 ? env == 1 : s_followSetting.load();
         }
 
         // Video frame rate over the last 0.5 s; 0 when unknown or stalled (> 250 ms without a frame).
@@ -230,7 +236,13 @@ namespace rt
                 BYTE* data = nullptr;
                 if (FAILED(render->GetBuffer(frames, &data)))
                     continue;
+                if (s_paused)
+                {
+                    render->ReleaseBuffer(total, AUDCLNT_BUFFERFLAGS_SILENT);
+                    continue;
+                }
                 float* out = reinterpret_cast<float*>(data);
+                float* const outStart = out;
                 {
                     std::lock_guard lock(s_mutex);
                     // Speed from the video frame rate, moved gradually (at most 0.5 per second).
@@ -313,6 +325,10 @@ namespace rt
                         s_st.prevStart -= int64_t(keep / 2);
                     }
                 }
+                float volume = s_volume.load();
+                if (volume < 0.999f)
+                    for (UINT32 i = 0; i < total * 2; i++)
+                        outStart[i] *= volume;
                 render->ReleaseBuffer(total, 0);
             }
         }
@@ -337,6 +353,23 @@ namespace rt
         uint32_t i = s_frameCount.load();
         s_frameTimes[i % kFrameRing].store(t.QuadPart);
         s_frameCount.store(i + 1);
+    }
+
+    // Options: volume 0..100 (perceptual curve), audio follows the frame rate, pause (silence).
+    void HostAudioSetVolume(int percent)
+    {
+        float v = std::clamp(percent, 0, 100) / 100.0f;
+        s_volume = v * v; // closer to perceived loudness than linear
+    }
+    void HostAudioSetFollowVideo(bool on) { s_followSetting = on; }
+    void HostAudioSetPaused(bool paused) { s_paused = paused; }
+    void HostAudioLoadSettings()
+    {
+        vestroia::Settings s = vestroia::LoadSettings();
+        HostAudioSetVolume(s.volume);
+        HostAudioSetFollowVideo(s.followFps);
+        LOGI("Host audio options: volume %d%%, audio follows the frame rate %s%s", s.volume, s.followFps ? "on" : "off",
+             getenv("BAKUGAN_AUDIO_FOLLOW_VIDEO") ? " (overridden by BAKUGAN_AUDIO_FOLLOW_VIDEO)" : "");
     }
 
     // Frames queued for the device; -1 when host audio is unavailable. The guest audio thread

@@ -16,6 +16,7 @@ namespace vestroia::pad
         kDpadUp = 0x0001, kDpadDown = 0x0002, kDpadLeft = 0x0004, kDpadRight = 0x0008,
         kStart = 0x0010, kBack = 0x0020, kLeftThumb = 0x0040, kRightThumb = 0x0080,
         kLeftShoulder = 0x0100, kRightShoulder = 0x0200, kA = 0x1000, kB = 0x2000, kX = 0x4000, kY = 0x8000,
+        kGuide = 0x0400, // PS / Xbox button (not passed to the game; opens the Project Vestroia menu)
     };
 
     struct State

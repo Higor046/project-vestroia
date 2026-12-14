@@ -3,6 +3,8 @@
 // the CPU into an upload buffer and copied to the back buffer.
 #include "gpu.h"
 #include "../common.h"
+#include "pause_menu.h"
+#include "vestroia.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -18,8 +20,14 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include <imgui.h>
+#include <imgui_impl_dx12.h>
+#include <imgui_impl_win32.h>
+
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 using Microsoft::WRL::ComPtr;
 
@@ -48,14 +56,18 @@ namespace rt::gpu::detail
         uint64_t s_fenceValue = 0;
         HANDLE s_fenceEvent = nullptr;
 
-        // Player settings next to the executable (settings.ini, [display] fullscreen=0/1).
-        std::wstring SettingsPath()
-        {
-            wchar_t exe[MAX_PATH];
-            DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-            std::wstring path(exe, n);
-            return path.substr(0, path.find_last_of(L"\\/") + 1) + L"settings.ini";
-        }
+        // Player settings next to the executable (settings.ini: [display] fullscreen, vsync, window_scale).
+        std::wstring SettingsPath() { return vestroia::SettingsPath().wstring(); }
+        std::atomic<bool> s_vsync{ false };
+
+        // In-game menu (pause_menu.cpp): ImGui on the presenter's swap chain. The window thread
+        // feeds it messages and the GPU thread builds/draws frames, so both hold s_imguiMutex.
+        std::mutex s_imguiMutex;
+        bool s_imguiReady = false;
+        ComPtr<ID3D12DescriptorHeap> s_rtvHeap, s_srvHeap;
+        UINT s_rtvIncrement = 0, s_srvIncrement = 0, s_srvNext = 0;
+        ComPtr<ID3D12Resource> s_lastFrame; // copy of the frame shown when the menu opened
+        constexpr UINT WM_APP_FULLSCREEN = WM_APP + 1; // wParam = on (from other threads)
 
         // Borderless fullscreen on the window's monitor (Alt+Enter / F11). The swap chain stays
         // 1280x720 and is stretched by the flip model.
@@ -88,6 +100,12 @@ namespace rt::gpu::detail
 
         LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
+            if (menu::IsOpen())
+            {
+                std::lock_guard lock(s_imguiMutex);
+                if (s_imguiReady && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp))
+                    return 1;
+            }
             switch (msg)
             {
             case WM_CLOSE:
@@ -105,6 +123,9 @@ namespace rt::gpu::detail
                 if (wp == VK_RETURN)
                     return 0; // no beep on Alt+Enter
                 break;
+            case WM_APP_FULLSCREEN:
+                SetFullscreen(hwnd, wp != 0, true);
+                return 0;
             case WM_KEYDOWN:
                 if (lp & (1 << 30))
                     break; // auto-repeat
@@ -116,15 +137,18 @@ namespace rt::gpu::detail
                 if (wp == VK_F12)
                 {
                     // Players mark the moment a problem happens; reports point to these lines.
-                    static int marks = 0;
-                    LOGW("==== PLAYER MARK #%d (F12): problem reported here", ++marks);
-                    LogFlush();
+                    menu::MarkProblem();
                     FlashWindow(hwnd, FALSE);
+                    return 0;
+                }
+                if (wp == VK_ESCAPE || wp == VK_F1)
+                {
+                    menu::RequestToggle(); // opens on the next frame / closes the menu
                     return 0;
                 }
                 break;
             case WM_SETCURSOR:
-                if (s_fullscreen && LOWORD(lp) == HTCLIENT)
+                if (s_fullscreen && LOWORD(lp) == HTCLIENT && !menu::IsOpen())
                 {
                     SetCursor(nullptr);
                     return TRUE;
@@ -214,14 +238,26 @@ namespace rt::gpu::detail
             wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
             wc.lpszClassName = L"BakuganNative";
             RegisterClassExW(&wc);
-            RECT rc = { 0, 0, LONG(s_width), LONG(s_height) };
+            // Windowed size from settings.ini window_scale (the 1280x720 swap chain is stretched),
+            // kept inside the work area.
+            vestroia::Settings settings = vestroia::LoadSettings();
+            s_vsync = settings.vsync;
+            RECT work;
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+            float scale = std::clamp(settings.windowScale, 0.5f, 4.0f);
+            float fit = std::min(float(work.right - work.left) * 0.95f / (s_width * scale), float(work.bottom - work.top) * 0.92f / (s_height * scale));
+            if (fit < 1.0f)
+                scale *= fit;
+            RECT rc = { 0, 0, LONG(s_width * scale), LONG(s_height * scale) };
             AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+            LOGI("Display options: window %ldx%ld (scale %.2f), fullscreen %s, vsync %s", rc.right - rc.left, rc.bottom - rc.top, scale,
+                 settings.fullscreen ? "on" : "off", settings.vsync ? "on" : "off");
             std::wstring wtitle(titleCopy.begin(), titleCopy.end());
             s_hwnd = CreateWindowExW(0, wc.lpszClassName, wtitle.c_str(), WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                                      CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
                                      nullptr, nullptr, wc.hInstance, nullptr);
             bool ok = s_hwnd && CreateDeviceObjects();
-            if (ok && GetPrivateProfileIntW(L"display", L"fullscreen", 0, SettingsPath().c_str()))
+            if (ok && settings.fullscreen)
                 SetFullscreen(s_hwnd, true, false);
             {
                 std::lock_guard lock(mutex);
@@ -245,6 +281,20 @@ namespace rt::gpu::detail
             LOGI("[gpu] native presenter ready (%ux%u)", s_width, s_height);
         return state > 0;
     }
+
+    // Live option changes (in-game menu).
+    void PresenterSetVsync(bool on)
+    {
+        s_vsync = on;
+        LOGI("Display: vsync %s", on ? "on" : "off");
+    }
+    void PresenterSetFullscreen(bool on)
+    {
+        if (s_hwnd)
+            PostMessageW(s_hwnd, WM_APP_FULLSCREEN, on ? 1 : 0, 0);
+    }
+    bool PresenterFullscreen() { return s_fullscreen; }
+    HWND PresenterWindow() { return s_hwnd; }
 
     ID3D12Device* PresenterDevice() { return s_device.Get(); }
     ID3D12CommandQueue* PresenterQueue() { return s_queue.Get(); }
@@ -270,7 +320,7 @@ namespace rt::gpu::detail
             s_list->Close();
             ID3D12CommandList* lists[] = { s_list.Get() };
             s_queue->ExecuteCommandLists(1, lists);
-            s_swapChain->Present(0, 0); // the guest paces itself on the emulated vblank
+            s_swapChain->Present(s_vsync ? 1 : 0, 0); // without VSync the guest paces itself on the emulated vblank
             QueryPerformanceCounter(&t1);
             s_queue->Signal(s_fence.Get(), ++s_fenceValue);
             if (s_fence->GetCompletedValue() < s_fenceValue)
@@ -282,7 +332,7 @@ namespace rt::gpu::detail
             auto ms = [&](LARGE_INTEGER a, LARGE_INTEGER b) { return double(b.QuadPart - a.QuadPart) * 1000.0 / double(freq.QuadPart); };
             double frame = ms(lastEnd, t2);
             uint64_t faults = ProcessPageFaults();
-            if (frame > 150.0)
+            if (frame > 150.0 && !menu::OpenWithin(frame + 100.0)) // time spent in the pause menu is not a slow frame
             {
                 PROCESS_MEMORY_COUNTERS pmc = { sizeof(pmc) };
                 GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc));
@@ -297,10 +347,151 @@ namespace rt::gpu::detail
         }
     }
 
+    namespace
+    {
+        void SrvAlloc(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu)
+        {
+            UINT i = s_srvNext++;
+            cpu->ptr = s_srvHeap->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(i) * s_srvIncrement;
+            gpu->ptr = s_srvHeap->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(i) * s_srvIncrement;
+        }
+        void SrvFree(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_GPU_DESCRIPTOR_HANDLE) {}
+
+        // Created the first time the menu opens.
+        bool EnsureImGui()
+        {
+            if (s_imguiReady)
+                return true;
+            static bool failed = false;
+            if (failed)
+                return false;
+            failed = true;
+            D3D12_DESCRIPTOR_HEAP_DESC hd = {};
+            hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+            hd.NumDescriptors = kBufferCount;
+            if (FAILED(s_device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&s_rtvHeap))))
+                return false;
+            s_rtvIncrement = s_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            for (UINT i = 0; i < kBufferCount; i++)
+            {
+                D3D12_CPU_DESCRIPTOR_HANDLE h = s_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+                h.ptr += SIZE_T(i) * s_rtvIncrement;
+                s_device->CreateRenderTargetView(s_backBuffers[i].Get(), nullptr, h);
+            }
+            hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+            hd.NumDescriptors = 64;
+            hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+            if (FAILED(s_device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&s_srvHeap))))
+                return false;
+            s_srvIncrement = s_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
+            D3D12_RESOURCE_DESC rd = {};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            rd.Width = s_width;
+            rd.Height = s_height;
+            rd.DepthOrArraySize = 1;
+            rd.MipLevels = 1;
+            rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            rd.SampleDesc.Count = 1;
+            if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&s_lastFrame))))
+                return false;
+            std::lock_guard lock(s_imguiMutex);
+            IMGUI_CHECKVERSION();
+            ImGui::CreateContext();
+            menu::Setup();
+            ImGui_ImplWin32_Init(s_hwnd);
+            ImGui_ImplDX12_InitInfo info;
+            info.Device = s_device.Get();
+            info.CommandQueue = s_queue.Get();
+            info.NumFramesInFlight = kBufferCount;
+            info.RTVFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+            info.DSVFormat = DXGI_FORMAT_UNKNOWN;
+            info.SrvDescriptorHeap = s_srvHeap.Get();
+            info.SrvDescriptorAllocFn = SrvAlloc;
+            info.SrvDescriptorFreeFn = SrvFree;
+            if (!ImGui_ImplDX12_Init(&info))
+                return false;
+            s_imguiReady = true;
+            failed = false;
+            LOGI("[gpu] in-game menu ready (Dear ImGui %s)", IMGUI_VERSION);
+            return true;
+        }
+
+        void Barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
+        {
+            D3D12_RESOURCE_BARRIER b = {};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition.pResource = r;
+            b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            b.Transition.StateBefore = before;
+            b.Transition.StateAfter = after;
+            s_list->ResourceBarrier(1, &b);
+        }
+
+        // The menu loop: runs on the GPU thread (the game waits for it), ~60 Hz with VSync.
+        void RunMenu()
+        {
+            menu::OnOpen();
+            bool keep = true, first = true;
+            while (keep)
+            {
+                {
+                    std::lock_guard lock(s_imguiMutex);
+                    ImGui_ImplDX12_NewFrame();
+                    ImGui_ImplWin32_NewFrame();
+                    ImGuiIO& io = ImGui::GetIO();
+                    RECT rc;
+                    GetClientRect(s_hwnd, &rc);
+                    float cw = float(std::max<LONG>(rc.right - rc.left, 1)), ch = float(std::max<LONG>(rc.bottom - rc.top, 1));
+                    io.DisplaySize = ImVec2(cw, ch);
+                    io.DisplayFramebufferScale = ImVec2(float(s_width) / cw, float(s_height) / ch); // window -> 1280x720 swap chain
+                    menu::FeedGamepad();
+                    ImGui::NewFrame();
+                    keep = menu::Frame();
+                    ImGui::Render();
+                }
+                UINT index = s_swapChain->GetCurrentBackBufferIndex();
+                ID3D12Resource* back = s_backBuffers[index].Get();
+                s_allocator->Reset();
+                s_list->Reset(s_allocator.Get(), nullptr);
+                Barrier(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (first)
+                    Barrier(s_lastFrame.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                first = false;
+                s_list->CopyResource(back, s_lastFrame.Get());
+                Barrier(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                D3D12_CPU_DESCRIPTOR_HANDLE rtv = s_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+                rtv.ptr += SIZE_T(index) * s_rtvIncrement;
+                s_list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+                ID3D12DescriptorHeap* heaps[] = { s_srvHeap.Get() };
+                s_list->SetDescriptorHeaps(1, heaps);
+                {
+                    std::lock_guard lock(s_imguiMutex);
+                    ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), s_list.Get());
+                }
+                Barrier(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+                if (!keep)
+                    Barrier(s_lastFrame.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+                s_list->Close();
+                ID3D12CommandList* lists[] = { s_list.Get() };
+                s_queue->ExecuteCommandLists(1, lists);
+                s_swapChain->Present(1, 0); // paces the menu at the display rate
+                s_queue->Signal(s_fence.Get(), ++s_fenceValue);
+                if (s_fence->GetCompletedValue() < s_fenceValue)
+                {
+                    s_fence->SetEventOnCompletion(s_fenceValue, s_fenceEvent);
+                    WaitForSingleObject(s_fenceEvent, INFINITE);
+                }
+            }
+            menu::OnClose();
+        }
+    }
+
     void PresentTexture(ID3D12Resource* texture, uint32_t width, uint32_t height)
     {
         if (!s_swapChain)
             return;
+        bool openMenu = menu::ShouldOpen() && EnsureImGui();
         UINT index = s_swapChain->GetCurrentBackBufferIndex();
         ID3D12Resource* back = s_backBuffers[index].Get();
         s_allocator->Reset();
@@ -320,15 +511,25 @@ namespace rt::gpu::detail
         src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         D3D12_BOX box = { 0, 0, 0, std::min(width, s_width), std::min(height, s_height), 1 };
         s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+        if (openMenu)
+        {
+            D3D12_TEXTURE_COPY_LOCATION keep = {};
+            keep.pResource = s_lastFrame.Get();
+            keep.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            s_list->CopyTextureRegion(&keep, 0, 0, 0, &src, &box);
+        }
         std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
         s_list->ResourceBarrier(1, &b);
         SubmitAndPresent();
+        if (openMenu)
+            RunMenu();
     }
 
     void Present(uint32_t frontBuffer, uint32_t width, uint32_t height)
     {
         if (!s_swapChain)
             return;
+        bool openMenu = menu::ShouldOpen() && EnsureImGui();
         uint32_t w = std::min(width, s_width), h = std::min(height, s_height);
         // Untile the front buffer (32 bpp; R,G,B,A byte order with no endian swap).
         if (frontBuffer)
@@ -375,12 +576,19 @@ namespace rt::gpu::detail
         srcLoc.PlacedFootprint.Footprint.Depth = 1;
         srcLoc.PlacedFootprint.Footprint.RowPitch = s_uploadPitch;
         s_list->CopyTextureRegion(&dst, 0, 0, 0, &srcLoc, nullptr);
+        if (openMenu)
+        {
+            D3D12_TEXTURE_COPY_LOCATION keep = {};
+            keep.pResource = s_lastFrame.Get();
+            keep.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            s_list->CopyTextureRegion(&keep, 0, 0, 0, &srcLoc, nullptr);
+        }
         std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
         s_list->ResourceBarrier(1, &b);
         s_list->Close();
         ID3D12CommandList* lists[] = { s_list.Get() };
         s_queue->ExecuteCommandLists(1, lists);
-        s_swapChain->Present(0, 0);
+        s_swapChain->Present(s_vsync ? 1 : 0, 0);
         // Simple full sync (the upload buffer is reused next frame).
         s_queue->Signal(s_fence.Get(), ++s_fenceValue);
         if (s_fence->GetCompletedValue() < s_fenceValue)
@@ -388,5 +596,7 @@ namespace rt::gpu::detail
             s_fence->SetEventOnCompletion(s_fenceValue, s_fenceEvent);
             WaitForSingleObject(s_fenceEvent, INFINITE);
         }
+        if (openMenu)
+            RunMenu();
     }
 }

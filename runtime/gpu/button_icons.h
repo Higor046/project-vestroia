@@ -22,6 +22,8 @@ namespace rt::gpu::icons
 
     // Texture known to contain button glyphs?
     bool IsIconTexture(uint64_t hash);
+    // settings.ini changed (in-game menu): read the icon style again now.
+    void ReloadSettings();
     // Part of the cache key for icon textures: changes when the icon style changes.
     uint64_t ModeSalt();
     // Paints the PlayStation glyphs if that style is active; false (rgba untouched) otherwise.

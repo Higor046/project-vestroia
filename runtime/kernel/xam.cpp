@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <Xinput.h>
 #include "gamepad.h"
+#include "../gpu/pause_menu.h"
 
 #pragma comment(lib, "xinput.lib")
 
@@ -413,6 +414,10 @@ static bool HostPad(uint32_t user, XINPUT_STATE& st)
     uint32_t packet = 0;
     if (!vestroia::pad::Get(int(user), s, &packet))
         return false;
+    // The Project Vestroia menu is open (or its closing press is still held): neutral pad.
+    if (rt::gpu::menu::InputBlocked())
+        s = vestroia::pad::State{};
+    s.buttons &= ~vestroia::pad::kGuide; // the PS / Xbox button opens our menu, not a game input
     memset(&st, 0, sizeof(st));
     st.dwPacketNumber = packet;
     st.Gamepad.wButtons = s.buttons;

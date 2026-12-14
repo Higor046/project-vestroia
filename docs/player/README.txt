@@ -39,6 +39,7 @@ KEYS
 ----
 - Alt+Enter or F11 : fullscreen / windowed (saved in settings.ini)
 - F12              : marks the moment of a problem in the log (see below)
+- Esc, F1, the PS/Xbox button or SHARE+OPTIONS (BACK+START): pause menu (resume, options,
 - Close the window : quits (the game saves by itself at its own save points)
 
 

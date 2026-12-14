@@ -390,8 +390,8 @@ namespace
             Play();
         ImGui::PopFont();
         ImGui::Spacing();
-        Paragraph(T("Dentro do jogo: Alt+Enter ou F11 = tela cheia, F12 = marcar um problema no log.",
-                    "In game: Alt+Enter or F11 = fullscreen, F12 = mark a problem in the log."), kMuted);
+        Paragraph(T("Dentro do jogo: Esc, F1 ou o botão PS/Xbox = menu de pausa; Alt+Enter ou F11 = tela cheia; F12 = marcar um problema no log.",
+                    "In game: Esc, F1 or the PS/Xbox button = pause menu; Alt+Enter or F11 = fullscreen; F12 = mark a problem in the log."), kMuted);
     }
 
     void PageInstall()

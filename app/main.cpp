@@ -37,6 +37,7 @@ namespace rt
     uint64_t TscFrequency();
     void DumpAllThreads(std::string (*symbolize)(uint64_t));
     fs::path LogFilePath();
+    void HostAudioLoadSettings();
     extern fs::path g_gameRoot;
     extern fs::path g_userRoot;
 }
@@ -202,6 +203,7 @@ int main(int argc, char** argv)
         vestroia::Settings settings = vestroia::LoadSettings();
         vestroia::pad::SetLogCallback([](const char* text) { LOGI("%s", text); });
         vestroia::pad::Start(settings.mergePads);
+        HostAudioLoadSettings();
     }
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
     SymInitialize(GetCurrentProcess(), nullptr, TRUE);

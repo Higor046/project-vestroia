@@ -438,17 +438,38 @@ Pedido do usuário: controles de PS4/PS5 nativos + ícones do PlayStation no lau
 - **Launcher**: o backend Win32 do ImGui é compilado com `IMGUI_IMPL_WIN32_DISABLE_GAMEPAD`; o launcher
   alimenta o ImGui com `vestroia::pad` (só com a janela em foco). ○/B volta ao Início, START/OPTIONS joga.
   Barra de dicas e ícones desenhados por `common\pad_glyphs.h` (sem imagens).
-- **Ícones no jogo** (`runtime\gpu\button_icons.cpp`): o atlas de botões do jogo é a textura
-  `EC07092E426584F3` (256x256, k_8_8_8_8, swizzle 0x60A: R/B trocados). Com ícones PlayStation
-  (`[input] icons` = 2, ou 0 = automático com controle de PlayStation em uso) o renderer decodifica o
-  atlas no upload e pinta ✕ ○ □ △ sobre A B X Y e L1 R1 L2 R2 sobre LB RB LT RT (supersampling 4x4; texto
-  via GDI). Nada do jogo é salvo no repositório: só hash + retângulos. O estilo entra na chave do cache
-  (`ModeSalt`), então trocar de controle troca os ícones na hora. Faltam: BACK/START (→ SHARE/OPTIONS)
-  e os direcionais/analógicos, que ficaram como estão. Outras telas podem ter outros atlas: achar com
-  `BAKUGAN_TEX_DUMP=<pasta>` (PNG de cada textura distinta, canais crus) e adicionar na tabela `Table()`.
+- **Ícones no jogo** (`runtime\gpu\button_icons.cpp`): com ícones PlayStation (`[input] icons` = 2, ou
+  0 = automático com controle de PlayStation em uso) o renderer decodifica as texturas da tabela
+  `Table()` no upload (k_8_8_8_8 ou DXT, nível 0 → RGBA8 sem mips) e repinta cada botão de Xbox no estilo
+  da imagem de referência do usuário: ✕ ○ □ △ = disco escuro + anel e símbolo coloridos; L1/R1 (pílula),
+  L2/R2 (gatilho), L/R e L3/R3 (analógico, com seta = apertar) em azul-acinzentado claro com letra escura;
+  SHARE/OPTIONS = legenda + pílula; D-pad com os braços acesos; o controle de Xbox 360 vira um DualShock 4
+  desenhado. Supersampling 4x4, texto via GDI. Nada do jogo vai para o repositório: só hash + retângulos.
+  O estilo entra na chave do cache (`ModeSalt`). `round` = só o disco é trocado (botão sobre outra arte).
+  Texturas (hash do conteúdo):
+  - `EC07092E426584F3` 256x256 k_8_8_8_8 (swizzle 0x60A, R/B trocados): atlas de botões (A B X Y,
+    BACK/START, D-pad, LS/RS, LB/RB/LT/RT);
+  - `83B5837F60704A2C` 1024x512 DXT5: HUD da batalha/tutorial (controle 360, LB/RB, LT/RT de arremesso,
+    START Info, "LS", A);
+  - `27FAA840DA560B8A` 1024x1024: menus (LB/RB, A); `9C9B03C6D8BF70C6`: HUD (X na carta);
+  - `D849ABF336BB656E` 1024x256: "próximo" da caixa de diálogo (A verde e A contorno);
+  - `D81AC1F05EC679AC` 1024x512: PRESS A (x2), B do ícone de voltar, controle 360 pequeno (o resto
+    dessa textura é do Wii e não aparece).
+  Achar outras: `BAKUGAN_TEX_DUMP=<pasta>` grava PNG de cada textura distinta (canais crus; a versão
+  pintada sai com hash ^ 1). Rotas cobertas até agora: título, menu, cidade/diálogos da história, arena
+  (prática e batalha). Lojas, My Room e opções do jogo ainda não foram varridas.
 - Sem controle físico neste PC: entrada real de DS4/DualSense ainda **não testada** aqui (só o pad de
-  script). Batalha de 200 s: 0 erros, 0 underruns, ícones PS conferidos nas capturas.
+  script). Batalhas de 240 s com ícones PS: 0 erros, 0 underruns.
 
+## Menu de pausa no jogo (2026-12-14)
+- `runtime\gpu\pause_menu.cpp` + `presenter.cpp`: Dear ImGui (DX12) sobre o último quadro. Abre com
+  Esc/F1, botão PS/Xbox (Guide) ou Back+Start; o laço roda na thread da GPU dentro do Present, então o
+  jogo fica esperando (pausa de verdade). Enquanto aberto: pad neutro para o jogo, áudio do host em
+  silêncio sem consumir a fila, vblank parado; ao fechar a entrada só volta depois de soltar os botões.
+- Itens: Continuar, Opções (tela cheia, VSync, volume, áudio acompanha FPS, ícones, controles =
+  jogador 1; salvas e aplicadas na hora), Marcar um problema no log (= F12), Sair do jogo.
+- `menu::OpenWithin(ms)`: os avisos de "slow frame" e "[xma] no decode request" não contam o tempo em
+  pausa. Testado em batalha (abrir/fechar com Esc e F1, página Opções): sem pulo visível, 0 underruns.
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
 

@@ -89,6 +89,7 @@ namespace vestroia::pad
                 { SDL_GAMEPAD_BUTTON_DPAD_LEFT, kDpadLeft }, { SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kDpadRight },
                 // PlayStation touchpad click = Back (Share/Create is awkward to reach on DS4/DualSense).
                 { SDL_GAMEPAD_BUTTON_TOUCHPAD, kBack },
+                { SDL_GAMEPAD_BUTTON_GUIDE, kGuide },
             };
             State s;
             for (const auto& m : kMap)

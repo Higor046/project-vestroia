@@ -13,6 +13,7 @@
 // big-endian 16-bit PCM (interleaved when stereo), consumed by the title's XAudio2.
 #include "../common.h"
 #include "../memory.h"
+#include "../gpu/pause_menu.h"
 
 #include <algorithm>
 #include <atomic>
@@ -204,7 +205,7 @@ namespace rt
         if (dec.midStream && dec.lastRequest.time_since_epoch().count())
         {
             double ms = std::chrono::duration<double, std::milli>(now - dec.lastRequest).count();
-            if (ms > 250)
+            if (ms > 250 && !gpu::menu::OpenWithin(ms + 100)) // the pause menu stops the game
                 LOGW("[xma] ctx %08X: no decode request for %.0f ms mid-stream (%d ch %d Hz)", c, ms, channels, rate);
         }
         dec.lastRequest = now;

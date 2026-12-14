@@ -10,6 +10,7 @@
 #include "../memory.h"
 #include "../xenia_glue/xe_glue.h"
 #include "../gpu/gpu.h"
+#include "../gpu/pause_menu.h"
 #ifdef BAKUGAN_D3D_TRACE
 #include "../hooks/d3d_trace.h"
 #endif
@@ -110,6 +111,8 @@ namespace rt
         {
             next += std::chrono::microseconds(16667);
             std::this_thread::sleep_until(next);
+            if (gpu::menu::IsOpen())
+                continue; // Project Vestroia menu: the game is paused, no vblank
             // D1MODE_VBLANK_VLINE_STATUS: the title's vblank handler only processes deferred work
             // (D3D callbacks, swaps) when bit 0 is set.
             w32(kGpuMmioBase + REG_D1MODE_VBLANK_VLINE_STATUS * 4, 1);

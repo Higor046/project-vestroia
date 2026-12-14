@@ -1,5 +1,5 @@
 // Project Vestroia - controller button icons drawn with Dear ImGui (no image assets): PlayStation
-// style (cross / circle / square / triangle on a dark disc) or Xbox style (coloured A / B / X / Y).
+// style (cross / circle / square / triangle with a coloured ring on a dark disc, as in the game) or Xbox style (coloured A / B / X / Y).
 // Header-only; used by the launcher and the in-game menu.
 #pragma once
 #include <imgui.h>
@@ -36,32 +36,45 @@ namespace vestroia::glyph
             float size = r * 0.85f;
             ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0.0f, label);
             float w = std::max(ts.x + r, r * 2.0f);
-            dl->AddRectFilled(ImVec2(c.x - w / 2, c.y - r * 0.72f), ImVec2(c.x + w / 2, c.y + r * 0.72f), IM_COL32(40, 40, 46, 255), r);
+            ImVec2 p0(c.x - w / 2, c.y - r * 0.72f), p1(c.x + w / 2, c.y + r * 0.72f);
+            if (ps)
+            {
+                // Same look as the in-game icons: OPTIONS light filled pill, SHARE outlined pill.
+                bool filled = b == Button::Start;
+                dl->AddRectFilled(p0, p1, filled ? IM_COL32(182, 200, 222, 255) : IM_COL32(28, 32, 44, 255), r);
+                dl->AddRect(p0, p1, IM_COL32(182, 200, 222, 255), r, std::max(1.0f, r * 0.12f));
+                dl->AddText(font, size, ImVec2(c.x - ts.x / 2, c.y - ts.y / 2), filled ? IM_COL32(28, 32, 44, 255) : IM_COL32(226, 236, 250, 255), label);
+                return;
+            }
+            dl->AddRectFilled(p0, p1, IM_COL32(40, 40, 46, 255), r);
             dl->AddText(font, size, ImVec2(c.x - ts.x / 2, c.y - ts.y / 2), IM_COL32(255, 255, 255, 255), label);
             return;
         }
         if (ps)
         {
-            dl->AddCircleFilled(c, r, IM_COL32(36, 36, 42, 255));
+            // Dark disc, thin ring and symbol in the button's colour (cross / circle / square / triangle).
+            static const ImU32 kPs[4] = { IM_COL32(146, 156, 220, 255), IM_COL32(234, 86, 96, 255), IM_COL32(230, 116, 168, 255), IM_COL32(40, 200, 176, 255) };
+            dl->AddCircleFilled(c, r, IM_COL32(28, 32, 44, 255));
+            dl->AddCircle(c, r - std::max(0.6f, r * 0.055f), kPs[int(b)], 0, std::max(1.0f, r * 0.11f));
             float s = r * 0.46f, t = std::max(1.5f, r * 0.17f);
             switch (b)
             {
             case Button::South: // cross
             {
-                ImU32 col = IM_COL32(124, 178, 232, 255);
+                ImU32 col = kPs[0];
                 dl->AddLine(ImVec2(c.x - s, c.y - s), ImVec2(c.x + s, c.y + s), col, t);
                 dl->AddLine(ImVec2(c.x - s, c.y + s), ImVec2(c.x + s, c.y - s), col, t);
                 break;
             }
             case Button::East: // circle
-                dl->AddCircle(c, s * 1.08f, IM_COL32(255, 102, 102, 255), 0, t);
+                dl->AddCircle(c, s * 1.0f, kPs[1], 0, t);
                 break;
             case Button::West: // square
-                dl->AddRect(ImVec2(c.x - s * 0.92f, c.y - s * 0.92f), ImVec2(c.x + s * 0.92f, c.y + s * 0.92f), IM_COL32(228, 145, 196, 255), 0.0f, t);
+                dl->AddRect(ImVec2(c.x - s * 0.92f, c.y - s * 0.92f), ImVec2(c.x + s * 0.92f, c.y + s * 0.92f), kPs[2], 0.0f, t);
                 break;
             case Button::North: // triangle
                 dl->AddTriangle(ImVec2(c.x, c.y - s * 1.1f), ImVec2(c.x - s * 1.12f, c.y + s * 0.82f), ImVec2(c.x + s * 1.12f, c.y + s * 0.82f),
-                                IM_COL32(64, 224, 196, 255), t);
+                                kPs[3], t);
                 break;
             default:
                 break;

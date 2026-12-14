@@ -1,0 +1,43 @@
+#pragma once
+// Native GPU backend (default; BAKUGAN_RENDERER=xenia selects the Xenia GPU module instead): our own Xenos command processor + D3D12 renderer,
+// replacing Xenia's GPU module. Same entry points as rt::xegpu (runtime/xenia_glue/xe_glue.h);
+// kernel/video.cpp and app/main.cpp pick the backend with rt::gpu::UseNative().
+#include <cstdint>
+
+namespace rt::gpu
+{
+    bool UseNative();
+
+    bool Init(const char* title, uint32_t width, uint32_t height);
+    void InitializeRingBuffer(uint32_t ptr, uint32_t sizeLog2);
+    void EnableReadPointerWriteBack(uint32_t ptr, uint32_t blockSizeLog2);
+    void SetInterruptCallback(uint32_t callback, uint32_t userData);
+    void UpdateWritePointer(uint32_t value);
+    void MarkVblank();
+
+    // ---- internal (command processor <-> presenter) ----
+    namespace detail
+    {
+        // Host pointer for a GPU (physical) address: low 29 bits, the raw physical view.
+        uint8_t* Physical(uint32_t address);
+        // Present a frame. `frontBuffer` is the physical address of the front buffer texture
+        // (tiled 8_8_8_8), 0 = nothing resolved yet.
+        void Present(uint32_t frontBuffer, uint32_t width, uint32_t height);
+        bool PresenterInit(const char* title, uint32_t width, uint32_t height);
+    }
+}
+
+struct ID3D12Device;
+struct ID3D12CommandQueue;
+struct ID3D12Resource;
+
+namespace rt::gpu
+{
+    namespace detail
+    {
+        ID3D12Device* PresenterDevice();
+        ID3D12CommandQueue* PresenterQueue();
+        // Shows a GPU texture (R8G8B8A8, COPY_SOURCE state on entry/exit) instead of untiling memory.
+        void PresentTexture(ID3D12Resource* texture, uint32_t width, uint32_t height);
+    }
+}

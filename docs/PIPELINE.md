@@ -1,0 +1,644 @@
+# Pipeline de recompilação — Bakugan: Battle Brawlers (X360)
+
+Como regenerar o código C++ em `ppc/` a partir do jogo. Os arquivos do jogo (`game/`) e o
+código gerado (`ppc/`) **não** devem ser versionados nem distribuídos.
+
+## Pré-requisitos
+- Git, LLVM/Clang (`C:\Program Files\LLVM`), CMake, Ninja, Python 3.12 (winget)
+- Visual Studio 18 com MSVC (para headers/libs do Windows)
+- venv com capstone: `tools\venv` (`python -m venv tools\venv; tools\venv\Scripts\pip install capstone`)
+
+## Passos
+1. **Extrair a ISO** → `game\`
+   `tools\extract-xiso\artifacts\extract-xiso.exe -x "<iso>" -d E:\BAKUGAN` e renomear a pasta para `game`.
+2. **Imagem descriptografada** (usada pelos scripts):
+   `tools\xexdump\build\xexdump.exe game\default.xex config\image.bin`
+3. **Switch tables** — o XenonAnalyse original não encontra nenhuma (o compilador deste jogo
+   intercala instruções / insere nops); usar o analisador próprio que emula a sequência:
+   `tools\venv\Scripts\python.exe -I tools\scripts\switch_tables.py config\image.bin config\switch_tables.toml <secao base tamanho>...`
+   (seções de código: ver saída do xexdump; `.text` = 82120000 7CD314 + as `.embsec_*`)
+4. **Helpers do compilador / setjmp** (já preenchidos em `config\bakugan.toml`):
+   `find_helpers.py`, `find_setjmp.py`
+5. **Funções fora do .pdata com switch** → bloco `functions = [...]` do toml:
+   `fix_switch_functions.py config\image.bin config\switch_tables.toml`
+6. **Recompilar**: `tools\XenonRecomp\build\XenonRecomp\XenonRecomp.exe config\bakugan.toml ppc\ppc_context.h`
+   Esperado no log: nenhuma "Unrecognized instruction", nenhum "Switch case ... outside function".
+7. **Compilar**: `build.cmd BakuganPPC`
+
+## Patches locais no XenonRecomp (branch `bakugan` em tools\XenonRecomp)
+- +54 instruções que o upstream não implementa (SIMD 16-bit `vslh/vsrah/vsubshs/...`,
+  loads/stores com update `lhzu/stfsu/lbzux/...`, `bdzf/bdnzt/cror/crorc`, `eqv/addc/addme/subfze`,
+  packs `vpkswss/vpkshss/vpkswus128/vpkuhus128`, `vcfpuxws128`, `vsel128`, `lvehx`, `dcbst`).
+- `vpkd3d128`: tipo FLOAT16_2 e pack=3 no FLOAT16_4.
+- `vcmpgtuh.` passa a atualizar CR6; `bdnzf` usa o bit de CR correto (não assume `eq`).
+- `divw/divwu/divd/divdu`: divisão por zero (e INT_MIN/-1) retorna 0 em vez de gerar exceção no x86.
+- **Funclets SEH** (`__finally`/filtros `__except` do MSVC): leem o `r12` (frame do pai) e os
+  não-voláteis do pai sem salvá-los. Com `non_volatile_as_local`/`non_argument_as_local` esses
+  registradores são locais C++ e não atravessam a chamada. `DetectFunclets()` marca funções cujo
+  prólogo lê `r12` antes de escrevê-lo; o chamador copia `r12`/`r14-r31` para o `ctx` e o funclet os
+  recarrega. `ppc_context.h` (XenonUtils) passou a declarar sempre `r12` e `r14-r31`.
+  Sintoma que levou à correção: `__finally` que libera uma critical section não a liberava → deadlock.
+
+## Runtime (Marco 2) — `runtime/`, `app/`
+Executável: `build.cmd Bakugan` → `build\Bakugan.exe` (rodar a partir de `E:\BAKUGAN`; log em `bakugan.log`).
+Opções: `--trace` (log detalhado de imports/PM4), `--dump-after N` (pilhas de todas as threads após N s),
+`--game <dir>`, `--user <dir>` (saves/cache; padrão `userdata\`), `--console` (abre um console com a saída).
+Desde 2026-11-13 o exe é de subsistema **GUI** (sem janela de console no duplo clique; aberto de um terminal,
+a saída vai para ele) e cada execução grava `logs\bakugan_<data>_<hora>.log` (30 mais recentes;
+`bakugan.log` = hard link para o atual).
+
+- `memory.cpp`: 4 GB do guest em endereço fixo (host 0x100000000). Abaixo de 0xA0000000 memória comum;
+  a memória física (512 MB) é UMA seção mapeada 3x (0xA0000000/0xC0000000/0xE0000000) via placeholders.
+  **Nunca entregamos endereços 0xE0000000**: no hardware essa janela tem deslocamento físico +0x1000 que o
+  D3D do jogo aplica; acesso direto do código recompilado não permite reproduzi-lo.
+- `loader.cpp`: carrega o XEX (XenonUtils), tabela de funções, 15 variáveis do kernel, LDR entry, TLS.
+- `kernel/`: objetos despacháveis com estado no `DISPATCHER_HEADER` do guest (eventos, semáforos, mutantes,
+  threads), handles, threads (KPCR/KTHREAD/pilha no guest), arquivos (`game:`/`d:`/`\Device\Cdrom0` →
+  `game\`, demais → `userdata\`), memória, XAM (XInput do PC, saves, UIs), áudio (callback 256 amostras).
+- `kernel/video.cpp`: processador de comandos PM4 "headless" (sem desenho): consome o ring buffer,
+  segue indirect buffers, executa escritas de fence/scratch, interrupções e vblank 60 Hz.
+- `kernel/stubs.gen.cpp`: GERADO a cada build (`gen_stubs.py`) para imports ainda não implementados —
+  registram `STUB nome(...)` no log uma vez e retornam 0.
+
+## Estado (Marco 2 concluído)
+Boot completo sem crash até a **tela de título** (~90 s): D3D inicializa, carregamento via APCs, motor
+XAudio2 na cadência do hardware (187,5 quadros/s), todos os vídeos de abertura (client, NOW, PA, Nelvana,
+opening) e carregamento da música de título (`media\sound\b_title.past`). Sem imagem (Marco 3).
+
+Correções de comportamento de GPU/kernel que destravaram a abertura:
+- Escritas de registrador via PM4 são espelhadas na janela MMIO (o D3D lê os scratch registers).
+- O handler de interrupção roda com o número de CPU do pacote `INTERRUPT` no KPCR.
+- `D1MODE_VBLANK_VLINE_STATUS` (reg 0x1951) = 1 a cada vblank (senão o D3D ignora o vblank).
+- Dispatcher com filas FIFO e entrega do sinal na hora (semântica do kernel real).
+- `runtime/hooks/movie_player.cpp`: o callback de liberação de textura dos vídeos (`sub_82497C18`) é
+  executado na hora do `InsertCallback`, porque no modo de tiling do D3D ele só seria enviado à GPU no
+  fim do frame, que o player nunca alcança enquanto espera textura livre. **Rever no Marco 3.**
+
+Ferramentas de diagnóstico: `--dump-after N` (pilhas + objetos esperados por thread),
+`BAKUGAN_TRACE_SYNC_AFTER=<s>` (todo set/wait com chamador), `BAKUGAN_WATCH_CS=<addr>` (enter/leave de
+uma critical section), avisos automáticos de critical section presa >2 s.
+
+## Marco 3 (GPU) — GPU do Xenia integrada, jogo renderiza (tela "Language Settings" OK)
+**Estado atual (integração Xenia):**
+- `xenia_gpu/` compila base + memory + mmio_handler + ui + ui/d3d12 + gpu + gpu/d3d12 do Xenia
+  (tools/xenia-canary, + submódulos FidelityFX-FSR/CAS). Patches locais no Xenia:
+  `base/mapped_memory_win.cc` (constexpr HANDLE), `base/filesystem_win.cc` (GetModuleFileNameW em vez
+  de `_get_wpgmptr`, que dá fail-fast sem `wmain`).
+- Shims em `runtime/xenia_shims` (kernel_state/xthread/user_module/processor/emulator/apu/hid/version.h).
+- Cola em `runtime/xenia_glue` (lib BakuganXeGlue): `memory_xe.cpp` (memória do runtime = `xe::Memory`;
+  GuestHeap → heaps do Xenia; só páginas alocadas ficam commitadas), `graphics_system_xe.cc`
+  (substitui graphics_system.cc: sem trap de MMIO, vblank e interrupções pelo runtime),
+  `gpu_xe.cpp` (thread de UI com `Win32WindowedAppContext` — precisa de `Initialize()` —, janela,
+  D3D12GraphicsSystem, XHostThread = RunHostGuestThread), `console_xe.cpp`.
+- `kernel/video.cpp`: thread faz polling do CP_RB_WPTR (janela MMIO é memória comum) e chama
+  `CommandProcessor::UpdateWritePointer`; antes de cada interrupção os registradores alterados pela
+  GPU são espelhados na janela MMIO; `VdSwap` escreve o pacote do Xenia (fetch constant com endereço
+  físico + PM4_XE_SWAP).
+- Log da GPU: `build\bakugan_gpu.log`. `main.cpp` agora loga pilha em abort/terminate; depurador:
+  `cdbX64` (WinDbg via winget).
+- **Vídeo de abertura corrompido (verde/magenta) — causa:** `non_volatile_as_local = true` no
+  bakugan.toml. O IDCT do decodificador CRI (`sub_825C0F50`, assembly VMX escrito à mão) usa as
+  máscaras de `vperm` da transposição em `v69`/`v72`, carregadas pelo chamador e mantidas em
+  registradores VMX128 não voláteis; como variáveis locais elas valiam 0 e cada linha do bloco 8×8
+  virava um valor só. Diagnóstico: dump do plano Y da textura (`hooks/movie_debug.cpp`,
+  BAKUGAN_MOVIE_DEBUG=1; `tools/scripts/raw_to_png.py`) e contagem de chamadas das funções VMX
+  (`hooks/vmx_profile.cpp`, BAKUGAN_VMX_PROFILE=1). Correção: `non_volatile_as_local = false`.
+- **Tela de idioma/textos deslocados e piscadas brancas — causa:** com `non_volatile_as_local=false`
+  os helpers `__savevmx_*`/`__restvmx_*` passam a ser chamados, mas recebem o ponteiro da área de
+  salvamento em `r12`, que `non_argument_as_local=true` tornava local (= 0): todas as funções salvavam
+  /restauravam vetores no mesmo endereço fixo (~0xFFFFFC00, memória física). Correção:
+  `non_argument_as_local = false`. Regra: com código VMX escrito à mão, manter ambas desligadas.
+- **Tela de título presa no "carregando" — causa:** corrida de *lost wakeup* no leitor assíncrono do
+  jogo (`sub_82134720`, objeto em `*(0x829E795C)`): quem enfileira grava `[77]=1` e só dá `SetEvent`
+  se `[79]==0`; o worker confere `[77]`, depois faz `[79]=0; ResetEvent; Wait(INFINITE)`. A
+  SoundThread (laço com `Sleep(0)`) repostava o pedido do 2º bloco da música do título exatamente
+  nessa janela → worker dormia para sempre e a música/título nunca terminavam de carregar.
+  Correção: `hooks/io_worker.cpp` troca o INFINITE dessa espera por 2 ms. (Tentativa descartada:
+  `Sleep(0)` = 1 ms encurtava os vídeos.) Diagnóstico: `hooks/sound_debug.cpp`
+  (BAKUGAN_SOUND_DEBUG=1: estados 0..10 do stream; 6=tocando, 7=leitura pedida, 8=bloco pronto).
+- `XamUserGetSigninInfo`, `XamUserReadProfileSettings`, `XamUserWriteProfileSettings` implementadas
+  (configurações do título persistidas em `userdata/profile_settings.bin`); antes eram stubs e o
+  menu principal caía num ponteiro nulo.
+- Teste sem controle: `BAKUGAN_INPUT_SCRIPT="29:1000,29.3:0,118:0010,..."` (segundos:botões hex;
+  A=1000, START=0010) simula um controle no usuário 0 quando não há controle real.
+- Contagem de draws/resolves por quadro no log da GPU (patch local em
+  `xenia/gpu/d3d12/d3d12_command_processor.cc`, linha "Bakugan GPU stats").
+- Estado: abertura, idioma, logos, direitos, vídeos, título, menu e batalha 3D renderizam.
+- **Chuvisco no cenário/cartas — causa real:** o jogo faz *alpha test* com comparações exatas; no
+  PC (NVIDIA) o alfa sai um fio diferente e os pixels passam/falham ao acaso. O próprio Xenia tem o
+  mesmo defeito (confirmado pelo usuário; xenia-canary/game-compatibility#320 indica a correção).
+  Correção: `use_fuzzy_alpha_epsilon = true` (padrão no runtime; `BAKUGAN_EXACT_ALPHA=1` desliga),
+  em `xenia_glue/gpu_xe.cpp`. Lixo colorido nas texturas ao carregar a primeira batalha: ligado
+  `readback_resolve = "fast"` (padrão compilado era "none"; `BAKUGAN_READBACK=fast|full|none`) —
+  não resolveu: o defeito real são **quadros de transição** (entrada da batalha e antes do
+  "P1'S TURN", 1–2 s cada) que mostram a cena anterior embaralhada em faixas — o jogo exibe uma
+  "foto" da tela (resolve → textura) com arranjo de pixels errado. `full` não muda (e é lento).
+  Pendente investigar (formato/tiling do resolve vs. fetch dessa textura).
+  Salvamento: corrigidos argumentos de `XamContentSetThumbnail` (overlapped = r7),
+  `XamContentCreateEx` (overlapped = 1º slot da pilha) e `XamShowMessageBoxUI` (result = r10);
+  antes o jogo dizia "não será possível salvar". Também usamos ROV (`render_target_path_d3d12 = "rov"`, como o Xenia
+  Manager do usuário). Definido em `xenia_glue/gpu_xe.cpp`; `BAKUGAN_RT_PATH=rtv|rov` troca. Como isso foi
+  isolado: as texturas na memória estavam corretas (`BAKUGAN_DUMP_PHYS_AT=<s>` despeja a memória
+  física em userdata/phys.bin; `tools/scripts/xenos_texture.py` decodifica tiling Xenos + DXT1/5;
+  o log da GPU lista cada textura criada, linha "Bakugan texture"); forçar só o mip 0
+  (`BAKUGAN_FORCE_BASE_MIP=1`) não mudava nada.
+- Leituras de arquivo para memória física agora vão pela visão física sem proteção e avisam a GPU
+  (`HostWritePointer`/`HostWriteDone`, como `XFile::ReadInternal` do Xenia).
+- Tentativa descartada: `ctr/xer/cr_as_local = false` deixou o jogo travado (1 quadro em 200 s).
+- Pendências: avisos `BaseHeap::Release failed because address is not a region start` (frees parciais
+  em mm.cpp); ~22 s de abertura antes do 1º VdSwap (vídeo) a verificar visualmente; input.
+
+### Histórico
+**Decisão de arquitetura:** emular a GPU Xenos no nível dos pacotes PM4 (como o Xenia), não
+interceptar o D3D estático do jogo. Motivo: o processador de comandos já vê todo o tráfego, e a carga
+medida é pequena (4–26 draws/frame, 14 shaders únicos até a tela de título).
+Feito:
+- `runtime/gpu/presenter.cpp`: janela Win32 + D3D12 (swapchain flip, 3 buffers); apresenta a cada
+  `XE_SWAP` (por enquanto uma cor pulsante de placeholder).
+- Captura de shaders: `IM_LOAD`/`IM_LOAD_IMMEDIATE` → `userdata\shaders\{vs,ps}_<hash>.bin`
+  (microcódigo big-endian). Estatísticas de draws a cada 300 frames no log.
+Tradução de shaders (`tools/XenosRecomp`, patches locais):
+- Os shaders do jogo estão em contêineres D3D (assinatura `0x102A11xx`) sem compressão: `media\shaders\*.par`
+  (~1.860) e 68 no `.rdata` do executável. `build\shader_input` = image.bin + .par.
+- Patches: tradução protegida (shader que falha é registrado e pulado em vez de derrubar a ferramenta;
+  `XENOS_DUMP_HLSL=<dir>` salva o HLSL); interpoladores **Fog0** e **Depth0** adicionados.
+- Mais patches: texturas 1D (via descritor 2D, `SampleLevel`), interpolador Position0, 64 GPRs,
+  amostragem LOD 0 em vertex shaders (`XENOS_VERTEX_SHADER` + macro `XE_SAMPLE`), entradas de vértice
+  usadas mas não declaradas são adicionadas à assinatura, índice de array de constantes limitado ao
+  tamanho real (DXC rejeitava acesso fora do array). HLSL de falhas vai para `<dump>/failed`.
+- Correções de crash (bugs do XenosRecomp que liam `map::end()` com o `assert` desligado — crashes
+  aleatórios só na execução paralela): export para o registrador 63 (point size/edge flag/kill vertex)
+  vai para o local `oPointSize`; export para interpolador não declarado vai para `oUnused`; `vfetch` em
+  endereço sem elemento de vértice declarado vira `0.0` com comentário `/* vfetch @N not declared */`.
+  Toda entrada de vértice recebe `vk::location` (usos fora da tabela, ex. PSIZE, ganham 16–31) — exigido
+  pelo SPIR-V. Build com símbolos: `tools\XenosRecomp\build_dbg.cmd` (imprime pilha simbolizada no crash);
+  Release: `build_rel.cmd`. Isolar um shader: `tools\scripts\extract_container_by_hash.py`.
+- **Resultado final: 1926 de 1926 (100%)**, estável em execuções repetidas — material_fp 1259,
+  material_vp 568, post 22, customshader 9, executável 68 (os contêineres do `.rdata` são reais:
+  shaders internos da engine, com caminho de fonte embutido).
+- Limitação conhecida: 51 shaders **do executável** (nenhum dos .par) leem vértices por índice calculado
+  (fetch constant 31, estilo memexport/partículas/processamento de imagem) e exportam para memória;
+  esses `vfetch` saem como 0 e os exports vão para `oUnused`. Tratá-los exige leitura de buffer bruto a
+  partir dos fetch constants + memexport — fica para o renderizador (o tradutor do Xenia já cobre).
+- Saída em `shaders_pc\`: `hlsl\*.hlsl` (um por shader, nome = hash XXH3 do contêiner),
+  `shader_cache.cpp` (DXIL + SPIR-V comprimidos, 13,0 MB), `shader_common.h`, logs.
+  Regenerar: `XENOS_DUMP_HLSL=shaders_pc\hlsl XenosRecomp build\shader_input shaders_pc\shader_cache.cpp shader_common.h`.
+- **Achado importante:** os shaders realmente usados até a tela de título (vídeos, clear/resolve do
+  D3D) são **microcódigo cru** sem contêiner; os vertex shaders além disso têm os `vfetch` reescritos
+  pelo D3D ao vincular a declaração de vértices. Para o renderizador PM4 é preciso um modo de tradução
+  **sem metadados**: constantes como arrays float4 completos (regs 0x4000+), interpoladores por
+  registrador, vfetch a partir dos fetch constants (regs 0x4800+). Reaproveitar o núcleo de instruções do
+  XenosRecomp; referência de semântica: tradutor de shaders do Xenia.
+
+**Decisão revisada (Marco 3):** em vez de escrever um emulador de GPU Xenos do zero, incorporar o
+módulo de GPU do Xenia (licença BSD; `src/xenia/gpu` + backend `d3d12` + tradutor de shaders DXBC +
+partes necessárias de `base`/`ui`). Ele consome exatamente o que o runtime já fornece: ring buffer PM4
+(`VdInitializeRingBuffer`/WPTR), registradores (MMIO 0x7FC80000), memória física espelhada
+(0xA0000000/0xC0000000/0xE0000000), callback de interrupção e `VdSwap`. Trabalho: adaptar as
+interfaces `Memory`, `KernelState`/interrupções e `Presenter` à janela D3D12 atual; remover o
+`CommandProcessorLoop` próprio. O XenosRecomp fica como alternativa/otimização para shaders de material.
+Atenção ao revisar `runtime/hooks/movie_player.cpp` (callbacks de GPU passam a ser executados de verdade).
+
+Próximos passos:
+1. Trazer o código de GPU do Xenia (versão estável), compilar como biblioteca com clang-cl e ligar ao
+   runtime; primeiro alvo: vídeos de abertura e tela de título.
+2. Estado de render a partir dos registradores (RB_SURFACE_INFO/COLOR_INFO, viewport, blend, depth),
+   fetch constants de vértice/textura, `DRAW_INDX`/`DRAW_INDX_2`.
+3. Texturas (destile + formatos) e *resolve* EDRAM→memória; apresentar o front buffer do `VdSwap`.
+4. Primeiro alvo visual: os vídeos de abertura (quad texturizado YUV) e a tela de título.
+
+## Áudio (adiantado do Marco 4)
+- `runtime/audio/host_audio.cpp`: saída WASAPI (48 kHz estéreo). O mixer do jogo (callback do XAudio)
+  é **ritmado pela fila da placa de som** (~50 ms), downmix 5.1→estéreo normalizado + limitador suave
+  (o mix do jogo passa de 1,0; o corte seco soava "estourado").
+- `runtime/kernel/xma.cpp`: decodificador XMA real com FFmpeg (`tools/ffmpeg`, LGPL, DLLs copiadas no
+  build). Registradores XMA em `0x7FEA0000 + reg*4` são **little-endian** (o jogo usa lwbrx/stwbrx):
+  `0x600` endereço da tabela de 320 contextos, `0x650+` Kick, `0x690+` Lock, `0x6A0+` Clear. Uma
+  decodificação por kick; anel de saída enche até `escrita == leitura` e então `output_buffer_valid = 0`.
+  No fim da entrada enfileirada: drain do FFmpeg + silêncio até 512 amostras/frame (contagem do hardware).
+- ~~Música do título parava no 1º bloco~~ — resolvido pela correção do `io_worker` (lê o arquivo inteiro e volta ao início).
+- **Kicks do XMA perdidos (2026-11-13):** os registradores kick/lock/clear (0x650/0x690/0x6A0) são
+  "escrever 1 para setar" no hardware, mas aqui são memória comum lida a cada 500 µs. `sub_823FF9C0` dá
+  kick em vários contextos **em laço no mesmo registrador** → só o último de cada grupo de 32 recebia o
+  kick; os outros fluxos (músicas das arenas/história, falas) paravam esperando kick para sempre.
+  Correção: midasm hooks (`config/bakugan.toml`) em todos os `stwbrx` do HAL de XMA (0x823FF45C/474/48C,
+  0x823FF6CC, 0x823FF864, 0x823FFAAC, 0x8240039C, 0x824004EC) → `XmaRegisterStoreHook` (audio.cpp)
+  acumula os bits numa máscara pendente por registrador. Contador `kicks=` no log com `--trace`.
+  Verificado: músicas da história e da batalha (`b_bn_toy.past`) tocam em laço contínuo, falas da batalha
+  carregam em sequência; usuário confirmou de ouvido (2026-11-13).
+- **Lock de contexto XMA respeitado (2026-11-13):** o jogo escreve o registrador de lock (0x690+) antes de
+  alterar um contexto; ignorávamos isso e o decodificador podia regravar o contexto ao mesmo tempo (perdendo
+  um "input buffer valid" do jogo → fala que nunca termina). Agora o hook do lock espera a passada em
+  andamento (`s_xmaMutex`) e descarta kicks enfileirados antes do lock. Suspeita de ser a causa do
+  "Now Loading" infinito visto 1× após a 1ª cena da história (o loading espera a fala da cena acabar);
+  não reproduziu em 4 rodadas depois.
+
+## Pendências conhecidas
+- GPU: sem desenho (Marco 3); 4 KB physical allocations usam a janela 0xA0000000 (ver acima).
+- 93 desvios condicionais para o meio de outras funções (`// ERROR <addr>` no código gerado):
+  são funclets de SEH (`__try/__except`) voltando para a função-mãe. Só executam se uma
+  exceção estruturada for lançada; tratar no runtime se aparecerem.
+- Tabelas de salto inline no `.text` são decodificadas como instruções (código morto, inofensivo).
+
+### Sessão 2026-11-11 — transições da batalha / shaders / RT path
+- Shaders: o Xenia já traduz o microcódigo **do próprio jogo** (lido da memória, vindo da ROM) em tempo real; os shaders do XenosRecomp não são usados. `BAKUGAN_DUMP_SHADERS=<dir>` grava todos (ucode original + tradução) — 218 na rodada até a batalha.
+- Padrão agora `render_target_path_d3d12=rtv` (ROV era mais lento e o chuvisco era do alpha test exato, já resolvido pelo fuzzy epsilon). `BAKUGAN_RT_PATH=rov` volta.
+- Frames embaralhados nas transições da batalha: faixas de 16 px deslocadas = dados da EDRAM lidos com outro pitch/MSAA. O jogo usa aliasing de EDRAM de propósito (desenha cena a 560px 4xMSAA e resolve a 1120px 2xMSAA; shadow map 800px 4x → resolve 1600px 1x) em todo frame, e isso funciona; a "foto" de 1280x720 (resolve para 0x0A......, pitch 1280, 1x) às vezes pega lixo. Com RTV a 1ª transição saiu limpa em 2 de 2 rodadas; a 2ª (antes de "P1'S TURN") ainda embaralhou 1 vez. Log "Bakugan resolve" (draw_util.cc, deduplicado, com config do último draw) ajuda a investigar.
+- **Decisão (2026-11-11): renderizador nativo sem Xenia** (o embaralhado das transições também aparece
+  no Xenia original — limitação do emulador). Abordagem: hooks no D3D estático do jogo. Mapeamento em
+  andamento em `docs\D3D_MAP.md` (ferramentas, layout do device, ~30 funções identificadas). O Xenia
+  continua como padrão até o nativo alcançar paridade.
+
+### 2026-11-11 — abertura 30 s → 3,4 s
+- Causa: `D3D12RenderTargetCache::Initialize` (Xenia) compila ~67 pipelines de compute/gráficos de forma
+  síncrona na thread de comandos; o driver NVIDIA levava ~29 s **a cada abertura** e o D3D do jogo ficava
+  no laço de detecção de GPU travada (`sub_8265A180`, timeout 5 s) dentro da criação do device.
+- Correção: cache persistente `ID3D12PipelineLibrary` em `build\cache\d3d12_pipelines.bin`
+  (`CachedCreateCompute/GraphicsPipelineState` em `ui/d3d12/d3d12_util.cc`, usado também pelos pipelines
+  de desenho de `pipeline_cache.cc` → menos engasgos quando aparecem efeitos novos). Driver novo invalida
+  o arquivo e ele é recriado. `BAKUGAN_NO_PIPELINE_CACHE=1` desliga.
+- Isso expôs uma corrida: o D3D reinicializa o ring buffer com a GPU ociosa e o Xenia mantinha o
+  ponteiro de escrita antigo (executava o ring recém-zerado e perdia o fence do scratch register → trava
+  em ~1 de 4 aberturas). Agora `InitializeRingBuffer` zera o write pointer (Xenia e nativo) e o
+  repassador de WPTR (`video.cpp`) recomeça do zero (`s_ringGeneration`).
+- O log do jogo agora é gravado pelo menos 1x/s (sobrevive a matar o processo).
+- **Atenção:** os tempos do `BAKUGAN_INPUT_SCRIPT` usados nos testes de batalha foram calibrados com a
+  abertura antiga (~27 s mais lenta) e precisam ser recalibrados.
+
+## Para ficar estável (checklist, 2026-11-12)
+Meta: jogar história + versus em todas as arenas, sem Xenia, com áudio/input/saves, sem travar.
+
+- [x] **1. 3D da batalha no nativo** — 2026-11-13: as 6 arenas do Battle Arena (Aquos, Subterra, Ventus,
+      Darkus, Pyrus, Haos) comparadas com o Xenia → corretas, incluindo aros dourados/cristais (anotação antiga
+      de "materiais reflexivos" já resolvida pelas correções de cor). Corrigidos hoje: reflexo da água (param
+      gen, ver `docs\D3D_MAP.md`) e **mipmaps** (todos os níveis + cauda empacotada, layout do Xenia
+      `GetGuestTextureLayout`; custo de textura ~1,7 → ~3,3 ms/quadro pelo hash dos mips). Verificado por log
+      (`[native] first ...`): história até a 1ª batalha + batalhas Aquos/Haos **não usam** textura 3D,
+      stencil nem MRT (implementar só se o log acusar). Listras horizontais em quadros de transição: aparecem
+      **também no Xenia** (Darkus) → efeito do jogo ou limitação comum, não do nativo.
+      Teste: `arena.ps1` (roteiro Battle Arena: START 45/48/52+4, A 57+4, ↓ 64+4, A 66/70+4, ←×n / ↓ na
+      seleção de campo; r1..r4 = 1ª linha, r5/r6 = 2ª) + prints via `PrintWindow`.
+- [x] **2. Telas fora da batalha no nativo** — 2026-11-13: título (logo, brilho, "PRESS Ⓐ TO CONTINUE"),
+      "Language Settings" (todos os itens), logos de abertura e menus idênticos ao Xenia (prints lado a lado).
+      As "listras" nas transições de batalha são um efeito do jogo (faixas de luz verticais/horizontais de
+      larguras irregulares revelando a arena, capturado a 4 prints/s; o Xenia mostra o mesmo).
+- [x] **3. Áudio** — **falas (vozes) e músicas de fundo das arenas não funcionam** (relato do usuário
+      2026-11-12). Provável causa corrigida em 2026-11-13 (kicks do XMA perdidos, ver seção Áudio) —
+      confirmado de ouvido pelo usuário no modo história (2026-11-13); reabrir se aparecerem picotes; música do título só toca o 1º bloco (~7 s, streaming de 128 KB, sinal de "buffer
+      terminado" do XAudio2); picotes no modo nativo. Investigar juntos: provavelmente o mesmo mecanismo
+      de streaming/fim de buffer.
+- [ ] **4. Modo história completo** — 2026-11-13: do início até a 1ª batalha (arena Toy) no renderizador
+      nativo, com música e falas. "Now Loading" infinito após a 1ª cena visto 1× (ver Áudio → lock XMA);
+      a cena dura ~26 s (o loading espera a fala acabar; BACK pula). Teste:
+      `BAKUGAN_INPUT_SCRIPT` = START 45/48/52 s, A 57 s (save), A 64 s (STORY), A a cada 3 s;
+      `BAKUGAN_PLAYER_NAME=Teste`, `BAKUGAN_PROMPT_AUTO=500` → batalha ~238 s. Backup do save em `userdata_backup\`.
+- [ ] **5. Saves** — 2026-11-13, nativo: **criar** (sem save → "Saving game..." → slot EMPTY → novo
+      jogador "Teste" → slot "Last Saved 13/11/2026"), **recarregar** após reiniciar (slot aparece igual),
+      **gravar ao fim da partida** (Battle Arena → RESULTS → `savegame.txt` regravado, 5 bytes de estatística)
+      e **save original** (perfil do usuário, 12/11/2026, 00:00:25) restaurado e carregando. Script
+      `tools\scripts\save.ps1 backup|restore|clear|list` (sempre faz backup do atual em `userdata_backup\`
+      antes de sobrescrever; `restore` sem nome = save base 2026-11-13). Falta: **continuar** progresso da
+      história de um ponto de save (junto com o item 4) e conferir que estatísticas acumulam entre partidas.
+- [x] **6. Robustez** — encerramentos "silenciosos" (1× no vídeo da Nelvana; 1× aos 189 s numa batalha
+      Practice na Pyrus; 1× aos 304 s no "Now Loading"): **nenhum evento de falha no Windows** (WER grava
+      eventos/dumps em `%LOCALAPPDATA%\CrashDumps` quando o processo quebra) → provável fechamento da janela
+      pelo usuário, o único caminho de saída que não logava. Agora `WM_CLOSE` loga "Window closed" (nativo:
+      `bakugan.log`; Xenia: `buildakugan_gpu.log`). Teste de 9,5 min (Practice na Pyrus, A a cada 3 s, nativo):
+      sem fechamento nem erro. 2026-11-13: o roteiro aceita gatilhos/analógicos
+      (`<t>:<botões>/<LT>/<RT>/<LX>/<LY>/<RX>/<RY>`, ex. `90:0/0/255` segura RT) → **partida real na Pyrus por
+      8 min** (`battle.ps1 -Real`: ↓, A, A, RT 1,5 s a cada 7 s): lançamentos, turnos da CPU, cartas de portal,
+      Power Battle, várias rodadas; 0 erros, sem evento de falha, áudio sem underruns. Teste de **15 min**
+      (o menu caiu em outro modo, arena Aquos): partida inteira → tela RESULTS (CPU 1 vitória) → Select
+      Character → nova partida na Pyrus, 0 erros. Pendências só se surgirem sintomas: 93 `// ERROR` (funclets SEH) se
+      surgirem exceções; revisar imports ainda em stub no log.
+- [x] **7. Nativo como padrão e remoção do Xenia** — 2026-11-26: **Xenia inativo por padrão** (opção CMake
+      `BAKUGAN_WITH_XENIA`, OFF). A build normal (`build.cmd` → `build\`) não compila `xenia_gpu`/`BakuganXeGlue`
+      e usa **memória própria** (`runtime/memory_native.cpp`: reserva de 4 GB com placeholders, seção de 512 MB
+      mapeada em A0/C0/E0 e os 16 MB iniciais em 7F000000; heaps first-fit; sem write-watch, o nativo usa
+      hash). `xe_glue.h` vira stubs sem Xenia; `BAKUGAN_RENDERER=xenia` é ignorado com aviso. Exe 29,6 MB,
+      ~100 MB a menos de memória em uso; batalha 200 s e história até o tutorial sem erros/underruns.
+      **Reativar o Xenia:** `build_xenia.cmd` (pasta separada `build_xenia\`, `-DBAKUGAN_WITH_XENIA=ON`) e
+      abrir com `build\run_xenia.cmd`; nos testes `-Renderer xenia` usa esse executável. `UNICODE/_UNICODE`
+      agora definidos no alvo Bakugan (vinham do xenia_gpu).
+      Histórico do item: — 2026-11-13: **nativo é o padrão** (abrir `Bakugan.exe`
+      sem variáveis → "native renderer ready"); `BAKUGAN_RENDERER=xenia` / `build\run_xenia.cmd` ainda abre
+      com a GPU do Xenia para comparação. Falta: **remover o Xenia** (módulo `BakuganXeGlue`,
+      `runtime\xenia_glue\`, desvios `xegpu::` em `kernel\video.cpp`) só depois da partida completa de teste
+      (história, versus, todas as arenas) — até lá ele serve de referência visual.
+- [ ] **8. Travadas / música parando** (relato do usuário 2026-11-13) — 2026-11-14: diagnóstico
+      `[gpu] slow frame` (presenter: gravação / Present / espera da GPU / page faults / RAM livre, quadros
+      > 150 ms) mostrou travadas de **1,3–2 s a cada 600 quadros (~21 s)**: a limpeza do cache de buffers de
+      vértice (`s_persistent`) destruía centenas de buffers commitados de uma vez na thread da GPU. Agora a
+      limpeza roda a cada 60 quadros e os recursos são liberados numa thread auxiliar (≈2 ms). Conversões de
+      vértice de dados dinâmicos iam para um buffer commitado novo por quadro (~1 ms cada, até 1500/30
+      quadros) → agora usam o anel de upload do quadro: batalha de **~17 → ~10 ms/quadro** de gravação.
+      XMA: avisos `[xma] ... input arrived N ms after the decoder ran dry` / `no decode request for N ms
+      mid-stream` para achar cortes de música (nenhum no teste de 200 s). Pendente: confirmação do usuário;
+      micro-silêncio de 384 amostras + `avcodec_flush_buffers` a cada bloco de 128 KB da música (Drain).
+      2026-11-26 — **áudio acompanha o FPS** (`runtime/audio/host_audio.cpp`, `Stretcher`): `VdSwap` marca
+      cada quadro (`HostAudioVideoFrame`); FPS medido em 0,5 s; abaixo de 28,5 fps a velocidade vira
+      `fps/30` (mín. 0,75, varia no máx. 0,5/s) e o áudio é esticado sem mudar o tom (WSOLA: janela Hann
+      1024, hop 512, busca ±256 quadros). Como o mixer do jogo se guia pela fila do host, ele passa a
+      produzir áudio na velocidade da imagem. Travadas (> 250 ms sem quadro) não esticam. Entrada/saída sem
+      emenda (OLA de Hann a 50% reconstrói a entrada). `BAKUGAN_AUDIO_FOLLOW_VIDEO=0` desliga; log trace
+      `Host audio sync: video N fps, speed X` a cada 2 s. Teste: `BAKUGAN_TEST_FRAME_DELAY_MS=45` (segura
+      cada quadro) → 21,5 fps, velocidade 0,75, vídeo de abertura acompanha; 30 fps → 1,0; 0 underruns.
+      Pendente: avaliação de ouvido pelo usuário.
+      2026-11-26 — **emendas da música sem corte** (`xma.cpp`): no fim de um buffer de streaming cheio
+      (64 pacotes = leitura de 128 KB) o decodificador **não é mais esvaziado/resetado**; a contagem de
+      amostras segue desde o início do stream. A diferença constante do FFmpeg (atraso do codificador +
+      quadros retidos = 4672 amostras, estéreo 44,1/48 kHz) é paga como silêncio **antes** do 1º pacote do
+      stream (`s_streamPrime`, reaprendido se medir diferente). Antes: 384 amostras de silêncio + reset a
+      cada ~5 s (estalo). Teste de batalha: 27 emendas, todas "padded 0"; buffers menores (efeitos, falas)
+      continuam com Drain + preenchimento como antes.
+      2026-12-14 — **travada ao entrar na batalha**: no 1º segundo da batalha ~25 shaders "raw" eram
+      traduzidos/compilados (DXC, ~280 ms) e ~90 pipelines criados no driver (~580 ms), a cada execução.
+      Agora há cache em disco: DXIL dos shaders raw em `build\cache\raw_dxil_v<N>_<hash shader_common.h>\`
+      (`raw_shaders.cpp`, `kDiskCacheVersion` — aumentar ao mudar o tradutor) e pipelines numa
+      `ID3D12PipelineLibrary` (`build\cache\pipelines.bin`, nome = hash de DXIL + layout + estados; salvo a cada
+      300 quadros quando há novos; recriado se o driver/GPU mudar). Batalha Pyrus, 2ª execução: 91 pipelines
+      do cache, 0 shaders compilados; pior quadro na entrada 1498 → 428 ms. O resto (~0,4 s) é o envio inicial
+      de texturas/geometria da arena (conversão de ~275 mil vértices), uma vez por batalha.
+      2026-12-14 — **CPU do renderizador** (`renderer.cpp`):
+      (a) upload de textura sem conversão copia faixas de 16 bytes contíguas do Tiled2D + swap da linha
+      inteira (`CopyRowFast<BPB>`): vídeo do título 12,9 → 0,3 ms/quadro de texturas. `BAKUGAN_TEX_VERIFY=1`
+      compara com o caminho por bloco (título + arena: 0 diferenças em 1500 uploads).
+      (b) **nunca ler a memória de upload** (heap UPLOAD = write-combined, leitura ~50x mais lenta): swap
+      in-place lá dentro custava 1–1,6 s ao carregar menu/Select Character; agora linha/bloco é montado num
+      buffer em cache e escrito uma vez (`CopySwapped`); conversões de vértice leem cópia do guest.
+      (c) buffers persistentes pequenos (≤ 1 MB) saem de **slabs** de 8 MB com listas livres por tamanho
+      (potência de 2), em vez de 1 recurso commitado cada (~0,8 ms; menus/arena criavam 300–1500 de uma vez
+      → travadas de 0,3–1,3 s). Blocos liberados voltam a uso só no quadro seguinte (após a espera da GPU).
+      Resultado: menus sem quadro lento; entrada da arena 428+317 → 229–308 ms; batalha ~20–30 → ~10 ms/
+      quadro de gravação; 3 slabs (24 MB) numa batalha de 200 s. As travadas também desalinhavam o
+      roteiro de teste (`bakugan-test.ps1`, que agora tem `-ShotFrom`).
+- [x] **9. Gráficos relatados em 2026-11-13** (ícones de atributo, cartas pretas/erradas na loja e na batalha,
+      mapa da cidade, Leonidas, Bakugan preto na apresentação) — causa: resolve guardado por endereço
+      continuava sendo usado depois que a CPU carregava outra textura na mesma memória; agora o hash da
+      memória é guardado no resolve e conferido (`renderer.cpp`, "overwritten by the CPU"). 2026-11-26:
+      conferido em prints (loading com carta + "Available Attributes", tabuleiro do tutorial, mapa da Town,
+      Bakugan Store com os 6 atributos) e **confirmado pelo usuário**. Sondagens com o save do usuário:
+      STORY → A×4 → Town (~90 s); → (93 s) + A (95 s) → Bakugan Store.
+
+## Distribuição para jogadores (2026-12-14)
+Decisão do usuário: os problemas do modo história (itens 4/5) serão relatados por quem for jogar a recomp.
+- **Pacote**: `tools\scripts\package.ps1 [-Version x] [-Build]` → `dist\BakuganRecomp_<versão>\` + `.zip`
+  (~70 MB): exe + **pdb** (pilha de crash com nomes), DLLs (FFmpeg LGPL, DXC), `shaders_pc\` (hlsl +
+  `shader_common.h`), `LEIA-ME.txt`/`README.txt` (fonte em `docs\player\`), `THIRD-PARTY-NOTICES.txt`
+  (montado das licenças em `tools\`), `VERSION.txt` (data + SHA-256 do exe). O script recusa empacotar
+  arquivos do jogo/saves/caches. Guardar o zip de cada versão distribuída (o pdb casa com o exe).
+- **Primeira execução** (`app\first_run.cpp`): procura `game\` (diretório atual, ao lado do exe, um nível
+  acima); sem jogo → mensagem + seletor da ISO do jogador → extração XDVDFS própria (partições XISO/XGD1/
+  XGD2/XGD3; nomes validados contra path traversal) para `game.partial` → `game` (3,2 GB em ~53 s; mesmos
+  8075 arquivos/hashes do extract-xiso). Teste: `Bakugan.exe --extract-iso <iso> <pasta>`.
+- **Versão**: SHA-256 do `default.xex` no log; diferente da USA esperada → aviso com opção de sair.
+- **Erros legíveis** (PT se idioma ou região do Windows for português; senão inglês): sem D3D12, memória
+  (Windows < 1803), xex inválido, pacote incompleto (`dxcompiler.dll`/`shaders_pc`).
+- **Crash**: além do log com pilha, minidump `logs\<log>.dmp` e janela dizendo quais arquivos enviar
+  (também em abort/terminate). Teste: `BAKUGAN_TEST_CRASH=<s>`.
+- **Teclas**: Alt+Enter/F11 tela cheia sem bordas (salvo em `settings.ini` ao lado do exe); **F12** grava
+  `==== PLAYER MARK #n` no log (o jogador marca o momento do problema).
+- Log: no layout de desenvolvimento (diretório atual com `game\`) continua `bakugan.log` no diretório atual
+  (ferramentas de teste); no pacote, ao lado do exe. `userdata\` = ao lado da pasta `game\`.
+- Pendências: FFmpeg mínimo (só o decodificador XMA; hoje 90 MB de DLLs), teclado (roadmap item 3),
+  proporção em monitores não 16:9 (hoje estica).
+
+## Roadmap pós-estabilidade (melhorias para PC)
+Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
+
+1. **Resolução (1080p / 1440p / 4K)** — o jogo renderiza a 1280x720 ou menos (cena a 560/1120 px com
+   MSAA, ver seção acima). Opções: escala interna inteira (2x = 1440p, 3x = 4K) e saída para 1080p por
+   downscale (2x → 1080p) ou upscale (720p + FSR). Como o código é nativo, dá para mudar direto no
+   código do jogo o tamanho dos render targets/resolves e corrigir efeitos que dependem de pixel fixo
+   (bloom, sombras, efeitos de tela, aliasing de EDRAM).
+2. **FSR 1 + presets gráficos** — FSR 1 (EASU + CAS) como pós-processo em D3D12 (o presenter do Xenia
+   já tem; levar para o renderizador nativo). Presets Baixo/Médio/Alto/Ultra = resolução interna +
+   FSR/nitidez + anisotrópico + AA + VSync, salvos em `config/` (menu no jogo: item 5). 60 fps: item 6.
+   - **Anti-aliasing** (opção "Anti-aliasing" na aba Gráficos):
+     - MSAA original do jogo: a cena já usa MSAA na EDRAM (4x/2x, ver seção de transições acima) — o
+       renderizador nativo tem que reproduzir; opção de forçar 4x/8x nos render targets da cena 3D.
+     - SMAA (padrão recomendado) / FXAA (mais leve): pós-processo na imagem 3D **antes** do HUD/UI
+       (achar no laço de desenho onde a cena termina e a interface começa, para não borrar textos).
+     - SSAA: resolução interna maior + redução (2x → 1080p, 3x → 1440p), ver item 1; melhor qualidade.
+     - TAA / DLAA / FSR nativo: dependem dos vetores de movimento do item 9.
+     - Presets: Baixo = FXAA, Médio = SMAA, Alto = SMAA + MSAA 4x, Ultra = SSAA + SMAA.
+3. **Input novo** — hoje `XamInputGetState`/`XInputSetState` (`runtime/kernel/xam.cpp`) usam XInput
+   direto. Trocar por camada própria que monta um "pad de X360 virtual" a partir de:
+   - SDL3 Gamepad API: DualShock 4, DualSense, Switch Pro, Joy-Cons (vibração, hot-plug, 4 jogadores);
+     opção de trocar A/B no layout Nintendo.
+   - Teclado + mouse: bindings configuráveis em `config/`; mouse → analógico direito (sensibilidade/curva).
+4. **Ícones de botão por dispositivo** — detectar o controle ativo e trocar os ícones de Xbox por
+   PlayStation/Switch/teclado: redirecionar no runtime a leitura das texturas/fontes dos ícones ou
+   interceptar a função que escolhe o ícone. Arte própria (não copiar a oficial da Sony/Nintendo).
+5. **Menu de configurações dentro do jogo** — reúne tudo acima (gráficos, input, ícones, áudio).
+   - **Abordagem escolhida (2026-11-11): menu nosso com os recursos do próprio jogo.**
+     - Entrada "Opções de PC" injetada nos menus Opções e Pausa do jogo: hook na função que monta a
+       lista de itens do menu (achar pelo mapeamento das funções recompiladas). Atalho global (F1 /
+       Start+Select segurados) abre o mesmo menu de qualquer lugar, como reserva.
+     - Desenho: lógica e layout nossos, mas renderizados chamando as funções do jogo de texto/fonte,
+       sprites/molduras e sons de navegação, com as mesmas transições — parece tela original.
+       Depende do mapeamento dessas funções em `docs\D3D_MAP.md`.
+     - Não mexe nos pacotes `.past/.pam/.par` (formato proprietário). Telas 100% no sistema de UI do
+       jogo foram descartadas por custo/fragilidade.
+     - Navegável por controle, teclado e mouse; ícones seguem o dispositivo ativo (item 4).
+     - Textos que o jogo não tem (ex.: "FSR", "Resolução") desenhados com a fonte do jogo; traduções
+       nossas acompanhando o idioma escolhido no jogo.
+   - Abas: **Gráficos** (preset, resolução, escala interna, FSR/nitidez, anisotrópico, AA, VSync,
+     30/60 fps), **Controles** (dispositivo, remapeamento, sensibilidade do mouse, troca A/B,
+     vibração), **Interface** (tipo de ícone: auto/Xbox/PlayStation/Switch/teclado), **Áudio** (volumes), **Trapaças** (item 7).
+   - Comportamento: mudanças aplicadas na hora quando possível (FSR, VSync, input); resolução/escala
+     recria os render targets na próxima troca de cena ou pede reinício. Salvar em `config/` (mesmo
+     arquivo lido na inicialização, editável à mão); "Restaurar padrão" por aba.
+6. **60 fps sem mudar a velocidade do jogo** — hoje roda a ~30 fps com vblank de 60 Hz (provável
+   intervalo de apresentação 2 no Present/VdSwap, `sub_82658178`, ver `docs\D3D_MAP.md`). Só trocar o
+   intervalo para 1 deixaria tudo 2x mais rápido se a lógica avança por frame (comum em jogos de 2009).
+   - **Passo 1 — investigar como o jogo mede o tempo:** onde lê o relógio (`mftb`/timebase,
+     `KeQueryPerformanceCounter`, contador de vblank) e se animação/física/câmera/timers usam delta
+     time ou passo fixo por frame. Achar o laço principal (update → draw → Present).
+   - **Se usar delta time:** liberar intervalo 1 e corrigir os pontos que quebram.
+   - **Se for passo fixo (mais provável) — abordagem escolhida: interpolação.** Lógica continua a
+     30 Hz (velocidade, timers, regras de batalha e sincronia com áudio intactos); o renderizador
+     desenha 60 fps gerando um quadro intermediário entre os dois últimos estados:
+     - separar update e draw no laço principal (hook nas funções recompiladas) para poder desenhar
+       duas vezes por update;
+     - interpolar as transformações de câmera e objetos (matrizes/constantes de vertex shader entre o
+       estado anterior e o atual; casar draws dos dois quadros pela ordem/endereço do objeto);
+     - UI 2D, vídeos (FMV) e partículas sem par ficam como estão (repetem o quadro).
+     - Custo: ~1 quadro de latência de input a mais (aceitável num jogo de batalha por turnos).
+   - Descartado como padrão: corrigir à mão cada constante por frame (velocidades, timers, animações)
+     — muitos pontos, bugs sutis de gameplay. Só para casos isolados.
+   - Alternativa sem mexer no jogo: geração de quadros (FSR 3 Frame Gen / AFMF do driver), que depende
+     dos vetores de movimento do item 9.
+   - Opção no menu: 30 fps (original) / 60 fps (interpolado); detecta queda e volta para 30.
+7. **Cheats (aba "Trapaças" no menu do item 5)** — temos a memória e o código do jogo, então dá para
+   ler/escrever variáveis e fazer hook em funções. Trabalho principal: achar os endereços/funções
+   (busca de memória estilo Cheat Engine dentro do runtime + mapeamento das funções recompiladas).
+   - **Base: códigos originais do jogo** (fonte pedida: GameFAQs, bloqueia acesso automático; mesmos
+     códigos em CheatHappens/GameRevolution/SuperCheats). Digitados como **nome do jogador** ao começar
+     um novo jogo:
+
+     | Código   | Efeito            |
+     |----------|-------------------|
+     | 33204429 | +1.000 BP         |
+     | 42348294 | +5.000 BP         |
+     | 46836478 | +10.000 BP        |
+     | 18499753 | +100.000 BP       |
+     | 26037947 | +500.000 BP       |
+     | 44982493 | Bronze Warius     |
+
+     Relatos (não confirmados) de códigos promocionais de Ravenoid e Manion que não funcionariam no X360.
+     - Tarefa: achar no código a rotina que confere o nome digitado (os números **não** aparecem em
+       claro nem como int32 BE em `config\image.bin` — provável hash do nome, valor montado em partes
+       ou tabela num `.past`). Achando, a aba Trapaças chama **a mesma rotina do jogo** (mais seguro para
+       o save, o jogo grava tudo do jeito dele) a qualquer momento, sem precisar de jogo novo; e ver se
+       a tabela tem códigos extras (Ravenoid/Manion, outros Bakugan) e liberá-los.
+     - **Na aba Trapaças viram opções de um clique (sem digitar código nem começar jogo novo):**
+       - BP: botões "+1.000 / +5.000 / +10.000 / +100.000 / +500.000 BP" (efeito único por clique,
+         respeitando o máximo do jogo) e opção "BP máximo" que mantém o valor sempre no topo.
+       - "Desbloquear Bronze Warius" (e Ravenoid/Manion/extras se existirem na tabela): ao ativar,
+         entrega o Bakugan; fica permanente depois que o jogo salvar — desligar não remove.
+       - Opção "Aplicar ao carregar o save": reaplica automaticamente as opções marcadas toda vez que
+         um save é carregado / um jogo novo começa.
+       - Implementação: (1) preferida — chamar a rotina do jogo que concede o efeito do código, com o
+         código escolhido, fora da tela de nome; (2) se a rotina não puder ser chamada solta — hook na
+         checagem do nome para considerar os códigos marcados como digitados ao criar o jogo novo;
+         (3) último recurso — escrever direto as variáveis (BP, flag do Bakugan) achadas pela busca de
+         memória.
+       - Salvo em `config/` (cheats marcados), por save.
+     - **Teste pendente (quando o jogo estiver jogável): os códigos originais salvam?** Esperado: sim
+       (códigos oficiais; nenhuma fonte cita bloqueio de save/conquistas). Fazer backup do save antes.
+       1. Jogo novo com o código como nome (ex.: 33204429 e 44982493).
+       2. Anotar: BP recebido, Bronze Warius na coleção, que nome fica no perfil (o número ou pede outro).
+       3. Salvar, fechar o jogo, abrir de novo e carregar: BP e Bronze Warius continuam?
+       4. Gastar BP na loja e salvar de novo (BP vale como normal?); ver se conquistas seguem liberando.
+       5. Repetir com a opção de um clique do menu e comparar o save (`savegame.txt`) com o do passo 3.
+     - Desbloqueio legítimo já conhecido: forma evoluída dos Guardian Bakugan = comprar o Guardian e
+       derrotá-lo pela 2ª vez.
+   - Cheats próprios (termos do jogo, tirados da lista de conquistas):
+     - Coleção: todos os Bakugan (incl. formas evoluídas), todos os Gate Cards e Ability Cards, todos
+       os personagens e campos de batalha do Park.
+     - Recursos: BP (Bakugan Points) e Ranking Points definidos/multiplicados (limitados ao máximo do
+       jogo); subir no Bakugan World Rankings.
+     - Progresso: liberar os torneios (Neo Challengers → Ultimate Battle) e todos os personagens no
+       Battle Arena Mode.
+     - Batalha: G-Power máximo/multiplicador, Fuel infinito para steering, Special Shot sempre
+       disponível, vitória com um golpe, oponente enfraquecido, ganhar o Gate Card na hora.
+     - Conquistas: aviso de que cheats de coleção/progresso concluem conquistas sem jogar.
+   - Utilidades: câmera livre, esconder HUD (fotos), acelerar a batalha (2x/4x, opcional, sem afetar
+     os 60 fps do item 6).
+   - Procurar menu de debug escondido (strings tipo "debug"/"test" no xex; jogos da época costumam ter).
+   - Proteções: aviso ao ativar, opção de não salvar o progresso enquanto houver cheat ativo e backup
+     automático do save antes do primeiro uso.
+8. **Tradução para português (PT-BR): menus, textos e legendas**
+   - Levantamento: quais idiomas o jogo já tem (tela "Language Settings"; `XGetLanguage` nos imports),
+     onde ficam os textos (provavelmente dentro dos `.past`) e em que codificação; se as legendas dos
+     vídeos são texto do jogo ou estão gravadas na imagem do vídeo.
+   - Abordagem (sem reempacotar os `.past`): o runtime intercepta a leitura do arquivo de textos (ou a
+     função que busca a string por ID) e devolve a versão PT-BR de um arquivo nosso
+     (`config/lang/pt-BR.*`, editável). Fica como idioma extra na nossa aba de opções (ou injetado na
+     tela de idioma do jogo); escolher PT-BR usa por baixo o idioma base mais próximo para o resto.
+   - Fonte: conferir se tem os acentos do português (á à â ã é ê í ó ô õ ú ç). Faltando glifos (ã/õ
+     são os mais prováveis, se o jogo só tiver EN/ES/FR): acrescentar ao atlas da fonte desenhando no
+     mesmo estilo, ou substituir na hora do desenho.
+   - Espaço: PT costuma ficar ~20–30% mais longo que EN — revisar caixas que estouram (abreviar ou
+     reduzir a escala do texto nessas telas).
+   - Legendas gravadas no vídeo (se houver): desenhar legenda PT-BR por cima com tempos próprios.
+   - Tradução: extrair todas as strings para uma planilha/arquivo (ID, original, PT-BR, observação);
+     manter nomes próprios do anime (Bakugan, Gate Card, Ability Card, nomes dos personagens) conforme
+     a versão brasileira; revisão jogando tela a tela.
+   - Os textos do nosso menu de PC (item 5) e das trapaças (item 7) já nascem em PT-BR e EN.
+9. **DLSS / FSR 2-3 (pesquisa, bônus)** — exigem vetores de movimento por pixel, que o jogo não gera.
+   Possível porque temos o código: achar as matrizes de câmera (atual e anterior) nas funções
+   recompiladas e gerar motion vectors a partir do depth buffer. Fazer por último.
+10. **Multiplayer em rede (System Link / online) — sem custo** — no X360 o online exigia Xbox Live Gold;
+    no port não há Microsoft no meio. O jogo importa 29 funções `NetDll_XNet*` (`XNetStartup/Connect/
+    CreateKey/RegisterKey/XnAddrToInAddr/QosListen/QosLookup/...`, ver `docs/imports.txt`), ou seja, já tem
+    código de rede. Plano:
+    - **Investigar primeiro:** o jogo tem System Link (LAN) ou só Xbox Live? Achar quem chama `XNetQos*`/
+      `XSession*` e os sockets (`NetDll_socket/sendto/recvfrom`) e testar no Xenia Canary.
+    - **Fase 1 — System Link/LAN:** implementar `XNet*` no runtime traduzindo XNADDR/chaves para IP:porta
+      reais e sockets UDP do Windows (broadcast na LAN para a descoberta de partidas).
+    - **Online grátis sem servidor:** com LAN funcionando, jogar pela internet com Radmin VPN / ZeroTier /
+      Tailscale (rede virtual = mesma LAN). Opção extra: IP direto (host abre a porta no roteador).
+    - **Fase 2 (opcional):** servidor próprio de matchmaking/relay (VPS pequena, ~US$ 0–5/mês) que
+      responde às `XNetQos*`/sessões e repassa pacotes quando o P2P falha. Steam networking descartado
+      (não dá para publicar o port na Steam).
+    - Pré-requisito: lógica da batalha determinística/sincronizada entre os dois PCs (verificar dessincronia).
+    - **Personagem criado vs. personagem criado (desejo do usuário):** o executável contém a string
+      "Ranked Match" → o jogo tem modo online Xbox Live nativo. A confirmar se ele usa o brawler criado
+      no save (nome, aparência, Bakugan, cartas):
+      - Se usar: basta a rede funcionar (Player Match/System Link). "Ranked Match" exige servidor próprio
+        para estatísticas/leaderboard (`XSessionWriteStats` etc.).
+      - Se não usar (só personagens do desenho): mod que envia os dados do personagem do save ao outro PC
+        no início da partida — exige mapear o formato do save e como o versus escolhe personagens.
+      - Investigação: abrir o menu online (port e Xenia Canary), achar as referências a "Ranked Match" e o
+        que é enviado pela rede, testar versus local com dois saves com personagens diferentes.
+11. **Pular vídeos de abertura / tela de idioma** — opção no menu (item 5); hook no player de vídeos
+    (`runtime/hooks/movie_player.cpp`) encerrando o vídeo na hora e idioma salvo em `userdata\`.
+12. **Sistema de mods** — pasta `mods\<nome>\` que sobrepõe arquivos de `game\` na camada de arquivos
+    (`runtime/kernel/` → `game:`), com ordem de prioridade; pacotes de textura HD carregados por hash
+    no upload de textura do renderizador nativo; hooks de código C++ substituindo `sub_XXXXXXXX`.
+13. **Save states** — snapshot do bloco fixo de 4 GB do guest + estado das threads/objetos do kernel e da
+    GPU. Difícil (threads no meio de chamadas nativas); útil para testes. Baixa prioridade.
+14. **Conquistas** — mapear as conquistas do jogo (chamadas XAM de achievements) para um overlay próprio.
+15. **Pós-paridade (técnico)** — remover a dependência do Xenia; cache de pipelines/shaders pré-compilados
+    (sem travadas na 1ª vez de cada efeito); otimizar funções quentes apontadas pelo profiler;
+    instalador que extrai a partir da ISO do próprio usuário (distribuir só o executável).
+16. **Linux (pesquisa, longo prazo)** — renderizador em Vulkan e runtime do kernel portável.
+17. **Skill do projeto (`/bakugan-teste`)** — ✅ criada 2026-11-13: `.claude\skills\bakugan-teste\SKILL.md` +
+    `tools\scripts\test\` (`bakugan-test.ps1 -Route title|menu|name|story|arena|battle|play`, `run_shots.ps1`,
+    `sheet.ps1`, `log_summary.ps1`); saída em `test_runs\`. Junta o
+    ciclo de teste num comando: compilar (`build.cmd`/relink), regenerar `ppc/` quando o `config/bakugan.toml`
+    mudar, backup/restore do save (`tools\scripts\save.ps1`), abrir o jogo com roteiros prontos
+    (`BAKUGAN_INPUT_SCRIPT`: até o modo história, batalha na arena r1..r6, tela de nome; com
+    `BAKUGAN_INPUT_SCRIPT_RELEASE` para devolver o controle), prints via `PrintWindow` e resumo do
+    `bakugan.log` (erros, imports em stub, áudio/underruns, "Window closed").
+18. **Skill genérica "recompilar um jogo de Xbox 360"** — só no fim, com o processo estável. Fonte: este
+    documento + `docs\D3D_MAP.md`. Conteúdo: extrair ISO/XEX, configurar o XenonRecomp (hooks midasm,
+    funções problemáticas) e regenerar, imports do kernel/XAM, renderizador nativo (Xenos → D3D12), e
+    diagnósticos já resolvidos aqui (kicks/lock do XMA, mipmaps, param gen, saves, fechamentos silenciosos).
+
+Tudo isso vale para o renderizador nativo (decisão acima); o Xenia só serve de referência até a paridade.
+
+### Como as opções gráficas entram no renderizador nativo (`runtime/gpu/renderer.cpp`)
+O jogo continua mandando os mesmos comandos Xenos; as opções mudam **como o nosso D3D12 executa**
+esses comandos, sem mexer no código do jogo (exceto 60 fps). Detalhes do renderizador em `docs\D3D_MAP.md`.
+- **Configuração:** objeto `GraphicsSettings` carregado de `config/` na inicialização e alterado pelo
+  menu (item 5); o renderizador lê no início de cada quadro. Mudanças pesadas (escala, MSAA) recriam os
+  RTs no próximo quadro/troca de cena.
+- **Escala de resolução:** os RTs do host (por base EDRAM) são criados com tamanho × escala; viewport,
+  scissor e coordenadas de resolve multiplicados pela escala (mesmo mecanismo do ×2 em x da grade de
+  amostras 4xMSAA). Resolves já viram texturas na GPU por endereço → ficam no tamanho escalado; só se a
+  CPU do jogo ler um resolve da memória é que precisa reduzir. Constantes de shader com tamanho de texel
+  fixo (ex.: 1/1280, 1/560 em blur/bloom) e `g_HalfPixelOffset` ajustados pela escala (detectar por
+  shader/hash e corrigir caso a caso).
+- **Apresentação na GPU:** hoje o presenter destila o front buffer na CPU; trocar por apresentar direto
+  a textura do último resolve antes do `VdSwap` → necessário para escala, AA e FSR (e mais rápido).
+- **Cadeia de pós-processo**, na ordem:
+  1. Cena 3D: o resolve da cena (hoje 1120 px/2x) marca o fim do 3D → aplicar **SMAA/FXAA** nesse
+     ponto, antes da UI ser desenhada por cima (texto continua nítido).
+  2. UI desenhada pelo jogo normalmente (na resolução escalada).
+  3. Quadro final → **FSR 1 (EASU + RCAS)** ou redução (SSAA) até o tamanho da janela → swap chain.
+- **MSAA:** amostras do RT do host = max(jogo, opção); hoje a grade 4x é simulada com largura 2P —
+  avaliar RTs D3D12 com MSAA real + `ResolveSubresource` para permitir 8x.
+- **Anisotrópico:** ao criar os samplers a partir das fetch constants, forçar `MaxAnisotropy` 4/8/16
+  quando o filtro for linear com mip.
+- **VSync / limite:** `Present(1/0)` da swap chain + controle de ritmo próprio (o jogo continua ditando
+  30 fps; ver item 6).
+- **60 fps (item 6):** o renderizador grava a lista de draws + constantes do quadro; desenha o quadro
+  intermediário reexecutando-a com as matrizes interpoladas.
+- **Ordem de implementação:** só depois da paridade com o Xenia (3D da batalha correto) — apresentação
+  na GPU → escala → SMAA/FSR → anisotrópico/VSync → MSAA real → 60 fps.
+
+## Story mode (2026-11-11)
+- Travava no fundo vermelho após "Now Loading": o jogo pede o nome do jogador via `XamShowKeyboardUI`, mas o
+  gerenciador de UI do sistema do jogo (`sub_823B7820`) só abre outra UI depois de ver `XN_SYS_UI = fechado`;
+  só mandávamos isso uma vez no início, então após o seletor de dispositivo ficava "ocupado" (retorna 170 sem
+  chamar o import). Agora toda UI do sistema transmite `XN_SYS_UI` aberto→fechado (`BroadcastNotification`).
+- `XamShowKeyboardUI` abre uma caixa de texto do Windows (`runtime/kernel/text_prompt.cpp`), assíncrona
+  (ERROR_IO_PENDING + overlapped completado no OK). Testes automáticos / `BAKUGAN_PLAYER_NAME` respondem direto.
+- `XamInputGetKeystrokeEx` implementado (pad real via `XInputGetKeystroke`; pad roteirizado vira eventos).
+- Referência: dá para dirigir o Xenia Canary real por teclado (`--keyboard_mode=1 --hid=keyboard`; A = `;`,
+  START = `X`, Enter confirma a caixa de nome) — usado para descobrir a caixa "Name".
+
+- XamShowKeyboardUI async: complete the overlapped, wait ~300 ms, then broadcast XN_SYS_UI closed. The game (sub_823B7A08) clears its 'keyboard pending' flag (state+20) on UI close and only reads the result while that flag is set; closing in the same instant hangs on the red screen. Test without a window: BAKUGAN_PROMPT_AUTO=<ms>.

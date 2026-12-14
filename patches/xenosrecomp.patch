@@ -1,0 +1,519 @@
+diff --git a/XenosRecomp/main.cpp b/XenosRecomp/main.cpp
+index d015145..26c484f 100644
+--- a/XenosRecomp/main.cpp
++++ b/XenosRecomp/main.cpp
+@@ -1,3 +1,11 @@
++#include <regex>
++#include <set>
++#include <mutex>
++#define NOMINMAX
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#include <dbghelp.h>
++#pragma comment(lib, "dbghelp.lib")
+ #include "shader.h"
+ #include "shader_recompiler.h"
+ #include "dxc_compiler.h"
+@@ -29,6 +37,168 @@ struct RecompiledShader
+     uint32_t specConstantsMask = 0;
+ };
+ 
++// ---- Bakugan: guarded recompilation (skips shaders the recompiler/DXC cannot handle) ----
++// Vertex shaders may read inputs that the container's vertex declaration doesn't list (fetched
++// from another stream). Declare every referenced-but-missing input in main()'s signature.
++static void DeclareMissingVertexInputs(std::string& out)
++{
++    static const std::regex used(R"(\bi(Position|Normal|Tangent|Binormal|TexCoord|Color|BlendIndices|BlendWeight)(\d+)\b)");
++    static const std::pair<const char*, const char*> semantics[] = {
++        { "Position", "POSITION" }, { "Normal", "NORMAL" }, { "Tangent", "TANGENT" }, { "Binormal", "BINORMAL" },
++        { "TexCoord", "TEXCOORD" }, { "Color", "COLOR" }, { "BlendIndices", "BLENDINDICES" }, { "BlendWeight", "BLENDWEIGHT" } };
++    auto location = [](const std::string& usage, int index) -> int
++    {
++        if (usage == "Position") return index == 0 ? 0 : 15;
++        if (usage == "Normal") return 1;
++        if (usage == "Tangent") return 2;
++        if (usage == "Binormal") return 3;
++        if (usage == "TexCoord") return index < 4 ? 4 + index : 8 + index;
++        if (usage == "Color") return index == 0 ? 8 : 11;
++        if (usage == "BlendIndices") return 9;
++        return 10; // BlendWeight
++    };
++
++    size_t mainPos = out.find("void main(\n");
++    if (mainPos == std::string::npos)
++        return;
++    size_t bodyPos = out.find(")\n{", mainPos);
++    std::string signature = out.substr(mainPos, bodyPos - mainPos);
++
++    std::set<int> usedLocations;
++    static const std::regex locRe(R"(vk::location\((\d+)\))");
++    for (auto it = std::sregex_iterator(signature.begin(), signature.end(), locRe); it != std::sregex_iterator(); ++it)
++        usedLocations.insert(std::stoi((*it)[1].str()));
++
++    std::set<std::string> added;
++    std::string decls;
++    for (auto it = std::sregex_iterator(out.begin() + bodyPos, out.end(), used); it != std::sregex_iterator(); ++it)
++    {
++        std::string name = (*it)[0].str();
++        if (added.count(name) || signature.find(" " + name + " :") != std::string::npos)
++            continue;
++        added.insert(name);
++        std::string usage = (*it)[1].str();
++        int index = std::stoi((*it)[2].str());
++        const char* sem = "TEXCOORD";
++        for (auto& [u, s] : semantics)
++            if (usage == u) sem = s;
++        int loc = location(usage, index);
++        while (usedLocations.count(loc))
++            loc = loc >= 31 ? 16 : (loc + 1 < 16 ? 16 : loc + 1);
++        usedLocations.insert(loc);
++        decls += fmt::format("\t[[vk::location({})]] in float4 {} : {}{},\n", loc, name, sem, index);
++    }
++    if (!decls.empty())
++        out.insert(mainPos + std::strlen("void main(\n"), decls);
++}
++
++static void RecompileOne(RecompiledShader& shader, uint64_t hash, std::string_view include, bool& ok)
++{
++    thread_local ShaderRecompiler recompiler;
++    recompiler = {};
++    recompiler.recompile(shader.data, include);
++    shader.specConstantsMask = recompiler.specConstantsMask;
++    if (!recompiler.isPixelShader)
++    {
++        DeclareMissingVertexInputs(recompiler.out);
++        recompiler.out.insert(0, "#define XENOS_VERTEX_SHADER 1\n");
++    }
++
++    if (const char* dumpDir = getenv("XENOS_DUMP_HLSL"))
++    {
++        std::filesystem::create_directories(dumpDir);
++        auto path = fmt::format("{}/{:016X}.{}.hlsl", dumpDir, hash, recompiler.isPixelShader ? "ps" : "vs");
++        writeAllBytes(path.c_str(), recompiler.out.data(), recompiler.out.size());
++    }
++
++    thread_local DxcCompiler dxcCompiler;
++#ifdef XENOS_RECOMP_DXIL
++    shader.dxil = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, recompiler.specConstantsMask != 0, false);
++    if (shader.dxil == nullptr)
++    {
++        fmt::println("FAILED (DXIL) {:016X}", hash);
++        if (const char* d = getenv("XENOS_DUMP_HLSL")) { std::filesystem::create_directories(fmt::format("{}/failed", d)); auto p = fmt::format("{}/failed/{:016X}.{}.hlsl", d, hash, recompiler.isPixelShader ? "ps" : "vs"); writeAllBytes(p.c_str(), recompiler.out.data(), recompiler.out.size()); }
++        return;
++    }
++#endif
++    IDxcBlob* spirv = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, false, true);
++    if (spirv == nullptr)
++    {
++        fmt::println("FAILED (SPIR-V) {:016X}", hash);
++        if (const char* d = getenv("XENOS_DUMP_HLSL")) { std::filesystem::create_directories(fmt::format("{}/failed", d)); auto p = fmt::format("{}/failed/{:016X}.{}.hlsl", d, hash, recompiler.isPixelShader ? "ps" : "vs"); writeAllBytes(p.c_str(), recompiler.out.data(), recompiler.out.size()); }
++        return;
++    }
++    smolv::Encode(spirv->GetBufferPointer(), spirv->GetBufferSize(), shader.spirv, smolv::kEncodeFlagStripDebugInfo);
++    spirv->Release();
++    ok = true;
++}
++
++// Bakugan: print a symbolized stack for recompiler crashes (needs a PDB build to be useful).
++static int CrashFilter(EXCEPTION_POINTERS* ep, uint64_t hash)
++{
++    static std::mutex mutex;
++    std::lock_guard lock(mutex);
++    HANDLE process = GetCurrentProcess();
++    static bool symInit = SymInitialize(process, nullptr, TRUE);
++    fmt::println("crash {:016X}: code {:08X} at {}", hash, (uint32_t)ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
++    CONTEXT ctx = *ep->ContextRecord;
++    STACKFRAME64 frame{};
++    frame.AddrPC.Offset = ctx.Rip; frame.AddrPC.Mode = AddrModeFlat;
++    frame.AddrFrame.Offset = ctx.Rbp; frame.AddrFrame.Mode = AddrModeFlat;
++    frame.AddrStack.Offset = ctx.Rsp; frame.AddrStack.Mode = AddrModeFlat;
++    for (int n = 0; n < 12 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(), &frame, &ctx, nullptr,
++        SymFunctionTableAccess64, SymGetModuleBase64, nullptr); n++)
++    {
++        char buf[sizeof(SYMBOL_INFO) + 256]{};
++        auto sym = reinterpret_cast<SYMBOL_INFO*>(buf);
++        sym->SizeOfStruct = sizeof(SYMBOL_INFO);
++        sym->MaxNameLen = 255;
++        DWORD64 disp = 0;
++        IMAGEHLP_LINE64 line{ sizeof(line) };
++        DWORD ldisp = 0;
++        const char* name = SymFromAddr(process, frame.AddrPC.Offset, &disp, sym) ? sym->Name : "?";
++        if (SymGetLineFromAddr64(process, frame.AddrPC.Offset, &ldisp, &line))
++            fmt::println("  #{} {} ({}:{})", n, name, line.FileName, line.LineNumber);
++        else
++            fmt::println("  #{} {}+0x{:X}", n, name, disp);
++    }
++    return EXCEPTION_EXECUTE_HANDLER;
++}
++
++static bool RecompileSeh(RecompiledShader& shader, uint64_t hash, std::string_view include)
++{
++    bool ok = false;
++    __try
++    {
++        RecompileOne(shader, hash, include, ok);
++    }
++    __except (CrashFilter(GetExceptionInformation(), hash))
++    {
++        fmt::println("FAILED (crash) {:016X}", hash);
++        ok = false;
++    }
++    return ok;
++}
++
++static bool RecompileGuarded(RecompiledShader& shader, uint64_t hash, std::string_view include)
++{
++    bool ok = false;
++    try
++    {
++        ok = RecompileSeh(shader, hash, include);
++    }
++    catch (...)
++    {
++        fmt::println("FAILED (exception) {:016X}", hash);
++    }
++    if (!ok && shader.dxil)
++    {
++        shader.dxil->Release();
++        shader.dxil = nullptr;
++    }
++    return ok;
++}
++
+ int main(int argc, char** argv)
+ {
+ #ifndef XENOS_RECOMP_INPUT
+@@ -114,38 +284,22 @@ int main(int argc, char** argv)
+         }
+ 
+         std::atomic<uint32_t> progress = 0;
++        std::atomic<uint32_t> failed = 0;
+ 
+         std::for_each(std::execution::par_unseq, shaders.begin(), shaders.end(), [&](auto& hashShaderPair)
+             {
+                 auto& shader = hashShaderPair.second;
+ 
+-                thread_local ShaderRecompiler recompiler;
+-                recompiler = {};
+-                recompiler.recompile(shader.data, include);
+-
+-                shader.specConstantsMask = recompiler.specConstantsMask;
+-
+-                thread_local DxcCompiler dxcCompiler;
+-
+-#ifdef XENOS_RECOMP_DXIL
+-                shader.dxil = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, recompiler.specConstantsMask != 0, false);
+-                assert(shader.dxil != nullptr);
+-                assert(*(reinterpret_cast<uint32_t *>(shader.dxil->GetBufferPointer()) + 1) != 0 && "DXIL was not signed properly!");
+-#endif
+-
+-                IDxcBlob* spirv = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, false, true);
+-                assert(spirv != nullptr);
+-
+-                bool result = smolv::Encode(spirv->GetBufferPointer(), spirv->GetBufferSize(), shader.spirv, smolv::kEncodeFlagStripDebugInfo);
+-                assert(result);
+-
+-                spirv->Release();
++                // Bakugan: never let one bad shader abort the whole cache build.
++                if (!RecompileGuarded(shader, hashShaderPair.first, include))
++                    failed++;
+ 
+                 size_t currentProgress = ++progress;
+                 if ((currentProgress % 10) == 0 || (currentProgress == shaders.size() - 1))
+                     fmt::println("Recompiling shaders... {}%", currentProgress / float(shaders.size()) * 100.0f);
+             });
+ 
++        fmt::println("Recompiled {} shaders, {} failed", shaders.size() - failed.load(), failed.load());
+         fmt::println("Creating shader cache...");
+ 
+         StringBuffer f;
+diff --git a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
+index 1c74034..c93d341 100644
+--- a/XenosRecomp/shader_common.h
++++ b/XenosRecomp/shader_common.h
+@@ -47,6 +47,13 @@ uint g_SpecConstants();
+ 
+ #endif
+ 
++// Bakugan: implicit-LOD sampling is only valid in pixel shaders; vertex shaders sample LOD 0.
++#ifdef XENOS_VERTEX_SHADER
++#define XE_SAMPLE(tex, smp, uv) (tex).SampleLevel(smp, uv, 0.0)
++#else
++#define XE_SAMPLE(tex, smp, uv) (tex).Sample(smp, uv)
++#endif
++
+ Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
+ Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);
+ TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
+@@ -62,7 +69,15 @@ uint2 getTexture2DDimensions(Texture2D<float4> texture)
+ float4 tfetch2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+ {
+     Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
+-    return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture));
++    return XE_SAMPLE(texture, g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture));
++}
++
++// Bakugan: 1D textures are bound as 2D textures of height 1.
++float4 tfetch1D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float texCoord)
++{
++    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
++    // SampleLevel: valid in every stage (vertex shaders fetch 1D lookup tables too)
++    return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], float2(texCoord, 0.5), 0.0);
+ }
+ 
+ float2 getWeights2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+@@ -145,7 +160,7 @@ float4 tfetch2DBicubic(uint resourceDescriptorIndex, uint samplerDescriptorIndex
+ 
+ float4 tfetch3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord)
+ {
+-    return g_Texture3DDescriptorHeap[resourceDescriptorIndex].Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord);
++    return XE_SAMPLE(g_Texture3DDescriptorHeap[resourceDescriptorIndex], g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord);
+ }
+ 
+ struct CubeMapData
+@@ -156,7 +171,7 @@ struct CubeMapData
+ 
+ float4 tfetchCube(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, inout CubeMapData cubeMapData)
+ {
+-    return g_TextureCubeDescriptorHeap[resourceDescriptorIndex].Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[texCoord.z]);
++    return XE_SAMPLE(g_TextureCubeDescriptorHeap[resourceDescriptorIndex], g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[texCoord.z]);
+ }
+ 
+ float4 tfetchR11G11B10(uint4 value)
+diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
+index 698a418..e057285 100644
+--- a/XenosRecomp/shader_recompiler.cpp
++++ b/XenosRecomp/shader_recompiler.cpp
+@@ -1,3 +1,4 @@
++#include <set>
+ #include "shader_recompiler.h"
+ #include "shader_common.h"
+ 
+@@ -115,7 +116,12 @@ static constexpr std::pair<DeclUsage, size_t> INTERPOLATORS[] =
+     { DeclUsage::TexCoord, 14 },
+     { DeclUsage::TexCoord, 15 },
+     { DeclUsage::Color, 0 },
+-    { DeclUsage::Color, 1 }
++    { DeclUsage::Color, 1 },
++    // Bakugan: material shaders pass fog and depth through interpolators
++    { DeclUsage::Fog, 0 },
++    { DeclUsage::Depth, 0 },
++    // Bakugan: some shaders pass the vertex position through as an interpolator
++    { DeclUsage::Position, 0 }
+ };
+ 
+ static constexpr std::string_view TEXTURE_DIMENSIONS[] = 
+@@ -170,6 +176,29 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
+         ++indentation;
+     }
+ 
++    // Bakugan: a fetch that only writes constant 0/1 components has no swizzle to assign.
++    bool anyFetchedComponent = false;
++    for (size_t component = 0; component < 4; component++)
++    {
++        auto swizzle = getDestSwizzle(instr.dstSwizzle, component);
++        if (swizzle >= FetchDestinationSwizzle::X && swizzle <= FetchDestinationSwizzle::W)
++            anyFetchedComponent = true;
++    }
++    if (!anyFetchedComponent)
++    {
++        // Still report the fetch: it sets the fetch constant / stride used by mini fetches.
++        if (vertexElements.find(address) == vertexElements.end())
++            fmt::format_to(std::back_inserter(out), "/* vfetch @{} setup (const {}) */\n", address, uint32_t(instr.constIndex));
++        printDstSwizzle01(instr.dstRegister, instr.dstSwizzle);
++        if (instr.isPredicated)
++        {
++            --indentation;
++            indent();
++            out += "}\n";
++        }
++        return;
++    }
++
+     indent();
+     print("r{}.", instr.dstRegister);
+     printDstSwizzle(instr.dstSwizzle, false);
+@@ -177,7 +206,20 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
+     out += " = ";
+ 
+     auto findResult = vertexElements.find(address);
+-    assert(findResult != vertexElements.end());
++    if (findResult == vertexElements.end())
++    {
++        // Bakugan: fetch not described by the container's vertex declaration (previously
++        // dereferenced end() -> random crashes under parallel builds). Produce zero.
++        fmt::format_to(std::back_inserter(out), "0.0 /* vfetch @{} not declared (const {}, offset {}) */;\n",
++            address, uint32_t(instr.constIndex), int32_t(instr.offset));
++        if (instr.isPredicated)
++        {
++            --indentation;
++            indent();
++            out += "}\n";
++        }
++        return;
++    }
+ 
+     switch (findResult->second.usage)
+     {
+@@ -331,7 +373,9 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
+         out += "Bicubic";
+ #endif
+ 
+-    print("({0}_Texture{1}DescriptorIndex, {0}_SamplerDescriptorIndex, ", constNamePtr, dimension);
++    // Bakugan: 1D textures are bound as 2D (height 1) and share the 2D descriptor index.
++    print("({0}_Texture{1}DescriptorIndex, {0}_SamplerDescriptorIndex, ", constNamePtr,
++        instr.dimension == TextureDimension::Texture1D ? std::string_view("2D") : dimension);
+     printSrcRegister(componentCount);
+ 
+     switch (instr.dimension)
+@@ -623,11 +667,18 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+ 
+                 break;
+ 
++            // Bakugan: point size / edge flag / kill vertex export (point sprites). Kept in a local;
++            // D3D12/Vulkan point sprites are expanded by the runtime, not by fixed-function point size.
++            case ExportRegister::VSPointSizeEdgeFlagKillVertex:
++                exportRegister = "oPointSize";
++                break;
++
+             default:
+             {
+                 auto findResult = interpolators.find(instr.vectorDest);
+-                assert(findResult != interpolators.end());
+-                exportRegister = findResult->second;
++                // Bakugan: an export to an interpolator the container doesn't declare goes nowhere
++                // (previously dereferenced end() -> heap corruption / bad_alloc).
++                exportRegister = findResult != interpolators.end() ? std::string_view(findResult->second) : std::string_view("oUnused");
+                 break;
+             }
+             }
+@@ -1210,8 +1261,11 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+             if (constantInfo->registerCount > 1)
+             {
+-                uint32_t tailCount = (isPixelShader ? 224 : 256) - constantInfo->registerIndex;
+-                println("#define {0}(INDEX) select((INDEX) < {1}, {0}[min(INDEX, {2})], 0.0)", constantName, tailCount, tailCount - 1);
++                // Bakugan: the array is declared with its real size, so clamp to it (indexing past
++                // it with a compile-time-known index is rejected by DXC). Reads past the array
++                // return 0 instead of the following constant registers.
++                uint32_t count = constantInfo->registerCount.get();
++                println("#define {0}(INDEX) select((INDEX) < {1}, {0}[min(INDEX, {2})], 0.0)", constantName, count, count - 1);
+             }
+         }
+     }
+@@ -1302,6 +1356,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+     else
+     {
+         auto vertexShader = reinterpret_cast<const VertexShader*>(shader);
++        std::set<int> usedInputLocations;
+         for (uint32_t i = 0; i < vertexShader->vertexElementCount; i++)
+         {
+             union
+@@ -1324,14 +1379,25 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+             out += '\t';
+ 
++            // Bakugan: SPIR-V needs a location on *every* input, so usages missing from the table
++            // (PSIZE, extra texcoords, ...) get a deterministic slot from 16 up, skipping used ones.
++            int location = -1;
+             for (auto& usageLocation : USAGE_LOCATIONS)
+             {
+                 if (usageLocation.usage == vertexElement.usage && usageLocation.usageIndex == vertexElement.usageIndex)
+                 {
+-                    print("[[vk::location({})]] ", usageLocation.location);
++                    location = int(usageLocation.location);
+                     break;
+                 }
+             }
++            if (location < 0)
++            {
++                location = 16 + int((uint32_t(vertexElement.usage) * 4 + vertexElement.usageIndex) % 16);
++                while (usedInputLocations.count(location))
++                    location = location == 31 ? 16 : location + 1;
++            }
++            usedInputLocations.insert(location);
++            print("[[vk::location({})]] ", location);
+ 
+             println("in {0} i{1}{2} : {3}{2},", usageType, USAGE_VARIABLES[uint32_t(vertexElement.usage)],
+                 uint32_t(vertexElement.usageIndex), USAGE_SEMANTICS[uint32_t(vertexElement.usage)]);
+@@ -1418,7 +1484,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         out += "\n";
+     }
+ 
+-    bool printedRegisters[32]{};
++    bool printedRegisters[64]{}; // Xenos has up to 64 GPRs
+ 
+     uint32_t interpolatorCount = (shader->interpolatorInfo >> 5) & 0x1F;
+ 
+@@ -1454,10 +1520,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         for (auto& [usage, usageIndex] : INTERPOLATORS)
+             println("\to{}{} = 0.0;", USAGE_VARIABLES[uint32_t(usage)], usageIndex);
+ 
++        out += "\tfloat4 oPointSize = 0.0;\n"; // Bakugan: export 63 sink
++        out += "\tfloat4 oUnused = 0.0;\n";    // Bakugan: undeclared interpolator export sink
+         out += "\n";
+     }
+ 
+-    for (size_t i = 0; i < 32; i++)
++    for (size_t i = 0; i < 64; i++)
+     {
+         if (!printedRegisters[i])
+         {
+@@ -1612,6 +1680,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+             uint32_t sequence = 0;
+             bool shouldReturn = false;
+             bool shouldCloseCurlyBracket = false;
++            bool conditionalExec = false;
+ 
+             switch (cfInstr.opcode)
+             {
+@@ -1630,7 +1699,20 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                 address = cfInstr.condExec.address;
+                 count = cfInstr.condExec.count;
+                 sequence = cfInstr.condExec.sequence;
+-                shouldReturn = (cfInstr.opcode == ControlFlowOpcode::CondExecEnd || cfInstr.opcode == ControlFlowOpcode::CondExecEnd);
++                shouldReturn = (cfInstr.opcode == ControlFlowOpcode::CondExecEnd || cfInstr.opcode == ControlFlowOpcode::CondExecPredCleanEnd);
++                // Bakugan: the block only runs when the bool constant matches the condition.
++                {
++                    indent();
++                    auto findResult = boolConstants.find(cfInstr.condExec.boolAddress);
++                    if (findResult != boolConstants.end())
++                        println("if ((g_Booleans & {}) {}= 0)", findResult->second, cfInstr.condExec.condition ? "!" : "=");
++                    else
++                        println("if (b{} {}= 0)", uint32_t(cfInstr.condExec.boolAddress), cfInstr.condExec.condition ? "!" : "=");
++                    indent();
++                    out += "{\n";
++                    ++indentation;
++                    conditionalExec = true;
++                }
+                 break;
+ 
+             case ControlFlowOpcode::CondExecPred:
+@@ -1639,6 +1721,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                 count = cfInstr.condExecPred.count;
+                 sequence = cfInstr.condExecPred.sequence;
+                 shouldReturn = (cfInstr.opcode == ControlFlowOpcode::CondExecPredEnd);
++                // Bakugan: the block only runs when p0 matches the condition.
++                indent();
++                println("if ({}p0)", cfInstr.condExecPred.condition ? "" : "!");
++                indent();
++                out += "{\n";
++                ++indentation;
++                conditionalExec = true;
+                 break;
+ 
+             case ControlFlowOpcode::LoopStart:
+@@ -1792,6 +1881,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                 instructionCode += 3;
+             }
+ 
++            if (conditionalExec)
++            {
++                --indentation;
++                indent();
++                out += "}\n";
++            }
++
+             if (shouldReturn)
+             {
+                 if (isPixelShader)

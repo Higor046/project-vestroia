@@ -1,0 +1,2822 @@
+// Native D3D12 renderer: executes Xenos draws from the command processor's register state with
+// shaders translated by XenosRecomp (container shaders offline, raw microcode at runtime).
+//
+// Model (simplified compared to a full EDRAM emulation):
+//  * render targets: one host texture per (EDRAM base, pitch, format); MSAA is rendered at 1x;
+//  * resolves copy the host render target into a GPU texture keyed by the destination address;
+//    texture fetches of that address sample it directly (no round trip through guest memory);
+//  * other textures are untiled/endian-swapped from guest memory (base level only for now) and
+//    re-uploaded when their contents change;
+//  * the Xenos viewport (PA_CL_VPORT_*, window offset, D3D9 half-pixel) is applied in the vertex
+//    shader through g_NdcScale/g_NdcOffset (see shader_compiler.cpp) with a full-target D3D12
+//    viewport, so screen-space (VTE disabled) vertices work too;
+//  * rectangle lists are expanded by a geometry shader, quads/fans by index conversion.
+#include "renderer.h"
+#include "gpu.h"
+#include "raw_shaders.h"
+#include "shader_compiler.h"
+#include "shader_registry.h"
+#include "../common.h"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#define XXH_INLINE_ALL
+#include "../../tools/XenosRecomp/thirdparty/xxHash/xxhash.h"
+
+#pragma comment(lib, "d3d12.lib")
+
+using Microsoft::WRL::ComPtr;
+
+namespace rt::gpu::render
+{
+    namespace
+    {
+        // ---- registers ----
+        enum : uint32_t
+        {
+            REG_RB_SURFACE_INFO = 0x2000, REG_RB_COLOR_INFO = 0x2001, REG_RB_DEPTH_INFO = 0x2002,
+            REG_RB_COLOR1_INFO = 0x2003, REG_RB_COLOR2_INFO = 0x2004, REG_RB_COLOR3_INFO = 0x2005,
+            REG_PA_SC_WINDOW_OFFSET = 0x2080, REG_PA_SC_WINDOW_SCISSOR_TL = 0x2081, REG_PA_SC_WINDOW_SCISSOR_BR = 0x2082,
+            REG_VGT_MAX_VTX_INDX = 0x2100, REG_VGT_INDX_OFFSET = 0x2102, REG_VGT_MULTI_PRIM_IB_RESET_INDX = 0x2103,
+            REG_RB_COLOR_MASK = 0x2104, REG_RB_BLEND_RED = 0x2105,
+            REG_RB_ALPHA_REF = 0x210E,
+            REG_PA_CL_VPORT_XSCALE = 0x210F, REG_PA_CL_VPORT_XOFFSET = 0x2110, REG_PA_CL_VPORT_YSCALE = 0x2111,
+            REG_PA_CL_VPORT_YOFFSET = 0x2112, REG_PA_CL_VPORT_ZSCALE = 0x2113, REG_PA_CL_VPORT_ZOFFSET = 0x2114,
+            REG_RB_DEPTHCONTROL = 0x2200, REG_RB_BLENDCONTROL0 = 0x2201, REG_RB_COLORCONTROL = 0x2202,
+            REG_SQ_PROGRAM_CNTL = 0x2180, REG_SQ_CONTEXT_MISC = 0x2181, REG_PA_CL_CLIP_CNTL = 0x2204, REG_PA_SU_SC_MODE_CNTL = 0x2205, REG_PA_CL_VTE_CNTL = 0x2206,
+            REG_RB_MODECONTROL = 0x2208,
+            REG_PA_SU_VTX_CNTL = 0x2302,
+            REG_RB_COPY_CONTROL = 0x2318, REG_RB_COPY_DEST_BASE = 0x2319, REG_RB_COPY_DEST_PITCH = 0x231A,
+            REG_RB_COPY_DEST_INFO = 0x231B, REG_RB_DEPTH_CLEAR = 0x231D, REG_RB_COLOR_CLEAR = 0x231E,
+            REG_FETCH = 0x4800, REG_BOOL = 0x4900,
+            REG_VS_CONST = 0x4000, REG_PS_CONST = 0x4400,
+        };
+
+        float F(const uint32_t* regs, uint32_t index)
+        {
+            float f;
+            memcpy(&f, &regs[index], 4);
+            return f;
+        }
+
+        // ---- device / frame ----
+        ID3D12Device* s_device = nullptr;
+        ID3D12CommandQueue* s_queue = nullptr;
+        ComPtr<ID3D12CommandAllocator> s_allocator;
+        ComPtr<ID3D12GraphicsCommandList> s_list;
+        bool s_listOpen = false;
+        bool s_failed = false;
+        ComPtr<ID3D12RootSignature> s_rootSignature;
+        ComPtr<ID3D12DescriptorHeap> s_srvHeap, s_samplerHeap, s_rtvHeap, s_dsvHeap;
+        UINT s_srvIncrement = 0, s_samplerIncrement = 0, s_rtvIncrement = 0, s_dsvIncrement = 0;
+        uint32_t s_srvNext = 3, s_samplerNext = 0, s_rtvNext = 0, s_dsvNext = 0;
+        constexpr uint32_t kSrvHeapSize = 32768, kSamplerHeapSize = 2048, kRtvHeapSize = 1024, kDsvHeapSize = 256;
+        // Upload ring (per frame; the frame is fully synchronized at Swap).
+        ComPtr<ID3D12Resource> s_upload;
+        uint8_t* s_uploadMapped = nullptr;
+        D3D12_GPU_VIRTUAL_ADDRESS s_uploadGpu = 0;
+        constexpr uint64_t kUploadSize = 192ull << 20;
+        uint64_t s_uploadCursor = 0;
+        std::unordered_map<uint64_t, D3D12_GPU_VIRTUAL_ADDRESS> s_vertexCache; // per frame
+        // Persistent (upload-heap) copies of guest vertex buffers and converted streams. Frames are
+        // fully synchronized, so a buffer can be rewritten in place when its contents change.
+        struct PersistentBuffer
+        {
+            ComPtr<ID3D12Resource> resource; // own resource (buffers over kSlabMaxBlock only)
+            int32_t sizeClass = -1;          // >= 0: a block of a shared slab (see SlabAlloc)
+            bool Valid() const { return mapped != nullptr; }
+            uint8_t* mapped = nullptr;
+            D3D12_GPU_VIRTUAL_ADDRESS gpu = 0;
+            uint64_t size = 0;
+            uint64_t hash = 0;
+            uint64_t frame = UINT64_MAX;
+            // Buffers seen for the first time live in the per-frame upload ring; only buffers that
+            // come back in a later frame get a committed resource (creating one costs ~1 ms, and
+            // dynamic geometry lands at a new address every frame).
+            bool seen = false;
+            uint8_t* tmpCpu = nullptr;
+            D3D12_GPU_VIRTUAL_ADDRESS tmpGpu = 0;
+        };
+        std::unordered_map<uint64_t, PersistentBuffer> s_persistent;
+        uint64_t s_buffersCreated = 0; // statistics: committed buffers created since the last report
+
+        ComPtr<ID3D12Resource> CreateUploadBuffer(uint64_t size, uint8_t*& mapped)
+        {
+            ComPtr<ID3D12Resource> r;
+            D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_UPLOAD };
+            D3D12_RESOURCE_DESC rd = {};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            rd.Width = size;
+            rd.Height = 1;
+            rd.DepthOrArraySize = 1;
+            rd.MipLevels = 1;
+            rd.SampleDesc.Count = 1;
+            rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&r))))
+                return nullptr;
+            s_buffersCreated++;
+            r->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
+            return r;
+        }
+
+        // Slab sub-allocator for persistent buffers: a committed resource per buffer cost ~0.8 ms
+        // each and menus/arenas create 300-1500 small ones at once (1+ s stalls). Blocks are power-of-
+        // two size classes (256 B .. 1 MB) carved from 8 MB slabs and recycled through per-class free
+        // lists; a freed block is reusable from the next frame on (frames are fully synchronized, so
+        // the GPU is done with it by then).
+        constexpr uint64_t kSlabSize = 8ull << 20, kSlabMinBlock = 256, kSlabMaxBlock = 1ull << 20;
+        constexpr int kSlabClasses = 13; // 256 << 12 = 1 MB
+        struct SlabBlock { uint8_t* cpu; D3D12_GPU_VIRTUAL_ADDRESS gpu; };
+        std::vector<ComPtr<ID3D12Resource>> s_slabs;
+        uint8_t* s_slabCpu = nullptr;
+        D3D12_GPU_VIRTUAL_ADDRESS s_slabGpu = 0;
+        uint64_t s_slabCursor = kSlabSize;
+        std::vector<SlabBlock> s_slabFree[kSlabClasses], s_slabPending[kSlabClasses];
+        bool SlabAlloc(int sizeClass, SlabBlock& out)
+        {
+            if (!s_slabFree[sizeClass].empty())
+            {
+                out = s_slabFree[sizeClass].back();
+                s_slabFree[sizeClass].pop_back();
+                return true;
+            }
+            uint64_t blockSize = kSlabMinBlock << sizeClass;
+            if (s_slabCursor + blockSize > kSlabSize)
+            {
+                uint8_t* cpu = nullptr;
+                ComPtr<ID3D12Resource> slab = CreateUploadBuffer(kSlabSize, cpu);
+                if (!slab)
+                    return false;
+                s_slabCpu = cpu;
+                s_slabGpu = slab->GetGPUVirtualAddress();
+                s_slabs.push_back(std::move(slab));
+                s_slabCursor = 0;
+            }
+            out = { s_slabCpu + s_slabCursor, s_slabGpu + s_slabCursor };
+            s_slabCursor += blockSize;
+            return true;
+        }
+        // Gives back the storage of `b` (contents/hash kept). Own resources go to `dead` (released
+        // off-thread) or are dropped right away.
+        void ReleasePersistent(PersistentBuffer& b, std::vector<ComPtr<ID3D12Resource>>* dead = nullptr)
+        {
+            if (b.sizeClass >= 0)
+                s_slabPending[b.sizeClass].push_back({ b.mapped, b.gpu });
+            else if (b.resource && dead)
+                dead->push_back(std::move(b.resource));
+            b.resource.Reset();
+            b.sizeClass = -1;
+            b.mapped = nullptr;
+            b.gpu = 0;
+            b.size = 0;
+        }
+        void SlabEndFrame()
+        {
+            for (int c = 0; c < kSlabClasses; c++)
+            {
+                s_slabFree[c].insert(s_slabFree[c].end(), s_slabPending[c].begin(), s_slabPending[c].end());
+                s_slabPending[c].clear();
+            }
+        }
+
+        bool EnsurePersistent(PersistentBuffer& b, uint64_t size)
+        {
+            if (b.Valid() && b.size >= size)
+                return true;
+            ReleasePersistent(b);
+            b = {};
+            size = std::max<uint64_t>((size + 255) & ~uint64_t(255), kSlabMinBlock);
+            if (size <= kSlabMaxBlock)
+            {
+                int sizeClass = 0;
+                while ((kSlabMinBlock << sizeClass) < size)
+                    sizeClass++;
+                SlabBlock block;
+                if (!SlabAlloc(sizeClass, block))
+                    return false;
+                b.sizeClass = sizeClass;
+                b.mapped = block.cpu;
+                b.gpu = block.gpu;
+                b.size = kSlabMinBlock << sizeClass;
+                return true;
+            }
+            b.resource = CreateUploadBuffer(size, b.mapped);
+            if (!b.resource)
+                return false;
+            b.gpu = b.resource->GetGPUVirtualAddress();
+            b.size = size;
+            return true;
+        }
+        uint64_t s_frame = 0;
+        std::shared_ptr<const std::vector<uint8_t>> s_rectGs;
+
+        // Statistics
+        struct Stats { uint64_t draws, drawn, noShader, noTarget, noPipeline, resolves, clears, textures, uploads; } s_stats{};
+
+        // Profiling (milliseconds accumulated per category, logged with the frame statistics).
+        double s_time[10] = {};
+        uint64_t s_count[4] = {};
+        const char* kTimeNames[6] = { "draw", "shaders", "textures", "vertices", "pipeline", "swap" };
+        struct ScopedTimer
+        {
+            int category;
+            LARGE_INTEGER start;
+            explicit ScopedTimer(int c) : category(c) { QueryPerformanceCounter(&start); }
+            ~ScopedTimer()
+            {
+                LARGE_INTEGER end, freq;
+                QueryPerformanceCounter(&end);
+                QueryPerformanceFrequency(&freq);
+                s_time[category] += double(end.QuadPart - start.QuadPart) * 1000.0 / double(freq.QuadPart);
+            }
+        };
+
+        // Diagnostics: BAKUGAN_NATIVE_LOG_FRAMES="a-b" logs every draw of frames a..b.
+        uint64_t s_logFrom = UINT64_MAX, s_logTo = 0;
+        bool s_logFrame = false;
+        double s_logAtSeconds = -1.0; // BAKUGAN_NATIVE_LOG_AT=<seconds since start>: log one frame
+        ULONGLONG s_startTick = GetTickCount64();
+        void InitLogRange()
+        {
+            if (const char* at = getenv("BAKUGAN_NATIVE_LOG_AT"))
+                s_logAtSeconds = atof(at);
+            if (const char* v = getenv("BAKUGAN_NATIVE_LOG_FRAMES"))
+            {
+                unsigned long long a = 0, b = 0;
+                if (sscanf(v, "%llu-%llu", &a, &b) == 2) { s_logFrom = a; s_logTo = b; }
+            }
+        }
+#define DLOG(...) do { if (s_logFrame) LOGI(__VA_ARGS__); } while (0)
+
+        struct Alloc { uint8_t* cpu; D3D12_GPU_VIRTUAL_ADDRESS gpu; uint64_t offset; };
+        bool UploadAlloc(uint64_t size, uint64_t alignment, Alloc& out)
+        {
+            uint64_t start = (s_uploadCursor + alignment - 1) & ~(alignment - 1);
+            if (start + size > kUploadSize)
+                return false;
+            s_uploadCursor = start + size;
+            out = { s_uploadMapped + start, s_uploadGpu + start, start };
+            return true;
+        }
+
+        D3D12_CPU_DESCRIPTOR_HANDLE CpuHandle(ID3D12DescriptorHeap* heap, UINT increment, uint32_t index)
+        {
+            D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+            h.ptr += SIZE_T(index) * increment;
+            return h;
+        }
+
+        // ---- resource state tracking ----
+        std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES> s_states;
+        void Transition(ID3D12Resource* resource, D3D12_RESOURCE_STATES state)
+        {
+            auto it = s_states.find(resource);
+            D3D12_RESOURCE_STATES before = it == s_states.end() ? D3D12_RESOURCE_STATE_COMMON : it->second;
+            if (before == state)
+                return;
+            D3D12_RESOURCE_BARRIER b = {};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition.pResource = resource;
+            b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            b.Transition.StateBefore = before;
+            b.Transition.StateAfter = state;
+            s_list->ResourceBarrier(1, &b);
+            s_states[resource] = state;
+        }
+
+        bool CreateRootSignature()
+        {
+            D3D12_DESCRIPTOR_RANGE ranges[4] = {};
+            for (int i = 0; i < 3; i++)
+            {
+                ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+                ranges[i].NumDescriptors = UINT_MAX;
+                ranges[i].BaseShaderRegister = 0;
+                ranges[i].RegisterSpace = UINT(i);
+                ranges[i].OffsetInDescriptorsFromTableStart = 0;
+            }
+            ranges[3].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+            ranges[3].NumDescriptors = UINT_MAX;
+            ranges[3].RegisterSpace = 3;
+            D3D12_ROOT_PARAMETER params[7] = {};
+            for (int i = 0; i < 3; i++)
+            {
+                params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+                params[i].Descriptor.ShaderRegister = UINT(i);
+                params[i].Descriptor.RegisterSpace = 4;
+                params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+            }
+            for (int i = 0; i < 4; i++)
+            {
+                params[3 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+                params[3 + i].DescriptorTable.NumDescriptorRanges = 1;
+                params[3 + i].DescriptorTable.pDescriptorRanges = &ranges[i];
+                params[3 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+            }
+            D3D12_ROOT_SIGNATURE_DESC desc = {};
+            desc.NumParameters = 7;
+            desc.pParameters = params;
+            desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+            ComPtr<ID3DBlob> blob, error;
+            if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)))
+            {
+                LOGE("[gpu] root signature: %s", error ? (const char*)error->GetBufferPointer() : "?");
+                return false;
+            }
+            return SUCCEEDED(s_device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&s_rootSignature)));
+        }
+
+        // Geometry shader expanding Xenos rectangle lists (3 vertices -> parallelogram).
+        const char* kRectGs = R"(
+struct V
+{
+    float4 pos : SV_Position;
+    float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3;
+    float4 t4 : TEXCOORD4; float4 t5 : TEXCOORD5; float4 t6 : TEXCOORD6; float4 t7 : TEXCOORD7;
+    float4 t8 : TEXCOORD8; float4 t9 : TEXCOORD9; float4 t10 : TEXCOORD10; float4 t11 : TEXCOORD11;
+    float4 t12 : TEXCOORD12; float4 t13 : TEXCOORD13; float4 t14 : TEXCOORD14; float4 t15 : TEXCOORD15;
+    float4 c0 : COLOR0; float4 c1 : COLOR1; float4 f0 : FOG0; float4 d0 : DEPTH0; float4 p0 : POSITION0;
+};
+V Combine(V a, V b, V c) // a + b - c
+{
+    V r;
+    r.pos = a.pos + b.pos - c.pos;
+    r.t0 = a.t0 + b.t0 - c.t0; r.t1 = a.t1 + b.t1 - c.t1; r.t2 = a.t2 + b.t2 - c.t2; r.t3 = a.t3 + b.t3 - c.t3;
+    r.t4 = a.t4 + b.t4 - c.t4; r.t5 = a.t5 + b.t5 - c.t5; r.t6 = a.t6 + b.t6 - c.t6; r.t7 = a.t7 + b.t7 - c.t7;
+    r.t8 = a.t8 + b.t8 - c.t8; r.t9 = a.t9 + b.t9 - c.t9; r.t10 = a.t10 + b.t10 - c.t10; r.t11 = a.t11 + b.t11 - c.t11;
+    r.t12 = a.t12 + b.t12 - c.t12; r.t13 = a.t13 + b.t13 - c.t13; r.t14 = a.t14 + b.t14 - c.t14; r.t15 = a.t15 + b.t15 - c.t15;
+    r.c0 = a.c0 + b.c0 - c.c0; r.c1 = a.c1 + b.c1 - c.c1; r.f0 = a.f0 + b.f0 - c.f0; r.d0 = a.d0 + b.d0 - c.d0; r.p0 = a.p0 + b.p0 - c.p0;
+    return r;
+}
+[maxvertexcount(4)]
+void main(triangle V v[3], inout TriangleStream<V> s)
+{
+    // The corner with the right angle is the one opposite the 4th vertex.
+    float2 p0 = v[0].pos.xy / v[0].pos.w, p1 = v[1].pos.xy / v[1].pos.w, p2 = v[2].pos.xy / v[2].pos.w;
+    float d0 = abs(dot(p1 - p0, p2 - p0)), d1 = abs(dot(p0 - p1, p2 - p1)), d2 = abs(dot(p0 - p2, p1 - p2));
+    uint i = d0 <= d1 && d0 <= d2 ? 0 : (d1 <= d2 ? 1 : 2);
+    uint j = (i + 1) % 3, k = (i + 2) % 3;
+    s.Append(v[j]);
+    s.Append(v[i]);
+    s.Append(v[k]);
+    s.Append(Combine(v[j], v[k], v[i]));
+}
+)";
+
+        void PipelineLibraryInit(); // pipelines section below
+
+        bool Initialize()
+        {
+            static bool done = false;
+            if (done)
+                return !s_failed;
+            done = true;
+            InitLogRange();
+            s_device = detail::PresenterDevice();
+            s_queue = detail::PresenterQueue();
+            if (!s_device || !s_queue)
+            {
+                s_failed = true;
+                return false;
+            }
+            PipelineLibraryInit();
+            bool ok = SUCCEEDED(s_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s_allocator))) &&
+                      SUCCEEDED(s_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s_allocator.Get(), nullptr, IID_PPV_ARGS(&s_list)));
+            if (ok)
+                s_list->Close();
+            auto heap = [&](D3D12_DESCRIPTOR_HEAP_TYPE type, UINT count, bool visible, ComPtr<ID3D12DescriptorHeap>& out) {
+                D3D12_DESCRIPTOR_HEAP_DESC d = {};
+                d.Type = type;
+                d.NumDescriptors = count;
+                d.Flags = visible ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE : D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+                return SUCCEEDED(s_device->CreateDescriptorHeap(&d, IID_PPV_ARGS(&out)));
+            };
+            ok = ok && heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvHeapSize, true, s_srvHeap) &&
+                 heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerHeapSize, true, s_samplerHeap) &&
+                 heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kRtvHeapSize, false, s_rtvHeap) &&
+                 heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvHeapSize, false, s_dsvHeap);
+            if (ok)
+            {
+                s_srvIncrement = s_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                s_samplerIncrement = s_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+                s_rtvIncrement = s_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+                s_dsvIncrement = s_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+                // Null descriptors: 0 = 2D, 1 = 3D, 2 = cube.
+                D3D12_SHADER_RESOURCE_VIEW_DESC nd = {};
+                nd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                nd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                nd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                nd.Texture2D.MipLevels = 1;
+                s_device->CreateShaderResourceView(nullptr, &nd, CpuHandle(s_srvHeap.Get(), s_srvIncrement, 0));
+                nd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+                nd.Texture3D.MipLevels = 1;
+                s_device->CreateShaderResourceView(nullptr, &nd, CpuHandle(s_srvHeap.Get(), s_srvIncrement, 1));
+                nd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+                nd.TextureCube.MipLevels = 1;
+                s_device->CreateShaderResourceView(nullptr, &nd, CpuHandle(s_srvHeap.Get(), s_srvIncrement, 2));
+            }
+            ok = ok && CreateRootSignature();
+            if (ok)
+            {
+                D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_UPLOAD };
+                D3D12_RESOURCE_DESC rd = {};
+                rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                rd.Width = kUploadSize;
+                rd.Height = 1;
+                rd.DepthOrArraySize = 1;
+                rd.MipLevels = 1;
+                rd.SampleDesc.Count = 1;
+                rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                ok = SUCCEEDED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&s_upload)));
+                if (ok)
+                {
+                    s_upload->Map(0, nullptr, reinterpret_cast<void**>(&s_uploadMapped));
+                    s_uploadGpu = s_upload->GetGPUVirtualAddress();
+                }
+            }
+            if (ok)
+            {
+                s_rectGs = CompileHlslProfile(kRectGs, L"gs_6_0");
+                if (!s_rectGs)
+                    LOGE("[gpu] rectangle list geometry shader failed to compile");
+            }
+            if (!ok)
+            {
+                LOGE("[gpu] native renderer initialization failed");
+                s_failed = true;
+            }
+            else
+                LOGI("[gpu] native renderer ready");
+            return ok;
+        }
+
+        // Resources dropped mid-frame stay alive until the end-of-frame GPU wait.
+        std::vector<ComPtr<ID3D12Resource>> s_retired;
+
+        // Submits what was recorded so far so the GPU works while the rest of the frame is recorded.
+        // Safe within a frame: the upload ring only grows and persistent buffers are updated before
+        // their first use in the frame; the allocator is reset only after the end-of-frame wait.
+        uint32_t s_drawsSinceFlush = 0;
+        void FlushMidFrame()
+        {
+            if (!s_listOpen)
+                return;
+            s_list->Close();
+            ID3D12CommandList* lists[] = { s_list.Get() };
+            s_queue->ExecuteCommandLists(1, lists);
+            s_list->Reset(s_allocator.Get(), nullptr);
+            ID3D12DescriptorHeap* heaps[] = { s_srvHeap.Get(), s_samplerHeap.Get() };
+            s_list->SetDescriptorHeaps(2, heaps);
+            s_list->SetGraphicsRootSignature(s_rootSignature.Get());
+            s_drawsSinceFlush = 0;
+        }
+
+        void BeginFrame()
+        {
+            if (s_listOpen)
+                return;
+            s_retired.clear(); // the previous frame ended with a GPU wait
+            s_allocator->Reset();
+            s_list->Reset(s_allocator.Get(), nullptr);
+            ID3D12DescriptorHeap* heaps[] = { s_srvHeap.Get(), s_samplerHeap.Get() };
+            s_list->SetDescriptorHeaps(2, heaps);
+            s_list->SetGraphicsRootSignature(s_rootSignature.Get());
+            s_listOpen = true;
+        }
+
+        // ---- render targets ----
+        struct RenderTarget
+        {
+            ComPtr<ID3D12Resource> resource;
+            uint32_t width = 0, height = 0;
+            DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+            uint32_t view = 0;     // RTV or DSV index
+            uint32_t depthSrv = 0; // SRV used by resolve blits (depth plane for depth targets; 0 = not created)
+            bool depth = false;
+            uint64_t lastUse = 0;
+        };
+        std::map<uint64_t, std::unique_ptr<RenderTarget>> s_targets; // (base, pitch, format, depth)
+        // Most recent target written per EDRAM base (resolves pick it regardless of format/pitch).
+        std::unordered_map<uint32_t, RenderTarget*> s_lastByBase;
+
+        DXGI_FORMAT ColorTargetFormat(uint32_t format)
+        {
+            switch (format)
+            {
+            case 0: case 1: return DXGI_FORMAT_R8G8B8A8_UNORM;
+            case 2: case 10: return DXGI_FORMAT_R10G10B10A2_UNORM;
+            case 3: case 12: case 5: case 7: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+            case 4: case 6: return DXGI_FORMAT_R16G16_FLOAT;
+            case 14: return DXGI_FORMAT_R32_FLOAT;
+            case 15: return DXGI_FORMAT_R32G32_FLOAT;
+            default: return DXGI_FORMAT_R8G8B8A8_UNORM;
+            }
+        }
+
+        RenderTarget* GetTarget(uint32_t base, uint32_t pitch, DXGI_FORMAT format, bool depth)
+        {
+            if (!pitch)
+                return nullptr;
+            pitch = std::min<uint32_t>(pitch, 4096);
+            uint64_t key = uint64_t(base) | (uint64_t(pitch) << 13) | (uint64_t(format) << 27) | (uint64_t(depth) << 40);
+            auto it = s_targets.find(key);
+            if (it != s_targets.end())
+                return it->second.get();
+            auto rt = std::make_unique<RenderTarget>();
+            uint32_t tilesPerRow = (pitch + 79) / 80;
+            rt->width = pitch;
+            rt->height = std::min<uint32_t>(4096, (2048 / std::max<uint32_t>(tilesPerRow, 1)) * 16);
+            rt->format = format;
+            rt->depth = depth;
+            D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
+            D3D12_RESOURCE_DESC rd = {};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            rd.Width = rt->width;
+            rd.Height = rt->height;
+            rd.DepthOrArraySize = 1;
+            rd.MipLevels = 1;
+            rd.Format = depth ? DXGI_FORMAT_R32G8X24_TYPELESS : format; // depth: also sampled by depth resolves
+            rd.SampleDesc.Count = 1;
+            rd.Flags = depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            D3D12_CLEAR_VALUE clear = {};
+            clear.Format = format;
+            if (depth)
+                clear.DepthStencil.Depth = 1.0f;
+            D3D12_RESOURCE_STATES initial = depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET;
+            if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, initial, &clear, IID_PPV_ARGS(&rt->resource))))
+                return nullptr;
+            s_states[rt->resource.Get()] = initial;
+            if (depth)
+            {
+                if (s_dsvNext >= kDsvHeapSize)
+                    return nullptr;
+                rt->view = s_dsvNext++;
+                D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc = {};
+                dsvDesc.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+                dsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+                s_device->CreateDepthStencilView(rt->resource.Get(), &dsvDesc, CpuHandle(s_dsvHeap.Get(), s_dsvIncrement, rt->view));
+            }
+            else
+            {
+                if (s_rtvNext >= kRtvHeapSize)
+                    return nullptr;
+                rt->view = s_rtvNext++;
+                s_device->CreateRenderTargetView(rt->resource.Get(), nullptr, CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, rt->view));
+                // New color targets start black (EDRAM contents are undefined anyway).
+                float black[4] = { 0, 0, 0, 0 };
+                s_list->ClearRenderTargetView(CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, rt->view), black, 0, nullptr);
+            }
+            LOGI("[gpu] render target %s base=%u pitch=%u %ux%u format=%u", depth ? "depth" : "color", base, pitch, rt->width, rt->height, uint32_t(format));
+            RenderTarget* result = rt.get();
+            s_targets[key] = std::move(rt);
+            return result;
+        }
+
+        // ---- resolve blit: destination pixel (x, y) <- source sample (x * sx, y * sy) ----
+        // Host render targets are laid out on the EDRAM sample grid; resolving an MSAA surface
+        // reads one sample per pixel (2x: 1x2 samples per pixel, 4x: 2x2).
+        ComPtr<ID3D12RootSignature> s_blitRoot;
+        std::shared_ptr<const std::vector<uint8_t>> s_blitVs, s_blitPs;
+        std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>> s_blitPso; // by RTV format
+        const char* kBlitVs = "float4 main(uint id : SV_VertexID) : SV_Position { float2 uv = float2((id << 1) & 2, id & 2); return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }";
+        const char* kBlitPs = "Texture2D<float4> t : register(t0); cbuffer C : register(b0) { uint2 s; }; float4 main(float4 p : SV_Position) : SV_Target { return t.Load(int3(int2(p.xy) * int2(s), 0)); }";
+
+        ID3D12PipelineState* GetBlitPso(DXGI_FORMAT format)
+        {
+            auto it = s_blitPso.find(uint32_t(format));
+            if (it != s_blitPso.end())
+                return it->second.Get();
+            if (!s_blitRoot)
+            {
+                D3D12_DESCRIPTOR_RANGE range = {};
+                range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+                range.NumDescriptors = 1;
+                D3D12_ROOT_PARAMETER params[2] = {};
+                params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+                params[0].DescriptorTable.NumDescriptorRanges = 1;
+                params[0].DescriptorTable.pDescriptorRanges = &range;
+                params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+                params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+                params[1].Constants.Num32BitValues = 2;
+                params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+                D3D12_ROOT_SIGNATURE_DESC desc = {};
+                desc.NumParameters = 2;
+                desc.pParameters = params;
+                ComPtr<ID3DBlob> blob, error;
+                if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
+                    FAILED(s_device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&s_blitRoot))))
+                    return nullptr;
+                s_blitVs = CompileHlslProfile(kBlitVs, L"vs_6_0");
+                s_blitPs = CompileHlslProfile(kBlitPs, L"ps_6_0");
+            }
+            if (!s_blitVs || !s_blitPs)
+                return nullptr;
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d = {};
+            d.pRootSignature = s_blitRoot.Get();
+            d.VS = { s_blitVs->data(), s_blitVs->size() };
+            d.PS = { s_blitPs->data(), s_blitPs->size() };
+            d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+            d.SampleMask = UINT_MAX;
+            d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+            d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            d.NumRenderTargets = 1;
+            d.RTVFormats[0] = format;
+            d.SampleDesc.Count = 1;
+            ComPtr<ID3D12PipelineState> pso;
+            if (FAILED(s_device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso))))
+                return nullptr;
+            s_blitPso[uint32_t(format)] = pso;
+            return pso.Get();
+        }
+
+        // ---- textures ----
+        struct Texture
+        {
+            ComPtr<ID3D12Resource> resource;
+            uint32_t width = 0, height = 0;
+            DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+            uint32_t descriptor = 0;
+            uint64_t contentHash = 0;
+            uint64_t checkedFrame = UINT64_MAX;
+            uint32_t swizzle = 0;
+            uint32_t levels = 1;
+        };
+        std::unordered_map<uint64_t, std::unique_ptr<Texture>> s_textures;
+        // Resolve destinations (GPU-only textures), by guest physical base address.
+        struct Resolved
+        {
+            ComPtr<ID3D12Resource> resource;
+            uint32_t width = 0, height = 0;
+            DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+            std::unordered_map<uint32_t, uint32_t> descriptors; // swizzle -> SRV index
+            uint32_t rtv = UINT32_MAX; // depth resolves are rendered into the texture
+            bool swapRB = false; // RB_COPY_DEST_INFO.copy_dest_swap: memory holds X = blue
+            // Our resolves stay on the GPU (guest memory is not written), so guest memory at the
+            // destination keeps whatever it held. If the CPU later loads something else there (the
+            // title reuses the space for card art / attribute icons), the hash changes and the entry
+            // is dropped so the fetch reads the new texture from memory.
+            uint64_t memHash = 0;
+            uint64_t checkedFrame = UINT64_MAX;
+        };
+        std::unordered_map<uint32_t, std::unique_ptr<Resolved>> s_resolved;
+
+        uint64_t ResolvedMemoryHash(uint32_t base, uint32_t width, uint32_t height)
+        {
+            uint32_t bytes = std::min<uint32_t>(width * height * 4, 32768);
+            return bytes ? XXH3_64bits(detail::Physical(base), bytes) : 0;
+        }
+
+        struct FormatInfo { DXGI_FORMAT dxgi; uint32_t blockSize; uint32_t bytesPerBlock; uint32_t convert; };
+        bool TextureFormat(uint32_t format, FormatInfo& out)
+        {
+            switch (format)
+            {
+            case 2: out = { DXGI_FORMAT_R8_UNORM, 1, 1 }; return true;
+            case 10: out = { DXGI_FORMAT_R8G8_UNORM, 1, 2 }; return true;
+            case 6: case 14: case 50: out = { DXGI_FORMAT_R8G8B8A8_UNORM, 1, 4 }; return true;
+            // Xenos packs X (red) in the low bits; the DXGI B* formats have blue there, so swap.
+            case 4: out = { DXGI_FORMAT_B5G6R5_UNORM, 1, 2, 2 }; return true;
+            case 3: out = { DXGI_FORMAT_B5G5R5A1_UNORM, 1, 2, 3 }; return true;
+            case 15: out = { DXGI_FORMAT_R8G8B8A8_UNORM, 1, 2, 1 }; return true;
+            case 7: case 54: out = { DXGI_FORMAT_R10G10B10A2_UNORM, 1, 4 }; return true;
+            case 18: case 51: out = { DXGI_FORMAT_BC1_UNORM, 4, 8 }; return true;
+            case 19: case 52: out = { DXGI_FORMAT_BC2_UNORM, 4, 16 }; return true;
+            case 20: case 53: out = { DXGI_FORMAT_BC3_UNORM, 4, 16 }; return true;
+            case 59: out = { DXGI_FORMAT_BC4_UNORM, 4, 8 }; return true; // DXT5A
+            case 49: out = { DXGI_FORMAT_BC5_UNORM, 4, 16 }; return true;
+            case 24: out = { DXGI_FORMAT_R16_UNORM, 1, 2 }; return true;
+            case 25: out = { DXGI_FORMAT_R16G16_UNORM, 1, 4 }; return true;
+            case 26: out = { DXGI_FORMAT_R16G16B16A16_UNORM, 1, 8 }; return true;
+            case 30: out = { DXGI_FORMAT_R16_FLOAT, 1, 2 }; return true;
+            case 31: out = { DXGI_FORMAT_R16G16_FLOAT, 1, 4 }; return true;
+            case 32: out = { DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 8 }; return true;
+            case 36: out = { DXGI_FORMAT_R32_FLOAT, 1, 4 }; return true;
+            case 37: out = { DXGI_FORMAT_R32G32_FLOAT, 1, 8 }; return true;
+            case 38: out = { DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16 }; return true;
+            case 22: case 23: out = { DXGI_FORMAT_R32_FLOAT, 1, 4 }; return true; // depth as data
+            default: return false;
+            }
+        }
+
+        uint32_t Tiled2D(uint32_t x, uint32_t y, uint32_t pitchAligned, uint32_t bppLog2)
+        {
+            uint32_t outer = (((y >> 5) * (pitchAligned >> 5)) + (x >> 5)) << 6;
+            uint32_t inner = (((y >> 1) & 7) << 3) | (x & 7);
+            uint32_t oib = (outer | inner) << bppLog2;
+            uint32_t bank = (y >> 4) & 1;
+            uint32_t pipe = ((x >> 3) & 3) ^ (((y >> 3) & 1) << 1);
+            return ((y & 1) << 4) | (pipe << 6) | (bank << 11) | (oib & 0xF) | (((oib >> 4) & 1) << 5) |
+                   (((oib >> 5) & 7) << 8) | ((oib >> 8) << 12);
+        }
+
+        void SwapBytes(uint8_t* data, size_t size, uint32_t endian)
+        {
+            switch (endian & 3)
+            {
+            case 1:
+                for (size_t i = 0; i + 1 < size; i += 2) std::swap(data[i], data[i + 1]);
+                break;
+            case 2:
+                for (size_t i = 0; i + 3 < size; i += 4)
+                {
+                    uint32_t v;
+                    memcpy(&v, data + i, 4);
+                    v = __builtin_bswap32(v);
+                    memcpy(data + i, &v, 4);
+                }
+                break;
+            case 3:
+                for (size_t i = 0; i + 3 < size; i += 4) { std::swap(data[i], data[i + 2]); std::swap(data[i + 1], data[i + 3]); }
+                break;
+            }
+        }
+
+        // memcpy + SwapBytes into upload-heap memory (write-combined: reading it back is ~50x
+        // slower than cached memory, so `dst` is only ever written, in 16 KB swapped chunks).
+        void CopySwapped(uint8_t* dst, const uint8_t* src, size_t size, uint32_t endian)
+        {
+            if (!(endian & 3))
+            {
+                memcpy(dst, src, size);
+                return;
+            }
+            alignas(64) uint8_t chunk[16384];
+            for (size_t done = 0; done < size;)
+            {
+                size_t n = std::min(size - done, sizeof(chunk));
+                memcpy(chunk, src + done, n);
+                SwapBytes(chunk, n, endian);
+                memcpy(dst + done, chunk, n);
+                done += n;
+            }
+        }
+
+        // One row of blocks of a level (formats without conversion) from guest memory into `dst`,
+        // endian-swapped. In Tiled2D memory runs of min(8, 16 / bytesPerBlock) blocks starting at a
+        // multiple of the run length are contiguous (16 bytes), so whole runs are copied at once and
+        // the row is swapped in one pass: ~10x faster than per block (video frames, big textures).
+        template <uint32_t BPB>
+        void CopyRowFast(uint8_t* dst, const uint8_t* src, uint32_t blocks, uint32_t y, uint32_t offX, bool tiled,
+                         uint32_t pitchAligned, uint32_t linearRow, uint32_t endian)
+        {
+            constexpr uint32_t bppLog2 = BPB == 1 ? 0 : BPB == 2 ? 1 : BPB == 4 ? 2 : BPB == 8 ? 3 : 4;
+            constexpr uint32_t run = BPB >= 16 ? 1 : std::min<uint32_t>(8, 16 / BPB);
+            // Same result as swapping each block: units of 2 (endian 1) or 4 bytes never straddle
+            // blocks; blocks smaller than the unit are left as they are (as SwapBytes does).
+            uint32_t unit = endian == 1 ? 2 : (endian >= 2 ? 4 : 1);
+            bool swap = unit > 1 && BPB >= unit;
+            size_t bytes = size_t(blocks) * BPB;
+            if (!tiled && !swap)
+            {
+                memcpy(dst, src + size_t(y) * linearRow + size_t(offX) * BPB, bytes);
+                return;
+            }
+            // `dst` is the upload heap (write-combined): never read it back. The row is gathered and
+            // swapped in a cached scratch buffer, then written once (in-place swapping there cost
+            // ~1 s per big texture).
+            thread_local std::vector<uint8_t> scratch;
+            if (scratch.size() < bytes)
+                scratch.resize(bytes);
+            uint8_t* row = scratch.data();
+            if (!tiled)
+                memcpy(row, src + size_t(y) * linearRow + size_t(offX) * BPB, bytes);
+            else
+                for (uint32_t x = 0; x < blocks;)
+                {
+                    uint32_t gx = x + offX;
+                    uint32_t n = ((gx & (run - 1)) == 0 && x + run <= blocks) ? run : 1;
+                    memcpy(row + size_t(x) * BPB, src + Tiled2D(gx, y, pitchAligned, bppLog2), size_t(n) * BPB);
+                    x += n;
+                }
+            if (swap)
+                SwapBytes(row, bytes, endian);
+            memcpy(dst, row, bytes);
+        }
+
+        // Xenos swizzle (3 bits per component: 0-3 = X-W, 4 = 0, 5 = 1) -> D3D12 component mapping.
+        UINT ComponentMapping(uint32_t swizzle)
+        {
+            UINT m[4];
+            for (int i = 0; i < 4; i++)
+            {
+                uint32_t s = (swizzle >> (3 * i)) & 7;
+                m[i] = s < 4 ? s : (s == 4 ? D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0 : D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1);
+            }
+            return D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(m[0], m[1], m[2], m[3]);
+        }
+
+        uint32_t ResolvedDescriptor(Resolved& r, uint32_t swizzle)
+        {
+            // The resolve swapped red and blue on the way to memory (the guest then fetches with a
+            // ZYXW-style swizzle); our copy kept the render target order, so remap X <-> Z here.
+            if (r.swapRB)
+            {
+                uint32_t out = 0;
+                for (int c = 0; c < 4; c++)
+                {
+                    uint32_t v = (swizzle >> (3 * c)) & 7;
+                    v = v == 0 ? 2 : (v == 2 ? 0 : v);
+                    out |= v << (3 * c);
+                }
+                swizzle = out;
+            }
+            auto it = r.descriptors.find(swizzle);
+            if (it != r.descriptors.end())
+                return it->second;
+            if (s_srvNext >= kSrvHeapSize)
+                return 0;
+            uint32_t index = s_srvNext++;
+            D3D12_SHADER_RESOURCE_VIEW_DESC d = {};
+            d.Format = r.format;
+            d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            d.Shader4ComponentMapping = ComponentMapping(swizzle);
+            d.Texture2D.MipLevels = 1;
+            s_device->CreateShaderResourceView(r.resource.Get(), &d, CpuHandle(s_srvHeap.Get(), s_srvIncrement, index));
+            r.descriptors[swizzle] = index;
+            return index;
+        }
+
+        // Returns the SRV index for texture fetch constant `slot` (0 = null 2D).
+        uint32_t GetTexture(const uint32_t* regs, uint32_t slot, uint32_t& dimension)
+        {
+            const uint32_t* f = &regs[REG_FETCH + slot * 6];
+            dimension = (f[5] >> 9) & 3; // 0 1D, 1 2D, 2 3D, 3 cube
+            if ((f[0] & 3) != 2)
+                return dimension == 2 ? 1 : (dimension == 3 ? 2 : 0);
+            if (dimension == 2)
+            {
+                static bool reported = false;
+                if (!reported)
+                {
+                    reported = true;
+                    LOGI("[native] first 3D texture fetch (slot %u, frame %llu) - 3D textures not implemented", slot, (unsigned long long)s_frame);
+                }
+                return 1; // TODO 3D textures
+            }
+            static const bool noCube = getenv("BAKUGAN_NATIVE_NO_CUBE") != nullptr; // diagnostics
+            if (dimension == 3 && noCube)
+                return 2;
+            uint32_t faces = dimension == 3 ? 6 : 1;
+            uint32_t format = f[1] & 0x3F;
+            uint32_t endian = (f[1] >> 6) & 3;
+            uint32_t base = (f[1] >> 12) << 12;
+            bool tiled = (f[0] >> 31) & 1;
+            uint32_t pitchTexels = ((f[0] >> 22) & 0x1FF) << 5;
+            uint32_t width, height;
+            if (dimension == 0)
+            {
+                width = (f[2] & 0xFFFFFF) + 1;
+                height = 1;
+            }
+            else
+            {
+                width = (f[2] & 0x1FFF) + 1;
+                height = ((f[2] >> 13) & 0x1FFF) + 1;
+            }
+            uint32_t swizzle = (f[3] >> 1) & 0xFFF;
+
+            // Render-to-texture result?
+            auto resolved = s_resolved.find(base & 0x1FFFFFFF);
+            DLOG("[draw]   tex base=%08X %ux%u fmt=%u tiled=%d pitch=%u swz=%03X %s", base, width, height, format, tiled,
+                 pitchTexels, swizzle, resolved != s_resolved.end() ? "RESOLVED" : "memory");
+            if (resolved != s_resolved.end() && resolved->second && resolved->second->checkedFrame != s_frame)
+            {
+                Resolved& r = *resolved->second;
+                r.checkedFrame = s_frame;
+                if (ResolvedMemoryHash(base & 0x1FFFFFFF, r.width, r.height) != r.memHash)
+                {
+                    static uint32_t dropped = 0;
+                    if (dropped++ < 16)
+                        LOGI("[native] resolve at %08X (%ux%u) overwritten by the CPU - using memory texture", base & 0x1FFFFFFF, r.width, r.height);
+                    s_retired.push_back(r.resource);
+                    s_resolved.erase(resolved);
+                    resolved = s_resolved.end();
+                }
+            }
+            if (resolved != s_resolved.end() && !resolved->second)
+            {
+                s_resolved.erase(resolved);
+                resolved = s_resolved.end();
+            }
+            if (resolved != s_resolved.end())
+            {
+                Transition(resolved->second->resource.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                return ResolvedDescriptor(*resolved->second, swizzle);
+            }
+
+            FormatInfo fi;
+            if (!TextureFormat(format, fi))
+            {
+                static uint64_t reported = 0;
+                if (!(reported & (1ull << format)))
+                {
+                    reported |= 1ull << format;
+                    LOGI("[native] unsupported texture format %u (%ux%u)", format, width, height);
+                }
+                return 0;
+            }
+            if (width > 8192 || height > 8192 || !base)
+                return 0;
+            uint64_t key = XXH3_64bits(f, 12) ^ (uint64_t(swizzle) << 52);
+            auto& slotTexture = s_textures[key];
+            if (!slotTexture)
+                slotTexture = std::make_unique<Texture>();
+            Texture& t = *slotTexture;
+            if (t.checkedFrame == s_frame && t.resource)
+                return t.descriptor;
+            t.checkedFrame = s_frame;
+
+            uint32_t bw = (width + fi.blockSize - 1) / fi.blockSize, bh = (height + fi.blockSize - 1) / fi.blockSize;
+            auto log2ceil = [](uint32_t v) { uint32_t l = 0; while ((1u << l) < v) l++; return l; };
+            auto log2floor = [](uint32_t v) { uint32_t l = 0; while ((2u << l) <= v) l++; return l; };
+            auto nextPow2 = [&](uint32_t v) { return 1u << log2ceil(v); };
+            bool packedMips = (f[5] >> 11) & 1;
+            uint32_t blockShift = fi.blockSize == 4 ? 2 : 0;
+            // Packed mip tail (xenia texture_util GetPackedMipLevel / GetPackedMipOffset): levels whose
+            // shorter side is <= 16 texels share one 32x32 tile, at these block offsets.
+            uint32_t shortLog2 = std::min(log2ceil(width), log2ceil(height));
+            uint32_t packedLevel = packedMips ? (shortLog2 > 4 ? shortLog2 - 4 : 0) : UINT32_MAX;
+            auto packedOffset = [&](uint32_t level, uint32_t& ox, uint32_t& oy)
+            {
+                ox = oy = 0;
+                if (level < packedLevel)
+                    return;
+                uint32_t log2w = log2ceil(width), log2h = log2ceil(height);
+                uint32_t packedMip = level - packedLevel;
+                bool wide = log2w > std::max<uint32_t>(log2h, 1);
+                if (packedMip < 3)
+                {
+                    if (wide)
+                        oy = 16u >> packedMip;
+                    else
+                        ox = 16u >> packedMip;
+                }
+                else
+                {
+                    uint32_t baseLog2 = wide ? log2w : log2h;
+                    uint32_t o = (1u << (baseLog2 - packedLevel)) >> (packedMip - 2);
+                    if (wide)
+                        ox = o;
+                    else
+                        oy = o;
+                }
+                ox >>= blockShift;
+                oy >>= blockShift;
+            };
+            // Mip range (xenia GetSubresourcesFromFetchConstant). Level 0 is loaded from base, levels
+            // >= 1 from mip_address; a packed level 0 keeps the whole tail at base.
+            uint32_t mipAddress = (f[5] >> 12) << 12;
+            if (packedMips && packedLevel == 0)
+                mipAddress = base;
+            uint32_t sizeMaxLevel = log2floor(std::max(width, height));
+            uint32_t mipMax = 0;
+            if (mipAddress && dimension != 0)
+                mipMax = std::min<uint32_t>((f[4] >> 6) & 0xF, sizeMaxLevel);
+            if (((f[3] >> 23) & 3) == 2) // mip filter: base map only
+                mipMax = 0;
+            uint32_t levels = mipMax + 1;
+
+            // Base level: pitch from the fetch constant.
+            uint32_t packedX = 0, packedY = 0;
+            packedOffset(0, packedX, packedY);
+            uint32_t pitchBlocks = std::max<uint32_t>(pitchTexels / fi.blockSize, bw);
+            uint32_t bppLog2 = fi.bytesPerBlock == 1 ? 0 : fi.bytesPerBlock == 2 ? 1 : fi.bytesPerBlock == 4 ? 2 : fi.bytesPerBlock == 8 ? 3 : 4;
+            size_t srcSize;
+            uint32_t pitchAligned = (pitchBlocks + 31) & ~31u;
+            uint32_t linearRowBytes = (pitchBlocks * fi.bytesPerBlock + 255) & ~255u;
+            if (tiled)
+                srcSize = size_t(std::max(pitchAligned, (bw + packedX + 31) & ~31u)) * ((bh + packedY + 31) & ~31u) * fi.bytesPerBlock;
+            else
+                srcSize = size_t(linearRowBytes) * (bh + packedY);
+            // Cube faces are consecutive slices, each aligned to 4 KB.
+            size_t faceStride = (srcSize + 4095) & ~size_t(4095);
+            size_t totalSize = faceStride * (faces - 1) + srcSize;
+            if ((base & 0x1FFFFFFF) + totalSize > 0x20000000)
+                return 0;
+
+            // Mip storage (xenia GetGuestTextureLayout): levels 1.. (or the packed tail as "level 0")
+            // use power-of-two dimensions aligned to 32 blocks (linear rows: 256 bytes), each face
+            // slice aligned to 4 KB; levels past the packed level live inside the packed level.
+            struct MipStorage { uint32_t pitchBlocks; uint32_t sliceBytes; uint32_t offset; };
+            MipStorage mipStorage[16] = {};
+            uint32_t storedMax = std::min(mipMax, packedLevel);
+            size_t mipBytes = 0;
+            if (mipMax)
+            {
+                uint32_t offset = 0;
+                for (uint32_t level = packedLevel == 0 ? 0 : 1; level <= storedMax; level++)
+                {
+                    uint32_t pitchT = std::max(nextPow2(width) >> level, 1u), rowsT = std::max(nextPow2(height) >> level, 1u);
+                    uint32_t align = tiled ? 32u : std::max(256u / fi.bytesPerBlock, 32u);
+                    uint32_t pb = (((pitchT + fi.blockSize - 1) / fi.blockSize) + align - 1) / align * align;
+                    uint32_t rows = (((rowsT + fi.blockSize - 1) / fi.blockSize) + 31) & ~31u;
+                    uint32_t slice = (pb * fi.bytesPerBlock * rows + 4095) & ~4095u;
+                    mipStorage[level] = { pb, slice, offset };
+                    offset += slice * faces;
+                }
+                mipBytes = offset;
+                if ((mipAddress & 0x1FFFFFFF) + mipBytes > 0x20000000)
+                {
+                    levels = 1;
+                    mipBytes = 0;
+                }
+            }
+            const uint8_t* src = detail::Physical(base);
+            uint64_t hash = XXH3_64bits(src, totalSize);
+            if (mipBytes)
+                hash ^= XXH3_64bits(detail::Physical(mipAddress), mipBytes) * 0x9E3779B97F4A7C15ull;
+            if (t.resource && hash == t.contentHash)
+                return t.descriptor;
+
+            // (Re)create and upload.
+            if (!t.resource || t.width != width || t.height != height || t.format != fi.dxgi || t.levels != levels)
+            {
+                D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
+                D3D12_RESOURCE_DESC rd = {};
+                rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                rd.Width = bw * fi.blockSize;
+                rd.Height = bh * fi.blockSize;
+                rd.DepthOrArraySize = UINT16(faces);
+                rd.MipLevels = UINT16(levels);
+                rd.Format = fi.dxgi;
+                rd.SampleDesc.Count = 1;
+                t.resource.Reset();
+                if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&t.resource))))
+                    return 0;
+                s_states[t.resource.Get()] = D3D12_RESOURCE_STATE_COPY_DEST;
+                t.width = width;
+                t.height = height;
+                t.format = fi.dxgi;
+                t.levels = levels;
+                if (!t.descriptor)
+                {
+                    if (s_srvNext >= kSrvHeapSize)
+                        return 0;
+                    t.descriptor = s_srvNext++;
+                }
+                D3D12_SHADER_RESOURCE_VIEW_DESC d = {};
+                d.Format = fi.dxgi;
+                d.Shader4ComponentMapping = ComponentMapping(swizzle);
+                if (faces == 6)
+                {
+                    d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+                    d.TextureCube.MipLevels = levels;
+                }
+                else
+                {
+                    d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                    d.Texture2D.MipLevels = levels;
+                }
+                s_device->CreateShaderResourceView(t.resource.Get(), &d, CpuHandle(s_srvHeap.Get(), s_srvIncrement, t.descriptor));
+                s_stats.textures++;
+            }
+            uint32_t dstBytesPerBlock = fi.convert == 1 ? 4 : fi.bytesPerBlock;
+            Transition(t.resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST);
+            std::vector<uint8_t> block(fi.bytesPerBlock);
+            for (uint32_t level = 0; level < levels; level++)
+            {
+                // Host level size (D3D12 derives it from the block-aligned base size).
+                uint32_t hostW = std::max((bw * fi.blockSize) >> level, 1u), hostH = std::max((bh * fi.blockSize) >> level, 1u);
+                uint32_t lbw = (hostW + fi.blockSize - 1) / fi.blockSize, lbh = (hostH + fi.blockSize - 1) / fi.blockSize;
+                uint32_t rowPitch = (lbw * dstBytesPerBlock + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+                // Guest storage of this level.
+                const uint8_t* levelSrc;
+                uint32_t levelPitchAligned, levelLinearRow, offX, offY;
+                size_t levelFaceStride;
+                if (level == 0)
+                {
+                    levelSrc = src;
+                    levelPitchAligned = pitchAligned;
+                    levelLinearRow = linearRowBytes;
+                    offX = packedX;
+                    offY = packedY;
+                    levelFaceStride = faceStride;
+                }
+                else
+                {
+                    uint32_t stored = std::min(level, packedLevel);
+                    const MipStorage& ms = mipStorage[stored];
+                    levelSrc = detail::Physical(mipAddress) + ms.offset;
+                    levelPitchAligned = ms.pitchBlocks;
+                    levelLinearRow = ms.pitchBlocks * fi.bytesPerBlock;
+                    packedOffset(level, offX, offY);
+                    levelFaceStride = ms.sliceBytes;
+                }
+                for (uint32_t face = 0; face < faces; face++)
+                {
+                    const uint8_t* faceSrc = levelSrc + face * levelFaceStride;
+                    Alloc a;
+                    if (!UploadAlloc(uint64_t(rowPitch) * lbh, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, a))
+                        return t.descriptor;
+                    if (fi.convert == 0 && (fi.bytesPerBlock == 1 || fi.bytesPerBlock == 2 || fi.bytesPerBlock == 4 ||
+                                            fi.bytesPerBlock == 8 || fi.bytesPerBlock == 16))
+                    {
+                        auto copy = fi.bytesPerBlock == 1 ? CopyRowFast<1> : fi.bytesPerBlock == 2 ? CopyRowFast<2>
+                                  : fi.bytesPerBlock == 4 ? CopyRowFast<4> : fi.bytesPerBlock == 8 ? CopyRowFast<8> : CopyRowFast<16>;
+                        for (uint32_t y = 0; y < lbh; y++)
+                            copy(a.cpu + size_t(y) * rowPitch, faceSrc, lbw, y + offY, offX, tiled, levelPitchAligned, levelLinearRow, endian);
+                        // Diagnostics: BAKUGAN_TEX_VERIFY=1 compares with the per-block reference path.
+                        static const bool verify = getenv("BAKUGAN_TEX_VERIFY") != nullptr;
+                        if (verify)
+                        {
+                            static uint64_t checked = 0, mismatched = 0;
+                            bool same = true;
+                            for (uint32_t y = 0; y < lbh && same; y++)
+                                for (uint32_t x = 0; x < lbw && same; x++)
+                                {
+                                    size_t offset = tiled ? Tiled2D(x + offX, y + offY, levelPitchAligned, bppLog2)
+                                                          : size_t(y + offY) * levelLinearRow + size_t(x + offX) * fi.bytesPerBlock;
+                                    memcpy(block.data(), faceSrc + offset, fi.bytesPerBlock);
+                                    SwapBytes(block.data(), fi.bytesPerBlock, endian);
+                                    same = memcmp(block.data(), a.cpu + size_t(y) * rowPitch + size_t(x) * fi.bytesPerBlock, fi.bytesPerBlock) == 0;
+                                }
+                            checked++;
+                            if (!same && mismatched++ < 20)
+                                LOGE("[native] texture fast path MISMATCH: fmt %u %ux%u level %u bpb %u tiled %d endian %u", format, width, height,
+                                     level, fi.bytesPerBlock, tiled, endian);
+                            if ((checked % 500) == 0)
+                                LOGI("[native] texture fast path verified %llu uploads, %llu mismatches", (unsigned long long)checked,
+                                     (unsigned long long)mismatched);
+                        }
+                    }
+                    else
+                    for (uint32_t y = 0; y < lbh; y++)
+                    {
+                        uint8_t* row = a.cpu + size_t(y) * rowPitch;
+                        for (uint32_t x = 0; x < lbw; x++)
+                        {
+                            size_t offset = tiled ? Tiled2D(x + offX, y + offY, levelPitchAligned, bppLog2)
+                                                  : size_t(y + offY) * levelLinearRow + size_t(x + offX) * fi.bytesPerBlock;
+                            memcpy(block.data(), faceSrc + offset, fi.bytesPerBlock);
+                            SwapBytes(block.data(), fi.bytesPerBlock, endian);
+                            if (fi.convert == 1)
+                            {
+                                uint16_t v = uint16_t(block[0] | (block[1] << 8));
+                                uint8_t* o = row + size_t(x) * 4;
+                                o[0] = uint8_t((v & 0xF) * 17);         // X
+                                o[1] = uint8_t(((v >> 4) & 0xF) * 17);  // Y
+                                o[2] = uint8_t(((v >> 8) & 0xF) * 17);  // Z
+                                o[3] = uint8_t(((v >> 12) & 0xF) * 17); // W
+                            }
+                            else if (fi.convert == 2 || fi.convert == 3)
+                            {
+                                uint16_t v = uint16_t(block[0] | (block[1] << 8));
+                                v = fi.convert == 2 ? uint16_t((v & 0x07E0) | ((v & 0x1F) << 11) | (v >> 11))
+                                                    : uint16_t((v & 0x83E0) | ((v & 0x1F) << 10) | ((v >> 10) & 0x1F));
+                                memcpy(row + size_t(x) * 2, &v, 2);
+                            }
+                            else
+                                memcpy(row + size_t(x) * fi.bytesPerBlock, block.data(), fi.bytesPerBlock);
+                        }
+                    }
+                    D3D12_TEXTURE_COPY_LOCATION dst = {};
+                    dst.pResource = t.resource.Get();
+                    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    dst.SubresourceIndex = level + face * levels;
+                    D3D12_TEXTURE_COPY_LOCATION srcLoc = {};
+                    srcLoc.pResource = s_upload.Get();
+                    srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                    srcLoc.PlacedFootprint.Offset = a.offset;
+                    srcLoc.PlacedFootprint.Footprint.Format = fi.dxgi;
+                    srcLoc.PlacedFootprint.Footprint.Width = lbw * fi.blockSize;
+                    srcLoc.PlacedFootprint.Footprint.Height = lbh * fi.blockSize;
+                    srcLoc.PlacedFootprint.Footprint.Depth = 1;
+                    srcLoc.PlacedFootprint.Footprint.RowPitch = rowPitch;
+                    s_list->CopyTextureRegion(&dst, 0, 0, 0, &srcLoc, nullptr);
+                }
+            }
+            t.contentHash = hash;
+            s_stats.uploads++;
+            return t.descriptor;
+        }
+
+        // ---- samplers ----
+        std::unordered_map<uint64_t, uint32_t> s_samplers;
+        D3D12_TEXTURE_ADDRESS_MODE AddressMode(uint32_t clamp)
+        {
+            switch (clamp)
+            {
+            case 0: return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+            case 1: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
+            case 2: case 4: return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+            case 3: case 5: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE;
+            default: return D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+            }
+        }
+        uint32_t GetSampler(const uint32_t* regs, uint32_t slot)
+        {
+            const uint32_t* f = &regs[REG_FETCH + slot * 6];
+            uint32_t clampX = (f[0] >> 10) & 7, clampY = (f[0] >> 13) & 7, clampZ = (f[0] >> 16) & 7;
+            uint32_t mag = (f[3] >> 19) & 3, min = (f[3] >> 21) & 3;
+            bool linear = (mag == 1) || (min == 1);
+            uint64_t key = clampX | (clampY << 3) | (clampZ << 6) | (uint64_t(linear) << 9);
+            auto it = s_samplers.find(key);
+            if (it != s_samplers.end())
+                return it->second;
+            if (s_samplerNext >= kSamplerHeapSize)
+                return 0;
+            D3D12_SAMPLER_DESC d = {};
+            d.Filter = linear ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT;
+            d.AddressU = AddressMode(clampX);
+            d.AddressV = AddressMode(clampY);
+            d.AddressW = AddressMode(clampZ);
+            d.MaxLOD = D3D12_FLOAT32_MAX;
+            d.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+            uint32_t index = s_samplerNext++;
+            s_device->CreateSampler(&d, CpuHandle(s_samplerHeap.Get(), s_samplerIncrement, index));
+            s_samplers[key] = index;
+            return index;
+        }
+
+        // ---- shaders ----
+        struct VertexInput { uint32_t usage, usageIndex, address; uint32_t origFetch = 0; uint32_t remap = 0x688; };
+
+        std::vector<VertexInput> ContainerVertexInputs(uint64_t hash)
+        {
+            std::vector<VertexInput> out;
+            if (const ContainerMeta* meta = GetContainerMeta(hash))
+                for (size_t i = 0; i < meta->vertexElements.size(); i++)
+                {
+                    uint32_t v = meta->vertexElements[i];
+                    out.push_back({ (v >> 12) & 0xF, (v >> 16) & 0xF, v & 0xFFF,
+                                    i < meta->vertexElementFetch.size() ? meta->vertexElementFetch[i] : 0u });
+                }
+            return out;
+        }
+
+        std::vector<xenosraw::Interpolator> ContainerPixelInterpolators(uint64_t hash)
+        {
+            std::vector<xenosraw::Interpolator> out;
+            if (const ContainerMeta* meta = GetContainerMeta(hash))
+                for (uint32_t v : meta->interpolators)
+                    out.push_back({ (v >> 4) & 0xF, v & 0xF, (v >> 8) & 0xF });
+            return out;
+        }
+
+        struct ResolvedShader
+        {
+            std::shared_ptr<const std::vector<uint8_t>> dxil;
+            uint32_t samplerMask = 0;
+            std::vector<VertexInput> inputs; // vertex shaders
+        };
+
+        // `paramGenReg`: pixel shaders - register receiving the pixel position (0xFF = none).
+        ResolvedShader ResolveShader(const ShaderSource& s, bool pixel, uint32_t spec, const ShaderSource* pairedPixel, uint32_t paramGenReg = 0xFF)
+        {
+            ResolvedShader r;
+            if (!s.valid)
+                return r;
+            if (s.container)
+            {
+                r.dxil = CompileContainerShader(s.containerHash, pixel, spec);
+                r.samplerMask = ContainerSamplerMask(s.containerHash, pixel);
+                if (!pixel)
+                    r.inputs = ContainerVertexInputs(s.containerHash);
+                return r;
+            }
+            std::vector<xenosraw::Interpolator> interpolators;
+            const std::vector<xenosraw::Interpolator>* pi = nullptr;
+            uint64_t key = s.codeHash ^ (pixel ? 0x5050505050505050ull : 0);
+            if (pixel && paramGenReg != 0xFF)
+                key ^= (uint64_t(paramGenReg) + 1) * 0x2545F4914F6CDD1Dull;
+            if (!pixel && pairedPixel && pairedPixel->valid && pairedPixel->container)
+            {
+                interpolators = ContainerPixelInterpolators(pairedPixel->containerHash);
+                pi = &interpolators;
+                key ^= pairedPixel->containerHash * 0x9E3779B97F4A7C15ull;
+            }
+            else if (pixel && pairedPixel && pairedPixel->valid && pairedPixel->container)
+            {
+                // `pairedPixel` is the vertex shader here: its exports, entry i -> register o<i>.
+                if (const ContainerMeta* meta = GetContainerMeta(pairedPixel->containerHash))
+                    for (size_t i = 0; i < meta->interpolators.size(); i++)
+                    {
+                        uint32_t v = meta->interpolators[i];
+                        interpolators.push_back({ (v >> 4) & 0xF, v & 0xF, uint32_t(i) });
+                    }
+                pi = &interpolators;
+                key ^= pairedPixel->containerHash * 0xC2B2AE3D27D4EB4Full;
+            }
+            auto raw = GetRawShader(s.code.data(), uint32_t(s.code.size()), pixel, key, pi, pixel ? paramGenReg : 0xFF);
+            if (!raw)
+                return r;
+            r.dxil = raw->dxil;
+            r.samplerMask = raw->samplerMask;
+            for (size_t i = 0; i < raw->vertexFetchAddresses.size(); i++)
+                r.inputs.push_back({ 5 /* TexCoord */, uint32_t(i), raw->vertexFetchAddresses[i] });
+            return r;
+        }
+
+        // ---- vertex fetch decoding ----
+        struct Fetch
+        {
+            uint32_t constant;   // fetch constant number (0..95)
+            uint32_t offset;     // dwords
+            uint32_t stride;     // dwords
+            uint32_t format;
+            bool isSigned, integer;
+            uint32_t remap = 0x688; // output component k <- decoded component (3 bits each; 4 = 0, 5 = 1)
+            int32_t expAdjust = 0;
+        };
+
+        // D3D rewrites the vertex fetches of a shader for the bound declaration, in stream order, so
+        // the container's element addresses may name another fetch. Find, among the element
+        // addresses, the patched fetch writing the element's original destination register, and the
+        // component remap that turns its data into what the original fetch (the HLSL) expects.
+        void RelocateFetches(const std::vector<uint32_t>& code, std::vector<VertexInput>& inputs)
+        {
+            std::vector<uint32_t> candidates;
+            for (const VertexInput& in : inputs)
+                candidates.push_back(in.address);
+            for (VertexInput& in : inputs)
+            {
+                if (!(in.origFetch >> 31))
+                    continue;
+                uint32_t dst = in.origFetch & 0x3F, origSwz = (in.origFetch >> 8) & 0xFFF;
+                int best = -1;
+                for (uint32_t addr : candidates)
+                {
+                    size_t at = size_t(addr) * 3;
+                    if (at + 2 >= code.size() || (code[at] & 0x1F) != 0 || ((code[at] >> 12) & 0x3F) != dst)
+                        continue;
+                    best = int(addr);
+                    if (addr == in.address)
+                        break;
+                }
+                if (best < 0)
+                    continue;
+                in.address = uint32_t(best);
+                uint32_t runSwz = code[size_t(best) * 3 + 1] & 0xFFF;
+                // dst.c = V[orig[c]] (HLSL)  ==  D[run[c]] (hardware)  ->  V[orig[c]] = D[run[c]].
+                uint32_t v[4] = { 0, 1, 2, 3 };
+                for (int c = 0; c < 4; c++)
+                {
+                    uint32_t o = (origSwz >> (3 * c)) & 7, r = (runSwz >> (3 * c)) & 7;
+                    if (o < 4 && r != 7)
+                        v[o] = r;
+                }
+                in.remap = v[0] | (v[1] << 3) | (v[2] << 6) | (v[3] << 9);
+            }
+        }
+
+        bool DecodeFetches(const std::vector<uint32_t>& code, std::vector<VertexInput>& inputs, std::vector<Fetch>& out)
+        {
+            std::sort(inputs.begin(), inputs.end(), [](const VertexInput& a, const VertexInput& b) { return a.address < b.address; });
+            // Full fetches carry the fetch constant and stride; mini fetches reuse those of the full
+            // fetch they belong to - the nearest full fetch (preceding if any, else following).
+            struct Full { uint32_t address, constant, stride; };
+            std::vector<Full> fulls;
+            for (const VertexInput& in : inputs)
+            {
+                size_t at = size_t(in.address) * 3;
+                if (at + 2 >= code.size())
+                    return false;
+                uint32_t w0 = code[at], w1 = code[at + 1], w2 = code[at + 2];
+                if (!((w1 >> 30) & 1))
+                    fulls.push_back({ in.address, ((w0 >> 20) & 0x1F) * 3 + ((w0 >> 25) & 3), w2 & 0xFF });
+            }
+            for (const VertexInput& in : inputs)
+            {
+                size_t at = size_t(in.address) * 3;
+                uint32_t w0 = code[at], w1 = code[at + 1], w2 = code[at + 2];
+                bool mini = (w1 >> 30) & 1;
+                uint32_t constant = 0, stride = 0;
+                if (!mini)
+                {
+                    constant = ((w0 >> 20) & 0x1F) * 3 + ((w0 >> 25) & 3);
+                    stride = w2 & 0xFF;
+                }
+                else if (!fulls.empty())
+                {
+                    const Full* best = nullptr;
+                    for (const Full& f : fulls)
+                        if (f.address < in.address)
+                            best = &f;
+                    if (!best)
+                        best = &fulls.front();
+                    constant = best->constant;
+                    stride = best->stride;
+                }
+                int32_t offset = int32_t(w2 << 1) >> 9; // bits 8..30, sign extended
+                out.push_back({ constant, uint32_t(offset), stride, (w1 >> 16) & 0x3F, ((w1 >> 12) & 1) != 0, ((w1 >> 13) & 1) != 0,
+                                in.remap, int32_t(w1 << 2) >> 26 });
+            }
+            return true;
+        }
+
+        DXGI_FORMAT VertexFormat(uint32_t format, bool isSigned, bool integer, bool uintInput, uint32_t& size)
+        {
+            if (uintInput)
+            {
+                switch (format)
+                {
+                case 6: size = 4; return DXGI_FORMAT_R8G8B8A8_UINT;
+                case 25: size = 4; return DXGI_FORMAT_R16G16_UINT;
+                case 26: size = 8; return DXGI_FORMAT_R16G16B16A16_UINT;
+                case 31: size = 4; return DXGI_FORMAT_R16G16_UINT;
+                case 32: size = 8; return DXGI_FORMAT_R16G16B16A16_UINT;
+                case 34: case 37: size = 8; return DXGI_FORMAT_R32G32_UINT;
+                case 35: case 38: size = 16; return DXGI_FORMAT_R32G32B32A32_UINT;
+                case 57: size = 12; return DXGI_FORMAT_R32G32B32_UINT;
+                default: size = 4; return DXGI_FORMAT_R32_UINT; // packed 10_11_11, 2_10_10_10, 32
+                }
+            }
+            switch (format)
+            {
+            case 6: size = 4; return isSigned ? DXGI_FORMAT_R8G8B8A8_SNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+            case 7: size = 4; return DXGI_FORMAT_R10G10B10A2_UNORM;
+            case 16: case 17: size = 4; return DXGI_FORMAT_R11G11B10_FLOAT;
+            case 25: size = 4; return isSigned ? DXGI_FORMAT_R16G16_SNORM : DXGI_FORMAT_R16G16_UNORM;
+            case 26: size = 8; return isSigned ? DXGI_FORMAT_R16G16B16A16_SNORM : DXGI_FORMAT_R16G16B16A16_UNORM;
+            case 31: size = 4; return DXGI_FORMAT_R16G16_FLOAT;
+            case 32: size = 8; return DXGI_FORMAT_R16G16B16A16_FLOAT;
+            case 33: case 36: size = 4; return DXGI_FORMAT_R32_FLOAT;
+            case 34: case 37: size = 8; return DXGI_FORMAT_R32G32_FLOAT;
+            case 35: case 38: size = 16; return DXGI_FORMAT_R32G32B32A32_FLOAT;
+            case 57: size = 12; return DXGI_FORMAT_R32G32B32_FLOAT;
+            default: size = 4; return DXGI_FORMAT_R8G8B8A8_UNORM;
+            }
+        }
+
+        // Vertex element conversion for formats D3D12 cannot express directly: integer (unnormalized)
+        // fixed-point data for float inputs, and non-float data for inputs the translated shaders
+        // read as raw float bits (NORMAL/TANGENT/BINORMAL as uint4 -> asfloat).
+        bool IsFloatVertexFormat(uint32_t f) { return f == 31 || f == 32 || (f >= 36 && f <= 38) || f == 57; }
+        bool IsPackedNormalFormat(uint32_t f) { return f == 16 || f == 17; }
+        bool NeedsConversion(uint32_t format, bool integer, bool uintInput)
+        {
+            if (uintInput)
+                return !IsFloatVertexFormat(format) && !IsPackedNormalFormat(format) && format != 33 && format != 34 && format != 35;
+            return integer && (format == 6 || format == 7 || format == 25 || format == 26);
+        }
+        float HalfToFloat(uint16_t h)
+        {
+            uint32_t sign = uint32_t(h >> 15) << 31, exp = (h >> 10) & 0x1F, mant = h & 0x3FF, bits;
+            if (exp == 0)
+            {
+                if (!mant) bits = sign;
+                else
+                {
+                    exp = 127 - 15 + 1;
+                    while (!(mant & 0x400)) { mant <<= 1; exp--; }
+                    bits = sign | (exp << 23) | ((mant & 0x3FF) << 13);
+                }
+            }
+            else if (exp == 31) bits = sign | 0x7F800000 | (mant << 13);
+            else bits = sign | ((exp + 127 - 15) << 23) | (mant << 13);
+            float f;
+            memcpy(&f, &bits, 4);
+            return f;
+        }
+        void DecodeVertexElement(const uint8_t* p, uint32_t format, bool isSigned, bool integer, float out[4])
+        {
+            out[0] = out[1] = out[2] = 0.0f;
+            out[3] = 1.0f;
+            auto fixed = [&](int32_t raw, uint32_t bits) -> float {
+                if (isSigned)
+                {
+                    int32_t v = int32_t(uint32_t(raw) << (32 - bits)) >> (32 - bits);
+                    return integer ? float(v) : std::max(float(v) / float((1 << (bits - 1)) - 1), -1.0f);
+                }
+                uint32_t v = uint32_t(raw) & ((bits == 32) ? 0xFFFFFFFFu : ((1u << bits) - 1));
+                return integer ? float(v) : float(v) / float((bits == 32) ? 4294967295.0 : double((1u << bits) - 1));
+            };
+            uint32_t d0, d1;
+            memcpy(&d0, p, 4);
+            switch (format)
+            {
+            case 6: for (int i = 0; i < 4; i++) out[i] = fixed(p[i], 8); break;
+            case 7: out[0] = fixed(d0 & 0x3FF, 10); out[1] = fixed((d0 >> 10) & 0x3FF, 10); out[2] = fixed((d0 >> 20) & 0x3FF, 10); out[3] = fixed(d0 >> 30, 2); break;
+            case 25: out[0] = fixed(d0 & 0xFFFF, 16); out[1] = fixed(d0 >> 16, 16); break;
+            case 26: memcpy(&d1, p + 4, 4); out[0] = fixed(d0 & 0xFFFF, 16); out[1] = fixed(d0 >> 16, 16); out[2] = fixed(d1 & 0xFFFF, 16); out[3] = fixed(d1 >> 16, 16); break;
+            case 31: out[0] = HalfToFloat(uint16_t(d0)); out[1] = HalfToFloat(uint16_t(d0 >> 16)); break;
+            case 32: memcpy(&d1, p + 4, 4); out[0] = HalfToFloat(uint16_t(d0)); out[1] = HalfToFloat(uint16_t(d0 >> 16)); out[2] = HalfToFloat(uint16_t(d1)); out[3] = HalfToFloat(uint16_t(d1 >> 16)); break;
+            case 33: out[0] = fixed(int32_t(d0), 32); break;
+            case 36: memcpy(&out[0], p, 4); break;
+            case 37: memcpy(out, p, 8); break;
+            case 57: memcpy(out, p, 12); break;
+            case 38: memcpy(out, p, 16); break;
+            default: break;
+            }
+        }
+        uint32_t VertexElementBytes(uint32_t format)
+        {
+            switch (format)
+            {
+            case 26: case 32: case 34: case 37: return 8;
+            case 57: return 12;
+            case 35: case 38: return 16;
+            default: return 4;
+            }
+        }
+
+        const char* kSemantics[] = { "POSITION", "BLENDWEIGHT", "BLENDINDICES", "NORMAL", "PSIZE", "TEXCOORD", "TANGENT",
+                                     "BINORMAL", "TESSFACTOR", "POSITIONT", "COLOR", "FOG", "DEPTH", "SAMPLE" };
+        bool IsUintUsage(uint32_t usage) { return usage == 2 || usage == 3 || usage == 6 || usage == 7; }
+
+        // ---- pipelines ----
+        std::unordered_map<uint64_t, ComPtr<ID3D12PipelineState>> s_pipelines;
+
+        // Disk cache of driver-compiled pipelines (ID3D12PipelineLibrary, cache/pipelines.bin):
+        // creating a pipeline the first time costs 5-50 ms in the driver, which made the first
+        // seconds of every battle stutter (~0.6 s of pipelines on entry) on every launch. Pipelines
+        // are named by a hash of their content (DXIL, input layout, states), stable across runs.
+        // Saved every 300 frames when new ones were stored. A driver update or another GPU
+        // invalidates the file: it is then recreated empty.
+        ComPtr<ID3D12PipelineLibrary> s_pipelineLib;
+        std::vector<uint8_t> s_pipelineLibBlob; // must outlive s_pipelineLib
+        std::filesystem::path s_pipelineLibPath;
+        bool s_pipelineLibDirty = false;
+        uint32_t s_pipelinesLoaded = 0, s_pipelinesCreated = 0;
+
+        void PipelineLibraryInit()
+        {
+            ComPtr<ID3D12Device1> device1;
+            if (FAILED(s_device->QueryInterface(IID_PPV_ARGS(&device1))))
+                return;
+            wchar_t exe[MAX_PATH];
+            DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            std::filesystem::path dir = std::filesystem::path(std::wstring(exe, n)).parent_path() / "cache";
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            s_pipelineLibPath = dir / "pipelines.bin";
+            if (FILE* f = _wfopen(s_pipelineLibPath.c_str(), L"rb"))
+            {
+                fseek(f, 0, SEEK_END);
+                long size = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                if (size > 0)
+                {
+                    s_pipelineLibBlob.resize(size_t(size));
+                    if (fread(s_pipelineLibBlob.data(), 1, s_pipelineLibBlob.size(), f) != s_pipelineLibBlob.size())
+                        s_pipelineLibBlob.clear();
+                }
+                fclose(f);
+            }
+            HRESULT hr = E_FAIL;
+            if (!s_pipelineLibBlob.empty())
+            {
+                hr = device1->CreatePipelineLibrary(s_pipelineLibBlob.data(), s_pipelineLibBlob.size(), IID_PPV_ARGS(&s_pipelineLib));
+                if (FAILED(hr))
+                    LOGI("[gpu] pipeline cache not usable (0x%08X: driver or GPU changed?), starting a new one", uint32_t(hr));
+                else
+                    LOGI("[gpu] pipeline cache loaded (%.1f MB)", s_pipelineLibBlob.size() / 1048576.0);
+            }
+            if (FAILED(hr))
+            {
+                s_pipelineLibBlob.clear();
+                if (FAILED(device1->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(&s_pipelineLib))))
+                    s_pipelineLib.Reset();
+            }
+        }
+
+        void PipelineLibrarySave()
+        {
+            if (!s_pipelineLib || !s_pipelineLibDirty)
+                return;
+            s_pipelineLibDirty = false;
+            SIZE_T size = s_pipelineLib->GetSerializedSize();
+            std::vector<uint8_t> data(size);
+            if (!size || FAILED(s_pipelineLib->Serialize(data.data(), size)))
+                return;
+            LOGI("[gpu] pipeline cache: %u loaded, %u created this run, saving %.1f MB", s_pipelinesLoaded, s_pipelinesCreated,
+                 size / 1048576.0);
+            // File I/O off the GPU thread.
+            std::thread([path = s_pipelineLibPath, data = std::move(data)]
+            {
+                std::filesystem::path tmp = path;
+                tmp += L".tmp";
+                if (FILE* f = _wfopen(tmp.c_str(), L"wb"))
+                {
+                    bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+                    ok = fclose(f) == 0 && ok;
+                    std::error_code ec;
+                    if (ok)
+                        std::filesystem::rename(tmp, path, ec);
+                }
+            }).detach();
+        }
+
+        // Name of a pipeline in the disk cache: hash of everything that defines it.
+        std::wstring PipelineName(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d, uint64_t keyHash)
+        {
+            uint64_t h = XXH3_64bits_withSeed(d.VS.pShaderBytecode, d.VS.BytecodeLength, keyHash);
+            h = XXH3_64bits_withSeed(d.PS.pShaderBytecode, d.PS.BytecodeLength, h);
+            if (d.GS.BytecodeLength)
+                h = XXH3_64bits_withSeed(d.GS.pShaderBytecode, d.GS.BytecodeLength, h);
+            for (UINT i = 0; i < d.InputLayout.NumElements; i++)
+            {
+                D3D12_INPUT_ELEMENT_DESC e = d.InputLayout.pInputElementDescs[i];
+                h = XXH3_64bits_withSeed(e.SemanticName, strlen(e.SemanticName), h);
+                e.SemanticName = nullptr;
+                h = XXH3_64bits_withSeed(&e, sizeof(e), h);
+            }
+            wchar_t name[24];
+            swprintf(name, 24, L"P%016llX", (unsigned long long)h);
+            return name;
+        }
+
+        D3D12_BLEND Blend(uint32_t f, bool alpha)
+        {
+            switch (f)
+            {
+            case 0: return D3D12_BLEND_ZERO;
+            case 1: return D3D12_BLEND_ONE;
+            case 4: return alpha ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_SRC_COLOR;
+            case 5: return alpha ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_INV_SRC_COLOR;
+            case 6: return D3D12_BLEND_SRC_ALPHA;
+            case 7: return D3D12_BLEND_INV_SRC_ALPHA;
+            case 8: return alpha ? D3D12_BLEND_DEST_ALPHA : D3D12_BLEND_DEST_COLOR;
+            case 9: return alpha ? D3D12_BLEND_INV_DEST_ALPHA : D3D12_BLEND_INV_DEST_COLOR;
+            case 10: return D3D12_BLEND_DEST_ALPHA;
+            case 11: return D3D12_BLEND_INV_DEST_ALPHA;
+            case 12: case 14: return D3D12_BLEND_BLEND_FACTOR;
+            case 13: case 15: return D3D12_BLEND_INV_BLEND_FACTOR;
+            case 16: return D3D12_BLEND_SRC_ALPHA_SAT;
+            default: return D3D12_BLEND_ONE;
+            }
+        }
+        D3D12_BLEND_OP BlendOp(uint32_t op)
+        {
+            switch (op)
+            {
+            case 1: return D3D12_BLEND_OP_SUBTRACT;
+            case 2: return D3D12_BLEND_OP_MIN;
+            case 3: return D3D12_BLEND_OP_MAX;
+            case 4: return D3D12_BLEND_OP_REV_SUBTRACT;
+            default: return D3D12_BLEND_OP_ADD;
+            }
+        }
+        D3D12_COMPARISON_FUNC Compare(uint32_t f)
+        {
+            static const D3D12_COMPARISON_FUNC map[8] = { D3D12_COMPARISON_FUNC_NEVER, D3D12_COMPARISON_FUNC_LESS, D3D12_COMPARISON_FUNC_EQUAL,
+                D3D12_COMPARISON_FUNC_LESS_EQUAL, D3D12_COMPARISON_FUNC_GREATER, D3D12_COMPARISON_FUNC_NOT_EQUAL,
+                D3D12_COMPARISON_FUNC_GREATER_EQUAL, D3D12_COMPARISON_FUNC_ALWAYS };
+            return map[f & 7];
+        }
+
+        struct PipelineKey
+        {
+            const void* vs; const void* ps;
+            uint32_t blend, colorMask, depthControl, topology, rtFormat, dsFormat, cutIndex;
+            uint32_t raster; // bit 0 cull front, bit 1 cull back, bit 2 front face is clockwise
+            uint32_t layoutHash;
+        };
+
+        ID3D12PipelineState* GetPipeline(const ResolvedShader& vs, const ResolvedShader& ps, const std::vector<D3D12_INPUT_ELEMENT_DESC>& layout,
+                                         const PipelineKey& k, bool rectList, D3D12_PRIMITIVE_TOPOLOGY_TYPE topologyType)
+        {
+            uint64_t hash = XXH3_64bits(&k, sizeof(k)) ^ (rectList ? 0x123456789ull : 0);
+            auto it = s_pipelines.find(hash);
+            if (it != s_pipelines.end())
+                return it->second.Get();
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d = {};
+            d.pRootSignature = s_rootSignature.Get();
+            d.VS = { vs.dxil->data(), vs.dxil->size() };
+            d.PS = { ps.dxil->data(), ps.dxil->size() };
+            if (rectList && s_rectGs)
+                d.GS = { s_rectGs->data(), s_rectGs->size() };
+            auto& rt = d.BlendState.RenderTarget[0];
+            uint32_t b = k.blend;
+            bool opaque = (b & 0x1F) == 1 && ((b >> 5) & 7) == 0 && ((b >> 8) & 0x1F) == 0 &&
+                          ((b >> 16) & 0x1F) == 1 && ((b >> 21) & 7) == 0 && ((b >> 24) & 0x1F) == 0;
+            rt.BlendEnable = !opaque;
+            rt.SrcBlend = Blend(b & 0x1F, false);
+            rt.BlendOp = BlendOp((b >> 5) & 7);
+            rt.DestBlend = Blend((b >> 8) & 0x1F, false);
+            rt.SrcBlendAlpha = Blend((b >> 16) & 0x1F, true);
+            rt.BlendOpAlpha = BlendOp((b >> 21) & 7);
+            rt.DestBlendAlpha = Blend((b >> 24) & 0x1F, true);
+            rt.RenderTargetWriteMask = UINT8(k.colorMask & 0xF);
+            d.SampleMask = UINT_MAX;
+            d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+            // PA_SU_SC_MODE_CNTL culling (as Xenia: face == 0 -> front faces are counter-clockwise).
+            d.RasterizerState.CullMode = (k.raster & 1) ? D3D12_CULL_MODE_FRONT : ((k.raster & 2) ? D3D12_CULL_MODE_BACK : D3D12_CULL_MODE_NONE);
+            d.RasterizerState.FrontCounterClockwise = (k.raster & 4) ? FALSE : TRUE;
+            d.RasterizerState.DepthClipEnable = TRUE;
+            uint32_t dc = k.depthControl;
+            if (k.dsFormat)
+            {
+                d.DepthStencilState.DepthEnable = (dc >> 1) & 1;
+                d.DepthStencilState.DepthWriteMask = ((dc >> 2) & 1) ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+                d.DepthStencilState.DepthFunc = Compare((dc >> 4) & 7);
+                d.DSVFormat = DXGI_FORMAT(k.dsFormat);
+            }
+            d.InputLayout = { layout.data(), UINT(layout.size()) };
+            d.IBStripCutValue = k.cutIndex == 0 ? D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED
+                              : (k.cutIndex == 1 ? D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF : D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF);
+            d.PrimitiveTopologyType = topologyType;
+            d.NumRenderTargets = k.rtFormat ? 1 : 0;
+            d.RTVFormats[0] = DXGI_FORMAT(k.rtFormat);
+            d.SampleDesc.Count = 1;
+            ComPtr<ID3D12PipelineState> pso;
+            // Key fields without the (per-run) shader pointers, for the stable disk-cache name.
+            PipelineKey stable = k;
+            stable.vs = stable.ps = nullptr;
+            std::wstring name;
+            if (s_pipelineLib)
+            {
+                name = PipelineName(d, XXH3_64bits(&stable, sizeof(stable)) ^ (rectList ? 0x123456789ull : 0));
+                if (SUCCEEDED(s_pipelineLib->LoadGraphicsPipeline(name.c_str(), &d, IID_PPV_ARGS(&pso))))
+                    s_pipelinesLoaded++;
+            }
+            if (!pso)
+            {
+                HRESULT hr = s_device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso));
+                if (FAILED(hr))
+                    LOGW("[gpu] pipeline creation failed (0x%08X)", uint32_t(hr));
+                else
+                {
+                    s_pipelinesCreated++;
+                    if (s_pipelineLib && SUCCEEDED(s_pipelineLib->StorePipeline(name.c_str(), pso.Get())))
+                        s_pipelineLibDirty = true;
+                }
+            }
+            s_pipelines[hash] = pso;
+            return pso.Get();
+        }
+    }
+
+    void Draw(const uint32_t* regs, uint32_t initiator, uint32_t indexBase, uint32_t indexSize,
+              const ShaderSource& vsSource, const ShaderSource& psSource)
+    {
+        if (!Initialize())
+            return;
+        ScopedTimer drawTimer(0);
+        BeginFrame();
+        s_stats.draws++;
+        uint32_t edramMode = regs[REG_RB_MODECONTROL] & 7;
+        if (edramMode == 6)
+        {
+            Resolve(regs);
+            return;
+        }
+        if (edramMode != 4 && edramMode != 5)
+            return;
+        uint32_t prim = initiator & 0x3F;
+        uint32_t source = (initiator >> 6) & 3;
+        bool index32 = (initiator >> 11) & 1;
+        uint32_t count = initiator >> 16;
+        // Diagnostics: BAKUGAN_DUMP_DRAW_COUNT=<n> writes the register file of the first draw with n
+        // indices to regs_native.bin (compare with the Xenia renderer's regs_xenia.bin).
+        {
+            static const uint32_t dumpCount = [] { const char* v = getenv("BAKUGAN_DUMP_DRAW_COUNT"); return v ? uint32_t(atoi(v)) : 0u; }();
+            static bool dumped = false;
+            bool hasRamp = false;
+            for (uint32_t slot = 0; slot < 16 && !hasRamp; slot++)
+            {
+                const uint32_t* f = &regs[0x4800 + slot * 6];
+                hasRamp = (f[0] & 3) == 2 && (f[1] & 0x3F) == 18 && (f[2] & 0x1FFF) == 127 && ((f[2] >> 13) & 0x1FFF) == 3;
+            }
+            if (dumpCount && (dumpCount == 999999 ? hasRamp : count == dumpCount) && !dumped)
+            {
+                dumped = true;
+                if (FILE* f = fopen("regs_native.bin", "wb"))
+                {
+                    fwrite(regs, 4, 0x5003, f);
+                    fclose(f);
+                }
+                LOGI("[gpu] dumped registers of draw with %u indices", count);
+            }
+        }
+        if (!count || prim == 0)
+            return;
+
+        // D3D Clear(): a screen-space rectangle drawn with D3D's clear shaders (raw VS
+        // 388157F6EB93CFF4: position float3 + color float4 per vertex; raw PS EEE202984083E5BF).
+        // The surface it is drawn through often aliases others at the same EDRAM base (e.g. a
+        // 560-pitch 4xMSAA view of the 1280-pitch UI surface), so clear every target there.
+        if (prim == 8 && !psSource.container && psSource.codeHash == 0xEEE202984083E5BFull &&
+            !vsSource.container && vsSource.codeHash == 0x388157F6EB93CFF4ull)
+        {
+            const uint32_t* vf = &regs[REG_FETCH];
+            uint32_t address = vf[0] & ~3u;
+            uint32_t endian = vf[1] & 3;
+            uint8_t vertex[28];
+            memcpy(vertex, detail::Physical(address), sizeof(vertex));
+            SwapBytes(vertex, sizeof(vertex), endian);
+            float v[7];
+            memcpy(v, vertex, sizeof(v));
+            float clearColor[4] = { v[3], v[4], v[5], v[6] };
+            uint32_t depthControl = regs[REG_RB_DEPTHCONTROL];
+            uint32_t colorBase = regs[REG_RB_COLOR_INFO] & 0x7FF;
+            uint32_t depthBase = regs[REG_RB_DEPTH_INFO] & 0x7FF;
+            bool clearColorTargets = edramMode == 4 && (regs[REG_RB_COLOR_MASK] & 0xF);
+            bool clearDepth = (depthControl & 2) && (depthControl & 4);
+            bool clearStencil = depthControl & 1;
+            for (auto& [key, rt] : s_targets)
+            {
+                uint32_t base = uint32_t(key & 0x1FFF);
+                if (!rt->depth && clearColorTargets && base == colorBase)
+                {
+                    Transition(rt->resource.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    s_list->ClearRenderTargetView(CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, rt->view), clearColor, 0, nullptr);
+                }
+                if (rt->depth && (clearDepth || clearStencil) && base == depthBase)
+                {
+                    D3D12_CLEAR_FLAGS flags = D3D12_CLEAR_FLAGS(0);
+                    if (clearDepth) flags |= D3D12_CLEAR_FLAG_DEPTH;
+                    if (clearStencil) flags |= D3D12_CLEAR_FLAG_STENCIL;
+                    Transition(rt->resource.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE);
+                    s_list->ClearDepthStencilView(CpuHandle(s_dsvHeap.Get(), s_dsvIncrement, rt->view), flags,
+                                                  std::clamp(v[2], 0.0f, 1.0f), UINT8(regs[0x210D] & 0xFF), 0, nullptr);
+                }
+            }
+            // Make sure targets created later at this base start cleared too: create the ones this
+            // draw names now (no-op if they exist) and clear them as well.
+            DLOG("[draw] D3D clear: color base %u (%g %g %g %g) depth base %u z=%g", colorBase, clearColor[0], clearColor[1], clearColor[2], clearColor[3], depthBase, v[2]);
+            s_stats.clears++;
+            return;
+        }
+
+        // Specialization: alpha test.
+        uint32_t colorControl = regs[REG_RB_COLORCONTROL];
+        uint32_t psSpec = 0;
+        float alphaRef = F(regs, REG_RB_ALPHA_REF);
+        static const bool noAlphaTest = getenv("BAKUGAN_NATIVE_NO_ALPHATEST") != nullptr;
+        if (((colorControl >> 3) & 1) && (colorControl & 7) != 7 && !noAlphaTest)
+            psSpec |= 2; // SPEC_CONSTANT_ALPHA_TEST (alpha >= threshold)
+
+        ResolvedShader ps, vs;
+        {
+            ScopedTimer t(1);
+            // SQ_PROGRAM_CNTL.param_gen (bit 18): the hardware writes the pixel position into
+            // register SQ_CONTEXT_MISC.param_gen_pos (bits 8-15) of the pixel shader.
+            uint32_t paramGen = ((regs[REG_SQ_PROGRAM_CNTL] >> 18) & 1) ? (regs[REG_SQ_CONTEXT_MISC] >> 8) & 0xFF : 0xFF;
+            ps = ResolveShader(psSource, true, psSpec, &vsSource, paramGen < 16 ? paramGen : 0xFF);
+            vs = ResolveShader(vsSource, false, 0, &psSource);
+        }
+        DLOG("[draw] prim=%u src=%u count=%u vs=%s%016llX ps=%s%016llX blend=%08X mask=%X depth=%08X colorctl=%08X mode=%u vte=%08X",
+             prim, source, count, vsSource.container ? "C" : "R", (unsigned long long)(vsSource.container ? vsSource.containerHash : vsSource.codeHash),
+             psSource.container ? "C" : "R", (unsigned long long)(psSource.container ? psSource.containerHash : psSource.codeHash),
+             regs[REG_RB_BLENDCONTROL0], regs[REG_RB_COLOR_MASK], regs[REG_RB_DEPTHCONTROL], colorControl, edramMode, regs[REG_PA_CL_VTE_CNTL]);
+        if (!vs.dxil || !ps.dxil)
+        {
+            DLOG("[draw]   skipped: shader (vs %d ps %d)", vs.dxil != nullptr, ps.dxil != nullptr);
+            s_stats.noShader++;
+            return;
+        }
+
+        // Render targets.
+        uint32_t surfaceInfo = regs[REG_RB_SURFACE_INFO];
+        uint32_t pitch = surfaceInfo & 0x3FFF;
+        // EDRAM sample grid: a 4xMSAA surface has 2 samples per pixel horizontally, so a P-pixel
+        // 4x surface and a 2P-pixel 2x/1x surface at the same base share memory column for column
+        // (the title renders its 3D scene 560 px wide at 4x and resolves it as 1120 px at 2x).
+        // Host targets are allocated in sample columns so both views are the same texture.
+        uint32_t sampleScaleX = ((surfaceInfo >> 16) & 3) == 2 ? 2 : 1;
+        uint32_t sampleScaleY = ((surfaceInfo >> 16) & 3) >= 1 ? 2 : 1;
+        pitch *= sampleScaleX;
+        RenderTarget* color = nullptr;
+        RenderTarget* depth = nullptr;
+        if (edramMode == 4)
+        {
+            uint32_t ci = regs[REG_RB_COLOR_INFO];
+            color = GetTarget(ci & 0x7FF, pitch, ColorTargetFormat((ci >> 16) & 0xF), false);
+            if (!color)
+            {
+                s_stats.noTarget++;
+                return;
+            }
+            s_lastByBase[ci & 0x7FF] = color;
+        }
+        uint32_t depthControl = regs[REG_RB_DEPTHCONTROL];
+        {
+            // Features the native renderer does not implement yet: report the first use.
+            static bool stencilSeen = false, mrtSeen = false;
+            if ((depthControl & 1) && !stencilSeen)
+            {
+                stencilSeen = true;
+                LOGI("[native] first draw with stencil enabled (RB_DEPTHCONTROL %08X, frame %llu) - not implemented", depthControl, (unsigned long long)s_frame);
+            }
+            if (edramMode == 4 && (regs[REG_RB_COLOR_MASK] & 0xFFF0) && !mrtSeen)
+            {
+                mrtSeen = true;
+                LOGI("[native] first draw with color targets 1-3 written (RB_COLOR_MASK %08X, frame %llu) - MRT not implemented", regs[REG_RB_COLOR_MASK], (unsigned long long)s_frame);
+            }
+        }
+        if (depthControl & 3) // stencil or z enabled
+            depth = GetTarget(regs[REG_RB_DEPTH_INFO] & 0x7FF, pitch, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, true);
+        if (!color && !depth)
+            return;
+
+        // Vertex inputs.
+        std::vector<VertexInput> inputs = vs.inputs;
+        std::vector<Fetch> fetches;
+        static const bool noRelocate = getenv("BAKUGAN_NATIVE_NO_RELOCATE") != nullptr; // diagnostics
+        if (!noRelocate)
+            RelocateFetches(vsSource.code, inputs);
+        if (!DecodeFetches(vsSource.code, inputs, fetches))
+        {
+            s_stats.noShader++;
+            return;
+        }
+        std::vector<D3D12_INPUT_ELEMENT_DESC> layout;
+        std::vector<uint32_t> slotConstants;
+        std::vector<uint32_t> slotStrides;
+        std::vector<std::pair<UINT, uint32_t>> elementEnds;
+        struct Conversion { size_t element; UINT sourceSlot; uint32_t offset, format; bool isSigned, integer; uint32_t remap; int32_t expAdjust; };
+        std::vector<Conversion> conversions;
+        for (size_t i = 0; i < inputs.size(); i++)
+        {
+            const Fetch& fe = fetches[i];
+            auto slot = std::find(slotConstants.begin(), slotConstants.end(), fe.constant);
+            UINT slotIndex = UINT(slot - slotConstants.begin());
+            if (slot == slotConstants.end())
+            {
+                slotConstants.push_back(fe.constant);
+                slotStrides.push_back(fe.stride * 4);
+            }
+            uint32_t size;
+            D3D12_INPUT_ELEMENT_DESC e = {};
+            e.SemanticName = kSemantics[std::min<uint32_t>(inputs[i].usage, 13)];
+            e.SemanticIndex = inputs[i].usageIndex;
+            e.Format = VertexFormat(fe.format, fe.isSigned, fe.integer, IsUintUsage(inputs[i].usage), size);
+            e.InputSlot = slotIndex;
+            e.AlignedByteOffset = fe.offset * 4;
+            e.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
+            bool uintInput = IsUintUsage(inputs[i].usage);
+            if (NeedsConversion(fe.format, fe.integer, uintInput) ||
+                ((fe.remap != 0x688 || fe.expAdjust) && !IsPackedNormalFormat(fe.format)))
+            {
+                // Converted on the CPU into its own float4 stream (slot assigned below).
+                conversions.push_back({ layout.size(), slotIndex, fe.offset * 4, fe.format, fe.isSigned, fe.integer, fe.remap, fe.expAdjust });
+                e.Format = uintInput ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT;
+                e.AlignedByteOffset = 0;
+                size = VertexElementBytes(fe.format);
+            }
+            layout.push_back(e);
+            elementEnds.push_back({ slotIndex, fe.offset * 4 + size });
+        }
+        // A fetch without a stride (mini fetch first, or stride 0): the vertex spans its elements.
+        for (size_t i = 0; i < slotStrides.size(); i++)
+            if (slotStrides[i] == 0)
+                for (auto& [slotIndex, end] : elementEnds)
+                    if (slotIndex == i)
+                        slotStrides[i] = std::max(slotStrides[i], (end + 3) & ~3u);
+        if (slotConstants.size() + conversions.size() > 16)
+            return;
+        // Packed 10_11_11 normals: compile the vertex shader with SPEC_CONSTANT_R11G11B10_NORMAL.
+        for (size_t i = 0; i < inputs.size(); i++)
+            if (IsUintUsage(inputs[i].usage) && IsPackedNormalFormat(fetches[i].format))
+            {
+                ResolvedShader packed = ResolveShader(vsSource, false, 1, &psSource);
+                if (packed.dxil)
+                    vs.dxil = packed.dxil;
+                break;
+            }
+
+        // Primitive topology and indices.
+        D3D12_PRIMITIVE_TOPOLOGY topology;
+        D3D12_PRIMITIVE_TOPOLOGY_TYPE topologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        bool rectList = false;
+        std::vector<uint32_t> indices; // converted index list (if any)
+        bool indexed = source == 0;
+        std::vector<uint32_t> guestIndices;
+        if (indexed)
+        {
+            uint32_t bytesPerIndex = index32 ? 4 : 2;
+            uint32_t endian = indexSize >> 30;
+            ScopedTimer indexTimer(8);
+            s_count[2] += count;
+            const uint8_t* src = detail::Physical(indexBase);
+            guestIndices.resize(count);
+            for (uint32_t i = 0; i < count; i++)
+            {
+                uint8_t tmp[4];
+                memcpy(tmp, src + size_t(i) * bytesPerIndex, bytesPerIndex);
+                SwapBytes(tmp, bytesPerIndex, endian);
+                guestIndices[i] = index32 ? (tmp[0] | (tmp[1] << 8) | (tmp[2] << 16) | (uint32_t(tmp[3]) << 24)) : uint32_t(tmp[0] | (tmp[1] << 8));
+            }
+            // Primitive reset (strip cut): the guest reset index (VGT_MULTI_PRIM_IB_RESET_INDX, usually
+            // 0xFFFF for 16-bit indices) becomes 0xFFFFFFFF, the cut value of our 32-bit index buffer.
+            if ((regs[REG_PA_SU_SC_MODE_CNTL] >> 21) & 1)
+            {
+                uint32_t resetIndex = regs[REG_VGT_MULTI_PRIM_IB_RESET_INDX] & (index32 ? 0xFFFFFFFFu : 0xFFFFu);
+                for (uint32_t& v : guestIndices)
+                    if (v == resetIndex)
+                        v = 0xFFFFFFFFu;
+            }
+        }
+        auto index = [&](uint32_t i) { return indexed ? guestIndices[i] : i; };
+        switch (prim)
+        {
+        case 1: topology = D3D_PRIMITIVE_TOPOLOGY_POINTLIST; topologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT; break;
+        case 2: topology = D3D_PRIMITIVE_TOPOLOGY_LINELIST; topologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE; break;
+        case 3: topology = D3D_PRIMITIVE_TOPOLOGY_LINESTRIP; topologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE; break;
+        case 4: topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST; break;
+        case 6: topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP; break;
+        case 5: // fan -> list
+            topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+            for (uint32_t i = 2; i < count; i++) { indices.push_back(index(0)); indices.push_back(index(i - 1)); indices.push_back(index(i)); }
+            break;
+        case 8: // rectangle list (GS)
+            topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+            rectList = true;
+            if (!s_rectGs)
+                return;
+            break;
+        case 13: // quad list -> list
+            topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+            for (uint32_t i = 0; i + 3 < count; i += 4)
+            {
+                uint32_t a = index(i), b = index(i + 1), c = index(i + 2), d = index(i + 3);
+                indices.insert(indices.end(), { a, b, c, a, c, d });
+            }
+            break;
+        default:
+            return;
+        }
+        // Range of vertices referenced: only that part of each vertex buffer is copied.
+        uint32_t minIndex = 0, maxIndex = count - 1;
+        {
+            const std::vector<uint32_t>* list = (prim == 5 || prim == 13) ? &indices : (indexed ? &guestIndices : nullptr);
+            if (list)
+            {
+                uint32_t cut = 0xFFFFFFFFu;
+                minIndex = UINT32_MAX;
+                maxIndex = 0;
+                for (uint32_t v : *list)
+                    if (v != cut)
+                    {
+                        minIndex = std::min(minIndex, v);
+                        maxIndex = std::max(maxIndex, v);
+                    }
+                if (minIndex == UINT32_MAX)
+                    return;
+            }
+        }
+        int32_t indexOffset = int32_t(regs[REG_VGT_INDX_OFFSET]);
+        int64_t firstVertex = int64_t(minIndex) + indexOffset;
+        if (firstVertex < 0)
+            firstVertex = 0;
+        uint32_t vertexCount = maxIndex - minIndex + 1;
+
+        // Vertex buffers (copied with endian swap; shared between draws of the frame).
+        ScopedTimer vertexTimer(3);
+        D3D12_VERTEX_BUFFER_VIEW vbs[16] = {};
+        const uint8_t* vbGuest[16] = {}; // guest (big-endian) source of each slot, from its first vertex
+        uint32_t vbEndian[16] = {};
+        uint64_t vbHash[16] = {};
+        bool vbDynamic[16] = {}; // source data lives in this frame's upload ring (changes every frame)
+        for (size_t i = 0; i < slotConstants.size(); i++)
+        {
+            const uint32_t* vf = &regs[REG_FETCH + slotConstants[i] * 2];
+            uint32_t address = vf[0] & ~3u;
+            uint32_t total = ((vf[1] >> 2) & 0xFFFFFF) * 4;
+            uint32_t endian = vf[1] & 3;
+            uint32_t stride = std::max<uint32_t>(slotStrides[i], 4);
+            uint64_t start = uint64_t(firstVertex) * stride;
+            if (start >= total)
+                return;
+            if (s_logFrame)
+            {
+                const uint8_t* v0 = detail::Physical(address) + start;
+                char hex[200] = {};
+                for (uint32_t k = 0; k < std::min<uint32_t>(stride, 64) / 4; k++)
+                {
+                    uint32_t w;
+                    memcpy(&w, v0 + k * 4, 4);
+                    snprintf(hex + strlen(hex), sizeof(hex) - strlen(hex), "%08X ", __builtin_bswap32(w));
+                }
+                DLOG("[draw]   vb%zu const=%u endian=%u v0: %s", i, slotConstants[i], endian, hex);
+            }
+            uint64_t bytes = std::min<uint64_t>(uint64_t(vertexCount) * stride, total - start);
+            if (!bytes || bytes > (64u << 20) || (address & 0x1FFFFFFF) + start + bytes > 0x20000000)
+                return;
+            // Buffers up to 16 MB are copied whole once per frame and shared by all draws using
+            // them (models share large buffers at different offsets).
+            if (total <= (16u << 20))
+            {
+                uint64_t wholeKey = (uint64_t(address) << 32) ^ (uint64_t(total) << 2) ^ endian ^ 0x8000000000000000ull;
+                PersistentBuffer& pb = s_persistent[wholeKey];
+                if (pb.frame != s_frame)
+                {
+                    const uint8_t* srcData = detail::Physical(address);
+                    uint64_t h;
+                    {
+                        ScopedTimer t(6);
+                        h = XXH3_64bits(srcData, total);
+                        s_count[0] += total;
+                    }
+                    // Static (same content as the last sighting) -> persistent; dynamic -> upload ring.
+                    bool dynamicData = !pb.Valid() && (!pb.seen || h != pb.hash);
+                    if (pb.Valid() && (h != pb.hash) && pb.size < total)
+                    {
+                        ReleasePersistent(pb);
+                        dynamicData = true;
+                    }
+                    if (dynamicData)
+                    {
+                        ScopedTimer t(9);
+                        s_count[3] += total;
+                        Alloc w;
+                        if (!UploadAlloc(total, 16, w))
+                            return;
+                        CopySwapped(w.cpu, srcData, total, endian);
+                        pb.tmpCpu = w.cpu;
+                        pb.tmpGpu = w.gpu;
+                        pb.hash = h;
+                        pb.seen = true;
+                    }
+                    else if (!pb.Valid() || h != pb.hash || pb.size < total)
+                    {
+                        ScopedTimer t(9);
+                        s_count[3] += total;
+                        if (!EnsurePersistent(pb, total))
+                            return;
+                        CopySwapped(pb.mapped, srcData, total, endian);
+                        pb.hash = h;
+                    }
+                    pb.frame = s_frame;
+                }
+                D3D12_GPU_VIRTUAL_ADDRESS baseGpu = pb.Valid() ? pb.gpu : pb.tmpGpu;
+                vbs[i] = { baseGpu + start, UINT(bytes), stride };
+                vbGuest[i] = detail::Physical(address) + start;
+                vbEndian[i] = endian;
+                vbHash[i] = pb.hash ^ wholeKey ^ (start * 0x9E3779B97F4A7C15ull);
+                vbDynamic[i] = !pb.Valid();
+                continue;
+            }
+            uint64_t cacheKey = XXH3_64bits_withSeed(&start, 8, (uint64_t(address) << 32) | (bytes << 2) | endian);
+            auto cached = s_vertexCache.find(cacheKey);
+            if (cached != s_vertexCache.end())
+            {
+                vbs[i] = { cached->second, UINT(bytes), stride };
+                vbGuest[i] = detail::Physical(address + uint32_t(start));
+                vbEndian[i] = endian;
+                vbHash[i] = cacheKey ^ s_frame;
+                continue;
+            }
+            Alloc a;
+            if (!UploadAlloc(bytes, 16, a))
+                return;
+            const uint8_t* guest = detail::Physical(address + uint32_t(start));
+            CopySwapped(a.cpu, guest, bytes, endian);
+            s_vertexCache[cacheKey] = a.gpu;
+            vbs[i] = { a.gpu, UINT(bytes), stride };
+            vbGuest[i] = guest;
+            vbEndian[i] = endian;
+            vbHash[i] = XXH3_64bits(guest, bytes) ^ endian;
+        }
+
+        // Converted elements: one float4 stream each, starting at firstVertex like the others.
+        UINT slotCount = UINT(slotConstants.size());
+        thread_local std::vector<uint8_t> convSource; // swapped source of the slot being converted
+        uint32_t convSourceSlot = UINT32_MAX;
+        for (const Conversion& c : conversions)
+        {
+            const D3D12_VERTEX_BUFFER_VIEW& source = vbs[c.sourceSlot];
+            uint32_t available = source.StrideInBytes ? source.SizeInBytes / source.StrideInBytes : 0;
+            uint32_t n = std::min(vertexCount, available);
+            if (!n || !vbGuest[c.sourceSlot])
+                return;
+            uint64_t convKey = vbHash[c.sourceSlot] ^ (uint64_t(c.offset) << 1) ^ (uint64_t(c.format) << 20) ^ (uint64_t(c.isSigned) << 27) ^
+                               (uint64_t(c.integer) << 28) ^ (uint64_t(vertexCount) << 32) ^ (uint64_t(source.StrideInBytes) << 48) ^ 0x5A5A5A5A00000000ull ^
+                               (uint64_t(c.remap) << 8) ^ (uint64_t(uint32_t(c.expAdjust) & 0x3F) << 40);
+            convKey = XXH3_64bits(&convKey, 8);
+            Alloc a;
+            if (vbDynamic[c.sourceSlot])
+            {
+                // Dynamic source: convert into the upload ring (shared by this frame's draws). A
+                // committed buffer per frame cost ~1 ms each and piled up thousands of them.
+                auto hit = s_vertexCache.find(convKey);
+                if (hit != s_vertexCache.end())
+                {
+                    layout[c.element].InputSlot = slotCount;
+                    vbs[slotCount++] = { hit->second, UINT(vertexCount * 16), 16 };
+                    continue;
+                }
+                if (!UploadAlloc(uint64_t(vertexCount) * 16, 16, a))
+                    return;
+                s_vertexCache[convKey] = a.gpu;
+            }
+            else
+            {
+                PersistentBuffer& cb = s_persistent[convKey];
+                if (cb.Valid() && cb.hash == convKey)
+                {
+                    layout[c.element].InputSlot = slotCount;
+                    vbs[slotCount++] = { cb.gpu, UINT(vertexCount * 16), 16 };
+                    cb.frame = s_frame;
+                    continue;
+                }
+                if (!EnsurePersistent(cb, uint64_t(vertexCount) * 16))
+                    return;
+                cb.hash = convKey;
+                cb.frame = s_frame;
+                a = { cb.mapped, cb.gpu, 0 };
+            }
+            // Decoded from a swapped copy of the guest source in cached memory; `a` (upload heap,
+            // write-combined) is only written, never read back.
+            ScopedTimer convTimer(7);
+            if (convSourceSlot != c.sourceSlot)
+            {
+                convSource.resize(source.SizeInBytes);
+                CopySwapped(convSource.data(), vbGuest[c.sourceSlot], source.SizeInBytes, vbEndian[c.sourceSlot]);
+                convSourceSlot = c.sourceSlot;
+            }
+            const uint8_t* src = convSource.data();
+            uint32_t elementBytes = VertexElementBytes(c.format);
+            s_count[1] += n;
+            uint32_t v = 0;
+            for (; v < n; v++)
+            {
+                size_t at = size_t(v) * source.StrideInBytes + c.offset;
+                if (at + elementBytes > source.SizeInBytes)
+                    break;
+                float o[4] = {};
+                DecodeVertexElement(src + at, c.format, c.isSigned, c.integer, o);
+                if (c.expAdjust)
+                {
+                    float scale = std::ldexp(1.0f, c.expAdjust);
+                    for (int k = 0; k < 4; k++)
+                        o[k] *= scale;
+                }
+                if (c.remap != 0x688)
+                {
+                    float d[4] = { o[0], o[1], o[2], o[3] };
+                    for (int k = 0; k < 4; k++)
+                    {
+                        uint32_t r = (c.remap >> (3 * k)) & 7;
+                        o[k] = r < 4 ? d[r] : (r == 5 ? 1.0f : 0.0f);
+                    }
+                }
+                memcpy(a.cpu + size_t(v) * 16, o, 16);
+            }
+            if (v < vertexCount)
+                memset(a.cpu + size_t(v) * 16, 0, size_t(vertexCount - v) * 16);
+            layout[c.element].InputSlot = slotCount;
+            vbs[slotCount++] = { a.gpu, UINT(vertexCount * 16), 16 };
+        }
+
+        bool converted = prim == 5 || prim == 13;
+
+        // Pipeline.
+        PipelineKey key = {};
+        key.vs = vs.dxil.get();
+        key.ps = ps.dxil.get();
+        key.blend = regs[REG_RB_BLENDCONTROL0];
+        key.colorMask = color ? regs[REG_RB_COLOR_MASK] & 0xF : 0;
+        key.depthControl = depth ? depthControl : 0;
+        key.topology = uint32_t(topologyType);
+        key.rtFormat = color ? uint32_t(color->format) : 0;
+        key.dsFormat = depth ? uint32_t(depth->format) : 0;
+        bool reset = (regs[REG_PA_SU_SC_MODE_CNTL] >> 21) & 1;
+        key.cutIndex = ((prim == 6 || prim == 3) && reset && indexed) ? 2 : 0; // indices are always 32-bit here
+        {
+            uint32_t mode = regs[REG_PA_SU_SC_MODE_CNTL];
+            bool polygonal = prim == 4 || prim == 5 || prim == 6 || prim == 13;
+            if (polygonal)
+            {
+                if ((mode & 3) == 3)
+                    return; // both faces culled
+                key.raster = (mode & 3) | (((mode >> 2) & 1) << 2);
+            }
+        }
+        key.layoutHash = uint32_t(XXH3_64bits(layout.data(), layout.size() * sizeof(D3D12_INPUT_ELEMENT_DESC)));
+        for (auto& e : layout)
+            key.layoutHash ^= uint32_t(XXH3_64bits(e.SemanticName, strlen(e.SemanticName)));
+        ID3D12PipelineState* pso;
+        {
+            ScopedTimer t(4);
+            pso = GetPipeline(vs, ps, layout, key, rectList, topologyType);
+        }
+        if (!pso)
+        {
+            DLOG("[draw]   skipped: pipeline");
+            s_stats.noPipeline++;
+            return;
+        }
+
+        // Constants.
+        Alloc vsc, psc, shared;
+        if (!UploadAlloc(4096, 256, vsc) || !UploadAlloc(4096, 256, psc) || !UploadAlloc(512, 256, shared))
+            return;
+        memcpy(vsc.cpu, &regs[REG_VS_CONST], 256 * 16);
+        memcpy(psc.cpu, &regs[REG_PS_CONST], 256 * 16);
+        uint32_t* sc = reinterpret_cast<uint32_t*>(shared.cpu);
+        memset(sc, 0, 512);
+        uint32_t samplerMask = vs.samplerMask | ps.samplerMask;
+        for (uint32_t slot = 0; slot < 16; slot++)
+        {
+            sc[16 + slot] = 1;
+            sc[32 + slot] = 2;
+            if (!(samplerMask & (1u << slot)))
+                continue;
+            uint32_t dimension;
+            uint32_t srv;
+            {
+                ScopedTimer t(2);
+                srv = GetTexture(regs, slot, dimension);
+            }
+            if (s_logFrame)
+            {
+                const uint32_t* f = &regs[REG_FETCH + slot * 6];
+                DLOG("[draw]   tex%u: srv=%u fmt=%u %ux%u dim=%u tiled=%u endian=%u base=%08X pitch=%u swz=%03X clamp=%u/%u",
+                     slot, srv, f[1] & 0x3F, (f[2] & 0x1FFF) + 1, ((f[2] >> 13) & 0x1FFF) + 1, (f[5] >> 9) & 3, f[0] >> 31,
+                     (f[1] >> 6) & 3, (f[1] >> 12) << 12, ((f[0] >> 22) & 0x1FF) << 5, (f[3] >> 1) & 0xFFF, (f[0] >> 10) & 7, (f[0] >> 13) & 7);
+            }
+            uint32_t dimIndex = dimension == 2 ? 1 : (dimension == 3 ? 2 : 0);
+            sc[0 * 16 + slot] = dimIndex == 0 ? srv : 0;
+            sc[1 * 16 + slot] = dimIndex == 1 ? srv : 1;
+            sc[2 * 16 + slot] = dimIndex == 2 ? srv : 2;
+            sc[48 + slot] = GetSampler(regs, slot);
+        }
+        sc[64] = (regs[REG_BOOL] & 0xFFFF) | ((regs[REG_BOOL + 4] & 0xFFFF) << 16); // g_Booleans
+        sc[65] = 0;                                                                  // g_SwappedTexcoords
+        // Fuzzy alpha test (as Xenia use_fuzzy_alpha_epsilon): the title compares exactly and host
+        // results land a hair below the reference, punching random holes (noise) in surfaces.
+        float alphaThreshold = alphaRef - 1.0f / 255.0f;
+        memcpy(&sc[68], &alphaThreshold, 4);                                         // g_AlphaThreshold
+        // Viewport transform (see shader_compiler.cpp: oPos.xyz = oPos.xyz * g_NdcScale + g_NdcOffset * oPos.w).
+        RenderTarget* target = color ? color : depth;
+        float W = float(target->width), H = float(target->height);
+        uint32_t vte = regs[REG_PA_CL_VTE_CNTL];
+        float xs = (vte & 1) ? F(regs, REG_PA_CL_VPORT_XSCALE) : 1.0f;
+        float xo = (vte & 2) ? F(regs, REG_PA_CL_VPORT_XOFFSET) : 0.0f;
+        float ys = (vte & 4) ? F(regs, REG_PA_CL_VPORT_YSCALE) : 1.0f;
+        float yo = (vte & 8) ? F(regs, REG_PA_CL_VPORT_YOFFSET) : 0.0f;
+        float zs = (vte & 16) ? F(regs, REG_PA_CL_VPORT_ZSCALE) : 1.0f;
+        float zo = (vte & 32) ? F(regs, REG_PA_CL_VPORT_ZOFFSET) : 0.0f;
+        uint32_t modeCntl = regs[REG_PA_SU_SC_MODE_CNTL];
+        uint32_t windowOffset = regs[REG_PA_SC_WINDOW_OFFSET];
+        int32_t wox = int32_t(windowOffset << 17) >> 17, woy = int32_t((windowOffset >> 16) << 17) >> 17;
+        if ((modeCntl >> 16) & 1)
+        {
+            xo += float(wox);
+            yo += float(woy);
+        }
+        if ((regs[REG_PA_SU_VTX_CNTL] & 1) == 0) // D3D9 pixel centers
+        {
+            xo += 0.5f;
+            yo += 0.5f;
+        }
+        xs *= float(sampleScaleX);
+        xo *= float(sampleScaleX);
+        ys *= float(sampleScaleY);
+        yo *= float(sampleScaleY);
+        DLOG("[draw]   target %ux%u vport xs=%g xo=%g ys=%g yo=%g zs=%g zo=%g c0=(%g %g %g %g) inputs=%zu",
+             target->width, target->height, xs, xo, ys, yo, zs, zo, F(regs, REG_VS_CONST), F(regs, REG_VS_CONST + 1), F(regs, REG_VS_CONST + 2), F(regs, REG_VS_CONST + 3), inputs.size());
+        DLOG("[draw]   ps c254=(%g %g %g %g) c255=(%g %g %g %g) b=%08X", F(regs, REG_VS_CONST + 1024 + 1016), F(regs, REG_VS_CONST + 1024 + 1017), F(regs, REG_VS_CONST + 1024 + 1018), F(regs, REG_VS_CONST + 1024 + 1019),
+             F(regs, REG_VS_CONST + 1024 + 1020), F(regs, REG_VS_CONST + 1024 + 1021), F(regs, REG_VS_CONST + 1024 + 1022), F(regs, REG_VS_CONST + 1024 + 1023), sc[64]);
+        for (size_t i = 0; i < inputs.size() && s_logFrame; i++)
+            DLOG("[draw]   input %s%u @%u fetch const=%u off=%u stride=%u fmt=%u signed=%d int=%d remap=%03X exp=%d", kSemantics[std::min<uint32_t>(inputs[i].usage, 13)],
+                 inputs[i].usageIndex, inputs[i].address, fetches[i].constant, fetches[i].offset, fetches[i].stride, fetches[i].format, fetches[i].isSigned, fetches[i].integer,
+                 fetches[i].remap, fetches[i].expAdjust);
+        float ndc[8] = { 2.0f * xs / W, -2.0f * ys / H, zs, 0.0f, 2.0f * xo / W - 1.0f, 1.0f - 2.0f * yo / H, zo, 0.0f };
+        memcpy(&sc[72], ndc, sizeof(ndc));
+        // g_PixelScale (c20): host targets use the EDRAM sample grid; pixel positions handed to
+        // the shader (param gen) are in guest pixels.
+        float pixelScale[4] = { 1.0f / float(sampleScaleX), 1.0f / float(sampleScaleY), 0.0f, 0.0f };
+        memcpy(&sc[80], pixelScale, sizeof(pixelScale));
+
+        // Bind and draw.
+        D3D12_CPU_DESCRIPTOR_HANDLE rtv, dsv;
+        if (color)
+        {
+            Transition(color->resource.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+            rtv = CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, color->view);
+        }
+        if (depth)
+        {
+            Transition(depth->resource.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            dsv = CpuHandle(s_dsvHeap.Get(), s_dsvIncrement, depth->view);
+        }
+        s_list->OMSetRenderTargets(color ? 1 : 0, color ? &rtv : nullptr, FALSE, depth ? &dsv : nullptr);
+        D3D12_VIEWPORT viewport = { 0, 0, W, H, 0.0f, 1.0f };
+        s_list->RSSetViewports(1, &viewport);
+        uint32_t tl = regs[REG_PA_SC_WINDOW_SCISSOR_TL], br = regs[REG_PA_SC_WINDOW_SCISSOR_BR];
+        D3D12_RECT scissor = { LONG(tl & 0x3FFF), LONG((tl >> 16) & 0x3FFF), LONG(br & 0x3FFF), LONG((br >> 16) & 0x3FFF) };
+        if (!(tl >> 31)) // window offset applies to the scissor too
+        {
+            scissor.left += wox; scissor.right += wox; scissor.top += woy; scissor.bottom += woy;
+        }
+        scissor.left *= LONG(sampleScaleX);
+        scissor.right *= LONG(sampleScaleX);
+        scissor.top *= LONG(sampleScaleY);
+        scissor.bottom *= LONG(sampleScaleY);
+        scissor.left = std::max<LONG>(scissor.left, 0);
+        scissor.top = std::max<LONG>(scissor.top, 0);
+        scissor.right = std::min<LONG>(scissor.right, LONG(W));
+        scissor.bottom = std::min<LONG>(scissor.bottom, LONG(H));
+        if (scissor.right <= scissor.left || scissor.bottom <= scissor.top)
+            return;
+        s_list->RSSetScissorRects(1, &scissor);
+        float blendFactor[4] = { F(regs, REG_RB_BLEND_RED), F(regs, REG_RB_BLEND_RED + 1), F(regs, REG_RB_BLEND_RED + 2), F(regs, REG_RB_BLEND_RED + 3) };
+        s_list->OMSetBlendFactor(blendFactor);
+        s_list->OMSetStencilRef((regs[0x210D] & 0xFF));
+        s_list->SetPipelineState(pso);
+        s_list->SetGraphicsRootConstantBufferView(0, vsc.gpu);
+        s_list->SetGraphicsRootConstantBufferView(1, psc.gpu);
+        s_list->SetGraphicsRootConstantBufferView(2, shared.gpu);
+        D3D12_GPU_DESCRIPTOR_HANDLE srvBase = s_srvHeap->GetGPUDescriptorHandleForHeapStart();
+        s_list->SetGraphicsRootDescriptorTable(3, srvBase);
+        s_list->SetGraphicsRootDescriptorTable(4, srvBase);
+        s_list->SetGraphicsRootDescriptorTable(5, srvBase);
+        s_list->SetGraphicsRootDescriptorTable(6, s_samplerHeap->GetGPUDescriptorHandleForHeapStart());
+        s_list->IASetPrimitiveTopology(topology);
+        s_list->IASetVertexBuffers(0, slotCount, vbs);
+        // Vertex buffers start at absolute vertex firstVertex = minIndex + offset.
+        int32_t baseVertex = int32_t(int64_t(indexOffset) - firstVertex);
+        if (converted || indexed)
+        {
+            const std::vector<uint32_t>& list = converted ? indices : guestIndices;
+            if (list.empty())
+                return;
+            Alloc ia;
+            if (!UploadAlloc(list.size() * 4, 16, ia))
+                return;
+            memcpy(ia.cpu, list.data(), list.size() * 4);
+            D3D12_INDEX_BUFFER_VIEW ibv = { ia.gpu, UINT(list.size() * 4), DXGI_FORMAT_R32_UINT };
+            s_list->IASetIndexBuffer(&ibv);
+            s_list->DrawIndexedInstanced(UINT(list.size()), 1, 0, baseVertex, 0);
+        }
+        else
+            s_list->DrawInstanced(count, 1, 0, 0); // firstVertex == offset for auto-indexed draws
+        s_stats.drawn++;
+        static const uint32_t flushEvery = getenv("BAKUGAN_NATIVE_FLUSH") ? uint32_t(atoi(getenv("BAKUGAN_NATIVE_FLUSH"))) : 128u;
+        if (flushEvery && ++s_drawsSinceFlush >= flushEvery)
+            FlushMidFrame();
+    }
+
+    void Resolve(const uint32_t* regs)
+    {
+        if (!Initialize())
+            return;
+        BeginFrame();
+        uint32_t copyControl = regs[REG_RB_COPY_CONTROL];
+        uint32_t surfaceInfo = regs[REG_RB_SURFACE_INFO];
+        uint32_t pitch = surfaceInfo & 0x3FFF;
+        // EDRAM sample grid: a 4xMSAA surface has 2 samples per pixel horizontally, so a P-pixel
+        // 4x surface and a 2P-pixel 2x/1x surface at the same base share memory column for column
+        // (the title renders its 3D scene 560 px wide at 4x and resolves it as 1120 px at 2x).
+        // Host targets are allocated in sample columns so both views are the same texture.
+        uint32_t sampleScaleX = ((surfaceInfo >> 16) & 3) == 2 ? 2 : 1;
+        uint32_t sampleScaleY = ((surfaceInfo >> 16) & 3) >= 1 ? 2 : 1;
+        pitch *= sampleScaleX;
+        uint32_t source = copyControl & 7;
+        uint32_t command = (copyControl >> 20) & 3;
+        RenderTarget* color = nullptr;
+        if (source < 4)
+        {
+            static const uint32_t kColorInfo[4] = { REG_RB_COLOR_INFO, REG_RB_COLOR1_INFO, REG_RB_COLOR2_INFO, REG_RB_COLOR3_INFO };
+            uint32_t ci = regs[kColorInfo[source]];
+            uint32_t base = ci & 0x7FF;
+            // Prefer the target last drawn at this base (format/pitch reinterpretation).
+            auto last = s_lastByBase.find(base);
+            if (last != s_lastByBase.end() && last->second->width == std::min<uint32_t>(pitch, 4096))
+                color = last->second;
+            else
+                color = GetTarget(base, pitch, ColorTargetFormat((ci >> 16) & 0xF), false);
+        }
+        uint32_t msaa = (surfaceInfo >> 16) & 3;
+        uint32_t sx = msaa == 2 ? 2 : 1, sy = msaa >= 1 ? 2 : 1;
+        uint32_t destBase = regs[REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF;
+        uint32_t destPitch = regs[REG_RB_COPY_DEST_PITCH] & 0x3FFF;
+        uint32_t destHeight = (regs[REG_RB_COPY_DEST_PITCH] >> 16) & 0x3FFF;
+        RenderTarget* sourceTarget = color;
+        if (source == 4)
+            sourceTarget = GetTarget(regs[REG_RB_DEPTH_INFO] & 0x7FF, pitch, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, true);
+        DLOG("[draw] RESOLVE src=%u target=%s %ux%u fmt=%u dest=%08X %ux%u destinfo=%08X copyctl=%08X surface=%08X scale=%ux%u",
+             source, sourceTarget ? "yes" : "no", sourceTarget ? sourceTarget->width : 0, sourceTarget ? sourceTarget->height : 0,
+             sourceTarget ? uint32_t(sourceTarget->format) : 0, destBase, destPitch, destHeight, regs[REG_RB_COPY_DEST_INFO], copyControl, surfaceInfo, sx, sy);
+        if (sourceTarget && command != 3 && destBase && destPitch && destHeight)
+        {
+            bool depthSource = sourceTarget->depth;
+            DXGI_FORMAT destFormat = depthSource ? DXGI_FORMAT_R32_FLOAT : sourceTarget->format;
+            uint32_t w = std::min(destPitch, sourceTarget->width / sx), h = std::min(destHeight, sourceTarget->height / sy);
+            bool blit = depthSource || sx != 1 || sy != 1;
+            auto& slot = s_resolved[destBase];
+            if (!slot || slot->width != w || slot->height != h || slot->format != destFormat)
+            {
+                if (slot)
+                    s_retired.push_back(slot->resource);
+                slot = std::make_unique<Resolved>();
+                D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
+                D3D12_RESOURCE_DESC rd = {};
+                rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                rd.Width = w;
+                rd.Height = h;
+                rd.DepthOrArraySize = 1;
+                rd.MipLevels = 1;
+                rd.Format = destFormat;
+                rd.SampleDesc.Count = 1;
+                rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+                if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&slot->resource))) ||
+                    s_rtvNext >= kRtvHeapSize)
+                {
+                    slot.reset();
+                    return;
+                }
+                s_states[slot->resource.Get()] = D3D12_RESOURCE_STATE_COPY_DEST;
+                slot->width = w;
+                slot->height = h;
+                slot->format = destFormat;
+                slot->rtv = s_rtvNext++;
+                s_device->CreateRenderTargetView(slot->resource.Get(), nullptr, CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, slot->rtv));
+            }
+            slot->swapRB = !depthSource && ((regs[REG_RB_COPY_DEST_INFO] >> 24) & 1);
+            slot->memHash = ResolvedMemoryHash(destBase, w, h);
+            slot->checkedFrame = s_frame; // memory checked from the next frame on
+            static const char* depthConst = getenv("BAKUGAN_NATIVE_DEPTH_CONST"); // diagnostics
+            if (depthSource && depthConst)
+            {
+                float v = float(atof(depthConst));
+                float value[4] = { v, v, v, v };
+                Transition(slot->resource.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+                s_list->ClearRenderTargetView(CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, slot->rtv), value, 0, nullptr);
+            }
+            else if (!blit)
+            {
+                Transition(sourceTarget->resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
+                Transition(slot->resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST);
+                D3D12_TEXTURE_COPY_LOCATION dst = {};
+                dst.pResource = slot->resource.Get();
+                dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                D3D12_TEXTURE_COPY_LOCATION src = {};
+                src.pResource = sourceTarget->resource.Get();
+                src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                D3D12_BOX box = { 0, 0, 0, w, h, 1 };
+                s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+                s_stats.resolves++;
+            }
+            else if (ID3D12PipelineState* pso = GetBlitPso(destFormat))
+            {
+                if (!sourceTarget->depthSrv && s_srvNext < kSrvHeapSize)
+                {
+                    sourceTarget->depthSrv = s_srvNext++;
+                    D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
+                    sd.Format = depthSource ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS : sourceTarget->format;
+                    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    sd.Texture2D.MipLevels = 1;
+                    s_device->CreateShaderResourceView(sourceTarget->resource.Get(), &sd, CpuHandle(s_srvHeap.Get(), s_srvIncrement, sourceTarget->depthSrv));
+                }
+                if (sourceTarget->depthSrv)
+                {
+                    Transition(sourceTarget->resource.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                    Transition(slot->resource.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    D3D12_CPU_DESCRIPTOR_HANDLE rtv = CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, slot->rtv);
+                    s_list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+                    D3D12_VIEWPORT vp = { 0, 0, float(w), float(h), 0, 1 };
+                    D3D12_RECT sr = { 0, 0, LONG(w), LONG(h) };
+                    s_list->RSSetViewports(1, &vp);
+                    s_list->RSSetScissorRects(1, &sr);
+                    s_list->SetGraphicsRootSignature(s_blitRoot.Get());
+                    s_list->SetPipelineState(pso);
+                    D3D12_GPU_DESCRIPTOR_HANDLE h0 = s_srvHeap->GetGPUDescriptorHandleForHeapStart();
+                    h0.ptr += UINT64(sourceTarget->depthSrv) * s_srvIncrement;
+                    s_list->SetGraphicsRootDescriptorTable(0, h0);
+                    UINT scale[2] = { sx, sy };
+                    s_list->SetGraphicsRoot32BitConstants(1, 2, scale, 0);
+                    s_list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    s_list->DrawInstanced(3, 1, 0, 0);
+                    s_list->SetGraphicsRootSignature(s_rootSignature.Get()); // back to the main signature
+                    s_stats.resolves++;
+                }
+            }
+        }
+        // Clears.
+        if (color && ((copyControl >> 8) & 1))
+        {
+            uint32_t c = regs[REG_RB_COLOR_CLEAR];
+            float value[4] = { ((c >> 16) & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f, (c & 0xFF) / 255.0f, ((c >> 24) & 0xFF) / 255.0f };
+            // EDRAM aliasing: every surface placed at the same EDRAM base shares that memory, so
+            // the clear applies to all of them (the title clears through the 3D scene surface and
+            // then draws the UI through a wider surface at the same base).
+            uint32_t base = 0;
+            for (auto& [key, rt] : s_targets)
+                if (rt.get() == color)
+                    base = uint32_t(key & 0x1FFF);
+            for (auto& [key, rt] : s_targets)
+            {
+                if (rt->depth || uint32_t(key & 0x1FFF) != base)
+                    continue;
+                Transition(rt->resource.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+                s_list->ClearRenderTargetView(CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, rt->view), value, 0, nullptr);
+            }
+            s_stats.clears++;
+        }
+        if ((copyControl >> 9) & 1)
+        {
+            RenderTarget* depth = GetTarget(regs[REG_RB_DEPTH_INFO] & 0x7FF, pitch, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, true);
+            if (depth)
+            {
+                uint32_t d = regs[REG_RB_DEPTH_CLEAR];
+                Transition(depth->resource.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE);
+                s_list->ClearDepthStencilView(CpuHandle(s_dsvHeap.Get(), s_dsvIncrement, depth->view),
+                                              D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, float(d >> 8) / 16777215.0f, UINT8(d & 0xFF), 0, nullptr);
+            }
+        }
+    }
+
+    bool Swap(uint32_t frontBuffer, uint32_t width, uint32_t height)
+    {
+        if (!Initialize())
+            return false;
+        BeginFrame();
+        ScopedTimer swapTimer(5);
+        Resolved* front = nullptr;
+        auto it = s_resolved.find(frontBuffer & 0x1FFFFFFF);
+        DLOG("[draw] SWAP front=%08X %ux%u found=%d", frontBuffer, width, height, it != s_resolved.end());
+        if (it != s_resolved.end() && it->second->format == DXGI_FORMAT_R8G8B8A8_UNORM)
+        {
+            front = it->second.get();
+            Transition(front->resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
+        }
+
+        // Diagnostics (BAKUGAN_NATIVE_DUMP_RESOLVES=1 with a logged frame): copy every resolve
+        // texture to the CPU and write it to userdata/resolves/<base>.bmp after the frame.
+        struct ResolveDump { uint32_t base; Resolved* r; ComPtr<ID3D12Resource> buffer; D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp; };
+        std::vector<ResolveDump> dumps;
+        static const bool dumpResolves = getenv("BAKUGAN_NATIVE_DUMP_RESOLVES") != nullptr;
+        if (s_logFrame && dumpResolves)
+        {
+            for (auto& [base, r] : s_resolved)
+            {
+                if (r->format != DXGI_FORMAT_R8G8B8A8_UNORM && r->format != DXGI_FORMAT_R32_FLOAT)
+                    continue;
+                ResolveDump d{ base, r.get() };
+                D3D12_RESOURCE_DESC desc = r->resource->GetDesc();
+                UINT64 total = 0;
+                s_device->GetCopyableFootprints(&desc, 0, 1, 0, &d.fp, nullptr, nullptr, &total);
+                D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_READBACK };
+                D3D12_RESOURCE_DESC bd = {};
+                bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                bd.Width = total;
+                bd.Height = 1;
+                bd.DepthOrArraySize = 1;
+                bd.MipLevels = 1;
+                bd.SampleDesc.Count = 1;
+                bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&d.buffer))))
+                    continue;
+                if (r.get() != front)
+                    Transition(r->resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
+                D3D12_TEXTURE_COPY_LOCATION dst = {};
+                dst.pResource = d.buffer.Get();
+                dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                dst.PlacedFootprint = d.fp;
+                D3D12_TEXTURE_COPY_LOCATION src = {};
+                src.pResource = r->resource.Get();
+                src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+                dumps.push_back(std::move(d));
+            }
+        }
+        s_list->Close();
+        s_listOpen = false;
+        ID3D12CommandList* lists[] = { s_list.Get() };
+        s_queue->ExecuteCommandLists(1, lists);
+        if (front)
+            detail::PresentTexture(front->resource.Get(), std::min(width, front->width), std::min(height, front->height)); // waits for the GPU
+        else
+        {
+            // Nothing resolved to the front buffer: let the caller show memory, after waiting.
+            ComPtr<ID3D12Fence> fence;
+            s_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+            HANDLE e = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            s_queue->Signal(fence.Get(), 1);
+            fence->SetEventOnCompletion(1, e);
+            WaitForSingleObject(e, INFINITE);
+            CloseHandle(e);
+        }
+        if (!dumps.empty())
+        {
+            CreateDirectoryW(L"userdata/resolves", nullptr);
+            for (auto& d : dumps)
+            {
+                uint8_t* data = nullptr;
+                if (FAILED(d.buffer->Map(0, nullptr, reinterpret_cast<void**>(&data))))
+                    continue;
+                uint32_t w = d.fp.Footprint.Width, h = d.fp.Footprint.Height, rowPitch = d.fp.Footprint.RowPitch;
+                bool depth = d.r->format == DXGI_FORMAT_R32_FLOAT;
+                std::vector<uint8_t> bmp(54 + size_t(w) * h * 4);
+                auto put32 = [&](size_t o, uint32_t v) { memcpy(&bmp[o], &v, 4); };
+                bmp[0] = 'B'; bmp[1] = 'M';
+                put32(2, uint32_t(bmp.size())); put32(10, 54); put32(14, 40); put32(18, w); put32(22, uint32_t(-int32_t(h)));
+                bmp[26] = 1; bmp[28] = 32; put32(34, w * h * 4);
+                float lo = 1e30f, hi = -1e30f;
+                if (depth)
+                    for (uint32_t y = 0; y < h; y++)
+                        for (uint32_t x = 0; x < w; x++)
+                        {
+                            float v; memcpy(&v, data + size_t(y) * rowPitch + x * 4, 4);
+                            lo = std::min(lo, v); hi = std::max(hi, v);
+                        }
+                for (uint32_t y = 0; y < h; y++)
+                    for (uint32_t x = 0; x < w; x++)
+                    {
+                        const uint8_t* px = data + size_t(y) * rowPitch + x * 4;
+                        uint8_t* o = &bmp[54 + (size_t(y) * w + x) * 4];
+                        if (depth)
+                        {
+                            float v; memcpy(&v, px, 4);
+                            uint8_t g = uint8_t(hi > lo ? (v - lo) / (hi - lo) * 255.0f : 0);
+                            o[0] = o[1] = o[2] = g; o[3] = 255;
+                        }
+                        else
+                        {
+                            o[0] = px[2]; o[1] = px[1]; o[2] = px[0]; o[3] = 255; // BGRA
+                        }
+                    }
+                d.buffer->Unmap(0, nullptr);
+                char name[64];
+                snprintf(name, sizeof(name), "userdata/resolves/%08X_%ux%u%s.bmp", d.base, w, h, depth ? "_depth" : "");
+                if (FILE* f = fopen(name, "wb"))
+                {
+                    fwrite(bmp.data(), 1, bmp.size(), f);
+                    fclose(f);
+                }
+                LOGI("[native] dumped resolve %08X %ux%u%s (depth range %g..%g)", d.base, w, h, d.r->swapRB ? " swapRB" : "", depth ? lo : 0.0f, depth ? hi : 0.0f);
+            }
+        }
+        s_uploadCursor = 0;
+        s_vertexCache.clear();
+        // Drop buffers unused for 600 frames. Every 60 frames (small batches), and the GPU
+        // resources are released on a helper thread: destroying hundreds of committed buffers at
+        // once on this thread stalled the game for 1-2 s every ~20 s (music and voices too).
+        if ((s_frame % 60) == 59)
+        {
+            LARGE_INTEGER t0, t1, f;
+            QueryPerformanceCounter(&t0);
+            std::vector<ComPtr<ID3D12Resource>> dead;
+            size_t erased = 0;
+            for (auto it = s_persistent.begin(); it != s_persistent.end();)
+            {
+                if (s_frame - it->second.frame > 600)
+                {
+                    ReleasePersistent(it->second, &dead);
+                    it = s_persistent.erase(it);
+                    erased++;
+                }
+                else
+                    ++it;
+            }
+            size_t resources = dead.size();
+            if (!dead.empty())
+                std::thread([list = std::move(dead)]() mutable { list.clear(); }).detach();
+            QueryPerformanceCounter(&t1);
+            QueryPerformanceFrequency(&f);
+            double ms = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
+            if (ms > 20 || (s_frame % 1800) == 1799)
+                LOGI("[gpu] buffer cache: %zu entries, dropped %zu (%zu GPU buffers) in %.1f ms, %zu slabs (%zu MB)", s_persistent.size(), erased,
+                     resources, ms, s_slabs.size(), size_t(s_slabs.size() * (kSlabSize >> 20)));
+        }
+        SlabEndFrame(); // the frame ended with a GPU wait: blocks freed during it are reusable now
+        s_frame++;
+        s_logFrame = s_frame >= s_logFrom && s_frame <= s_logTo;
+        if (s_logAtSeconds >= 0 && (GetTickCount64() - s_startTick) / 1000.0 >= s_logAtSeconds)
+        {
+            s_logFrame = true;
+            s_logAtSeconds = -1.0;
+        }
+        // F9 (while the game window has focus): log every draw of the next frame.
+        static bool f9Down = false;
+        bool f9 = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+        if (f9 && !f9Down)
+        {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+            if (pid == GetCurrentProcessId())
+                s_logFrame = true;
+        }
+        f9Down = f9;
+        if (s_logFrame)
+            LOGI("[draw] ===== frame %llu =====", (unsigned long long)s_frame);
+        if ((s_frame % 30) == 0)
+        {
+            LOGI("[gpu] native time over 30 frames (ms): draw %.1f (shaders %.1f, textures %.1f, vertices %.1f, pipeline %.1f), swap %.1f",
+                 s_time[0], s_time[1], s_time[2], s_time[3], s_time[4], s_time[5]);
+            LOGI("[gpu]   detail: vb hash %.1f ms (%.1f MB), conversions %.1f ms (%llu verts), indices %.1f ms (%llu), vb copy %.1f ms (%.1f MB), buffers created %llu",
+                 s_time[6], double(s_count[0]) / 1048576.0, s_time[7], (unsigned long long)s_count[1], s_time[8], (unsigned long long)s_count[2], s_time[9], double(s_count[3]) / 1048576.0, (unsigned long long)s_buffersCreated);
+            s_buffersCreated = 0;
+            memset(s_time, 0, sizeof(s_time));
+            memset(s_count, 0, sizeof(s_count));
+        }
+        if ((s_frame % 300) == 0)
+            PipelineLibrarySave();
+        if ((s_frame % 300) == 0)
+            LOGI("[gpu] native frame %llu: draws %llu, drawn %llu, no shader %llu, no target %llu, no pipeline %llu, resolves %llu, clears %llu, textures %llu, uploads %llu",
+                 (unsigned long long)s_frame, (unsigned long long)s_stats.draws, (unsigned long long)s_stats.drawn, (unsigned long long)s_stats.noShader,
+                 (unsigned long long)s_stats.noTarget, (unsigned long long)s_stats.noPipeline, (unsigned long long)s_stats.resolves,
+                 (unsigned long long)s_stats.clears, (unsigned long long)s_stats.textures, (unsigned long long)s_stats.uploads);
+        return front != nullptr;
+    }
+}

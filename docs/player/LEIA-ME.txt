@@ -1,0 +1,79 @@
+BAKUGAN: BATTLE BRAWLERS - RECOMPILAÇÃO PARA PC (versão de teste)
+=================================================================
+
+Esta é uma versão nativa para Windows do jogo de Xbox 360, feita por recompilação estática.
+Ela NÃO inclui os arquivos do jogo: você precisa da sua própria cópia (ISO) de
+"Bakugan: Battle Brawlers" para Xbox 360, versão americana (USA).
+
+Esta é uma versão de TESTE. Podem existir travamentos e erros gráficos, principalmente no modo
+história. Seus relatos são o que vai ajudar a corrigir - veja "Como relatar um problema" abaixo.
+
+
+REQUISITOS
+----------
+- Windows 10 (versão 1803 ou mais nova) ou Windows 11, 64 bits
+- Placa de vídeo com DirectX 12 (driver atualizado)
+- Processador com AVX (praticamente qualquer um de 2011 em diante)
+- ~3,5 GB livres para os arquivos do jogo
+- Controle de Xbox (ou outro controle XInput). O teclado ainda NÃO controla o jogo.
+  Controle de PlayStation/Switch: use o Steam Input ou o DS4Windows para ele aparecer como
+  controle de Xbox.
+
+
+INSTALAÇÃO
+----------
+1. Extraia este pacote inteiro numa pasta (ex.: C:\Jogos\BakuganRecomp).
+2. Abra o Bakugan.exe.
+3. Na primeira vez ele pede a ISO do jogo: clique em OK, escolha o arquivo .iso e aguarde a
+   extração (~1 minuto). Os arquivos vão para a pasta "game" ao lado do Bakugan.exe.
+   (Se preferir, extraia a ISO você mesmo para essa pasta "game"; ela deve conter o default.xex.)
+4. Depois disso, é só abrir o Bakugan.exe.
+
+Se aparecer um aviso de "versão diferente", sua ISO não é a versão americana para a qual esta
+recomp foi feita; o jogo provavelmente não vai funcionar direito.
+
+
+TECLAS
+------
+- Alt+Enter ou F11 : tela cheia / janela (fica salvo em settings.ini)
+- F12              : marca no log o momento de um problema (veja abaixo)
+- Fechar a janela  : sai do jogo (o jogo salva sozinho nos pontos de salvamento dele)
+
+
+ONDE FICAM AS COISAS
+--------------------
+- game\       arquivos do jogo extraídos da sua ISO
+- userdata\   seus saves  (userdata\content\...\savegame.txt) - faça backup desta pasta!
+- logs\       um log por vez que o jogo foi aberto (guarda os 30 mais recentes)
+- bakugan.log o log da última vez que o jogo foi aberto
+- cache\      shaders já compilados (pode apagar; só deixa a 1ª vez de cada cena mais lenta)
+
+
+COMO RELATAR UM PROBLEMA
+------------------------
+1. Quando acontecer o problema, aperte F12 (isso deixa uma marca no log no momento exato).
+2. Feche o jogo.
+3. Envie:
+   - o arquivo bakugan.log (ou o log daquela sessão, dentro de logs\);
+   - se o jogo fechou sozinho com uma mensagem de erro: o arquivo .dmp indicado na mensagem
+     (fica em logs\, com o mesmo nome do log);
+   - uma descrição: o que você estava fazendo (modo história? qual capítulo/batalha? menu?),
+     o que aconteceu, e se acontece de novo quando você repete;
+   - se possível, uma captura de tela ou vídeo (Win+Shift+S ou Win+Alt+R).
+4. Se o problema for com o save, envie também a pasta userdata\ (ela só tem os seus saves).
+
+O log já traz a configuração do seu PC (Windows, processador, placa de vídeo, controles) e não
+tem dados pessoais além do caminho da pasta onde o jogo está.
+
+
+PROBLEMAS CONHECIDOS
+--------------------
+- Modo história ainda pouco testado do começo ao fim.
+- A 1ª vez que cada cena aparece pode dar uma pequena travada (shaders sendo compilados);
+  da 2ª vez em diante fica mais suave (cache\).
+- Em monitores que não são 16:9 a imagem é esticada.
+- Rede (System Link / online) não funciona.
+
+
+Bakugan é marca registrada de seus respectivos donos. Este projeto não é afiliado à Activision,
+Spin Master ou Sega Toys. Componentes de terceiros: veja THIRD-PARTY-NOTICES.txt.

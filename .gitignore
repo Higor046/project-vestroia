@@ -1,0 +1,44 @@
+# Project Vestroia - only our own source goes into git. NOTHING from the game disc and nothing
+# generated from it (recompiled code, translated shaders, decrypted images) may be committed.
+# tools/scripts/check_repo.ps1 enforces this before every push.
+
+# --- game files and anything derived from them ---
+/game/
+/game.partial/
+/ppc/
+/shaders_pc/
+/config/image.bin
+/config/*.bak
+/config/recomp.log
+/runtime/kernel/stubs.gen.cpp
+/runtime/hooks/d3d_trace_gen.cpp
+*.xex
+*.iso
+*.arc
+*.past
+*.pam
+
+# --- build outputs, packages, runs ---
+/build/
+/build_*/
+/dist/
+/test_runs/
+/logs/
+*.log
+*.dmp
+settings.ini
+
+# --- player data ---
+/userdata/
+/userdata_*/
+
+# --- downloaded / third-party tool installs (fetched by setup.ps1) ---
+/tools/venv/
+/tools/ffmpeg/
+/tools/extract-xiso/
+/tools/xenia-canary/
+/tools/xexdump/build/
+__pycache__/
+
+# --- local Claude Code settings ---
+/.claude/settings.local.json

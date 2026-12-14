@@ -470,6 +470,21 @@ Pedido do usuário: controles de PS4/PS5 nativos + ícones do PlayStation no lau
   jogador 1; salvas e aplicadas na hora), Marcar um problema no log (= F12), Sair do jogo.
 - `menu::OpenWithin(ms)`: os avisos de "slow frame" e "[xma] no decode request" não contam o tempo em
   pausa. Testado em batalha (abrir/fechar com Esc e F1, página Opções): sem pulo visível, 0 underruns.
+
+## Atualização automática (2026-12-14)
+- Cada build grava o commit em `build\generated\build_info.cpp` (`tools\cmake\build_info.cmake`, roda a cada
+  build e só reescreve se o commit mudou) → `vestroia::BuildCommit()`. Aparece no log do jogo
+  (`build: ..., commit xxxxxxx`), nas Opções do launcher e no `VERSION.txt` do pacote.
+- `launcher\update.cpp`: ao abrir e a cada 15 min (`[launcher] check_updates`, Opções) compara o commit do
+  build com `origin/main`. Checkout do código (launcher em `<repo>\build*\`): `git fetch` com o login do
+  git deste PC (repositório privado), conta os commits que faltam e mostra os títulos num aviso em Início.
+  Pacote: `git ls-remote`, depois a API pública do GitHub (só funciona com o repositório público).
+  git roda sem janela e sem pedir senha (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`), com timeout.
+- "Atualizar agora" → `tools\scripts\update.ps1` num console: espera o launcher fechar e o jogo fechar,
+  `git pull --ff-only --autostash`, submódulos de `third_party` se mudaram, XenonRecomp se
+  `config\*.toml` mudou, `build.cmd`, reabre o launcher. Avisa (sem fazer) se `patches\` ou a extração de
+  shaders mudaram. Teste sem publicar nada: `VESTROIA_UPDATE_TEST_COMMIT=<commit antigo>`.
+
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
 

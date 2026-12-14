@@ -1,0 +1,35 @@
+// Update check: compares the commit this launcher was built from (vestroia::BuildCommit) with the newest
+// commit of main on GitHub.
+//  - Source checkout (launcher built in <repo>\build*\): `git fetch origin main` with the git login of
+//    this PC (the repository is private), then the missing commits and their titles. "Update now" runs
+//    tools\scripts\update.ps1: waits for the launcher to close, pulls, builds, reopens the launcher.
+//  - Package (no checkout): `git ls-remote`, then the public GitHub API; only says a newer version exists.
+// Nothing here ever asks for a password: git runs with prompts disabled and no window.
+// Test: VESTROIA_UPDATE_TEST_COMMIT=<older commit> makes the launcher believe it was built from it.
+#pragma once
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace vestroia::update
+{
+    enum class State { Idle, Checking, UpToDate, Available, Failed };
+    struct Status
+    {
+        State state = State::Idle;
+        std::string remote;               // newest commit on GitHub (short)
+        int behind = -1;                  // commits this build is missing (-1: unknown)
+        std::vector<std::string> changes; // their titles, newest first (source checkout only)
+        std::string error;                // State::Failed
+        uint64_t finishedAt = 0;          // GetTickCount64() when the last check ended (0: never)
+    };
+
+    // Source checkout this launcher was built in, empty for a package.
+    std::filesystem::path RepoRoot();
+    // Starts a check on a background thread (no-op while one is running).
+    void CheckAsync();
+    Status Get();
+    // Source checkout: starts tools\scripts\update.ps1 in its own console; the caller then quits.
+    bool StartUpdate(std::string& error);
+}

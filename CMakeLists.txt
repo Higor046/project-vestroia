@@ -138,11 +138,19 @@ set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
 set(SDL_VULKAN OFF CACHE BOOL "" FORCE)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL SDL EXCLUDE_FROM_ALL)
 
+# Git commit of this build (vestroia::BuildCommit): regenerated on every build, rewritten only when it changes.
+set(BUILD_INFO_CPP ${CMAKE_BINARY_DIR}/generated/build_info.cpp)
+set(BUILD_INFO_CMD ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${BUILD_INFO_CPP} -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/cmake/build_info.cmake)
+execute_process(COMMAND ${BUILD_INFO_CMD})
+add_custom_target(VestroiaBuildInfo COMMAND ${BUILD_INFO_CMD} BYPRODUCTS ${BUILD_INFO_CPP} VERBATIM)
+
 add_library(VestroiaCommon STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/common/common.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/common/gamepad.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/common/iso.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/common/report.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/report.cpp
+    ${BUILD_INFO_CPP})
+add_dependencies(VestroiaCommon VestroiaBuildInfo)
 target_include_directories(VestroiaCommon PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/common)
 target_link_libraries(VestroiaCommon PRIVATE miniz SDL3::SDL3-static)
 target_compile_definitions(VestroiaCommon PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
@@ -156,8 +164,9 @@ target_include_directories(ImGui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 target_compile_definitions(ImGui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_OBSOLETE_FUNCTIONS PRIVATE UNICODE _UNICODE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
 
 enable_language(RC)
-add_executable(ProjectVestroia WIN32 ${CMAKE_CURRENT_SOURCE_DIR}/launcher/main.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/launcher.rc)
-target_link_libraries(ProjectVestroia PRIVATE VestroiaCommon ImGui d3d11 dxgi d3dcompiler comdlg32 shell32 ole32)
+add_executable(ProjectVestroia WIN32 ${CMAKE_CURRENT_SOURCE_DIR}/launcher/main.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/update.cpp
+               ${CMAKE_CURRENT_SOURCE_DIR}/launcher/launcher.rc)
+target_link_libraries(ProjectVestroia PRIVATE VestroiaCommon ImGui d3d11 dxgi d3dcompiler comdlg32 shell32 ole32 winhttp)
 target_compile_definitions(ProjectVestroia PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(ProjectVestroia PRIVATE /EHsc /Z7)
 target_link_options(ProjectVestroia PRIVATE /DEBUG)

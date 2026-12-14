@@ -4,10 +4,12 @@
 //   ProjectVestroia.exe --extract-iso <iso> <dir>   extraction only (setup scripts), exit code 0/1
 //   ProjectVestroia.exe --report <out.txt> <description> [--saves]   builds the report zip, writes its path to out.txt
 //   ProjectVestroia.exe --page <home|install|options|report>   opens on that page
+// Updates: launcher/update.cpp checks GitHub at start and every 15 min (Options: check_updates).
 // Controllers (Xbox, DualShock 4, DualSense...) come through vestroia::pad (SDL3), read only while
 // the launcher window has the focus.
 #include "gamepad.h"
 #include "pad_glyphs.h"
+#include "update.h"
 #include "vestroia.h"
 #include "resource.h"
 
@@ -349,12 +351,113 @@ namespace
         }).detach();
     }
 
+    // ---- updates ----
+    const ImVec4 kNewsBg(1.0f, 0.95f, 0.80f, 1.0f);
+    constexpr uint64_t kUpdateEveryMs = 15 * 60 * 1000;
+
+    std::string BuildLabel()
+    {
+        std::string commit = BuildCommit(), date = BuildCommitDate();
+        if (commit.size() < 7)
+            return T("desconhecida", "unknown");
+        return commit.substr(0, 7) + (date.empty() ? "" : " (" + date + ")");
+    }
+
+    void DoUpdate()
+    {
+        if (update::RepoRoot().empty())
+        {
+            std::wstring url = Widen(std::string(kRepoUrl) + "/commits/main");
+            ShellExecuteW(g_hwnd, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return;
+        }
+        std::string error;
+        if (update::StartUpdate(error))
+            PostQuitMessage(0);
+        else
+        {
+            g_message = std::string(T("Não foi possível iniciar a atualização: ", "Could not start the update: ")) + error;
+            g_messageError = true;
+        }
+    }
+
+    void UpdateButton()
+    {
+        bool repo = !update::RepoRoot().empty();
+        if (Button(repo ? T("Atualizar agora", "Update now") : T("Ver no GitHub", "View on GitHub"), ImVec2(230 * g_dpi, 44 * g_dpi), true))
+            DoUpdate();
+        if (repo)
+            Paragraph(T("O launcher fecha, baixa a versão nova, compila (alguns minutos) e abre de novo. Feche o jogo antes.",
+                        "The launcher closes, downloads the new version, builds it (a few minutes) and reopens. Close the game first."), kMuted);
+    }
+
+    // Home: shown only when GitHub has a newer version.
+    void UpdateBanner()
+    {
+        update::Status u = update::Get();
+        if (u.state != update::State::Available)
+            return;
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, kNewsBg);
+        ImGui::BeginChild("update", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PushFont(g_fontBold, 0.0f);
+        if (u.behind > 0)
+            ImGui::Text(T("Nova versão disponível! (%d %s)", "New version available! (%d %s)"), u.behind,
+                        u.behind == 1 ? T("mudança", "change") : T("mudanças", "changes"));
+        else
+            ImGui::TextUnformatted(T("Nova versão disponível!", "New version available!"));
+        ImGui::PopFont();
+        size_t shown = std::min<size_t>(u.changes.size(), 5);
+        for (size_t i = 0; i < shown; ++i)
+        {
+            ImGui::Bullet();
+            ImGui::SameLine();
+            ImGui::TextWrapped("%s", u.changes[i].c_str());
+        }
+        if (u.changes.size() > shown)
+            ImGui::TextColored(kMuted, T("... e mais %d", "... and %d more"), int(u.changes.size() - shown));
+        ImGui::Spacing();
+        UpdateButton();
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+    }
+
+    // Options: version, last check, "check now".
+    void UpdateStatus()
+    {
+        update::Status u = update::Get();
+        ImGui::TextColored(kMuted, "%s%s", T("Versão: ", "Version: "), BuildLabel().c_str());
+        switch (u.state)
+        {
+        case update::State::Idle:
+            break;
+        case update::State::Checking:
+            ImGui::TextColored(kMuted, "%s", T("Procurando atualizações...", "Checking for updates..."));
+            break;
+        case update::State::UpToDate:
+            ImGui::TextColored(kOk, "%s", T("Você está na versão mais nova.", "You have the newest version."));
+            break;
+        case update::State::Available:
+            ImGui::TextColored(kRed, T("Nova versão disponível: %s", "New version available: %s"), u.remote.c_str());
+            UpdateButton();
+            break;
+        case update::State::Failed:
+            ImGui::TextColored(kMuted, "%s", T("Não foi possível verificar agora (sem internet ou sem acesso ao repositório no GitHub).",
+                                               "Could not check right now (no internet or no access to the GitHub repository)."));
+            ImGui::TextColored(kMuted, "%s", u.error.c_str());
+            break;
+        }
+        if (Button(T("Verificar agora", "Check now"), ImVec2(230 * g_dpi, 0), false, u.state != update::State::Checking))
+            update::CheckAsync();
+    }
+
     // ---- pages ----
     void PageHome()
     {
         Heading(T("Bem-vindo, Brawler!", "Welcome, Brawler!"));
         Paragraph(T("Bakugan: Battle Brawlers (Xbox 360) rodando nativo no PC.", "Bakugan: Battle Brawlers (Xbox 360) running natively on PC."), kMuted);
         ImGui::Spacing();
+        UpdateBanner();
         ImGui::BeginChild("status", ImVec2(0, 185 * g_dpi), ImGuiChildFlags_None);
         ImGui::PushFont(g_fontBold, 0.0f);
         ImGui::TextUnformatted(T("Estado", "Status"));
@@ -520,6 +623,14 @@ namespace
         ImGui::TextUnformatted("Launcher");
         ImGui::PopFont();
         changed |= ImGui::Checkbox(T("Fechar o launcher ao abrir o jogo", "Close the launcher when the game starts"), &g_settings.closeOnPlay);
+        if (ImGui::Checkbox(T("Procurar atualizações automaticamente (ao abrir e a cada 15 min)", "Check for updates automatically (at start and every 15 min)"),
+                            &g_settings.checkUpdates))
+        {
+            changed = true;
+            if (g_settings.checkUpdates)
+                update::CheckAsync();
+        }
+        UpdateStatus();
         if (changed)
             SaveSettings(g_settings);
         ImGui::Spacing();
@@ -801,6 +912,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             g_swapChain->ResizeBuffers(0, g_resizeWidth, g_resizeHeight, DXGI_FORMAT_UNKNOWN, 0);
             g_resizeWidth = g_resizeHeight = 0;
             CreateRenderTarget();
+        }
+        if (g_settings.checkUpdates)
+        {
+            update::Status u = update::Get();
+            if (u.state == update::State::Idle || (u.state != update::State::Checking && GetTickCount64() - u.finishedAt > kUpdateEveryMs))
+                update::CheckAsync();
+            // Announce once per new remote commit, whatever page is open.
+            static std::string announced;
+            if (u.state == update::State::Available && u.remote != announced)
+            {
+                announced = u.remote;
+                if (g_page != Page::Home)
+                {
+                    g_message = T("Nova versão do Project Vestroia disponível - veja em Início.", "A new Project Vestroia version is available - see Home.");
+                    g_messageError = false;
+                }
+            }
         }
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();

@@ -81,6 +81,7 @@ Set-Content -Path (Join-Path $out "THIRD-PARTY-NOTICES.txt") -Value $text -Encod
 $exe = Get-Item (Join-Path $out "Bakugan.exe")
 @(
     "package: $name",
+    "commit: $(git -C $root rev-parse HEAD 2>$null)",
     "exe built: $($exe.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))",
     "exe sha256: $((Get-FileHash $exe.FullName).Hash)"
 ) | Set-Content -Path (Join-Path $out "VERSION.txt") -Encoding ASCII

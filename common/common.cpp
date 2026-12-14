@@ -110,6 +110,7 @@ namespace vestroia
         s.volume = std::clamp(get(L"audio", L"volume", s.volume), 0, 100);
         s.followFps = get(L"audio", L"follow_fps", s.followFps) != 0;
         s.closeOnPlay = get(L"launcher", L"close_on_play", s.closeOnPlay) != 0;
+        s.checkUpdates = get(L"launcher", L"check_updates", s.checkUpdates) != 0;
         s.icons = std::clamp(get(L"input", L"icons", s.icons), 0, 2);
         s.mergePads = get(L"input", L"merge_pads", s.mergePads) != 0;
         s.language = std::clamp(get(L"general", L"language", 0), 0, 2);
@@ -131,6 +132,7 @@ namespace vestroia
         put(L"audio", L"volume", std::to_wstring(s.volume));
         put(L"audio", L"follow_fps", s.followFps ? L"1" : L"0");
         put(L"launcher", L"close_on_play", s.closeOnPlay ? L"1" : L"0");
+        put(L"launcher", L"check_updates", s.checkUpdates ? L"1" : L"0");
         put(L"input", L"icons", std::to_wstring(s.icons));
         put(L"input", L"merge_pads", s.mergePads ? L"1" : L"0");
         put(L"general", L"language", std::to_wstring(s.language));

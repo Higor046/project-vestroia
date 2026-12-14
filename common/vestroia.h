@@ -32,6 +32,10 @@ namespace vestroia
     // SHA-256 of the default.xex this build was recompiled from (Bakugan: Battle Brawlers, USA).
     constexpr const char* kExpectedXexSha256 = "7F47FF62B744239FB3C1B98BB9CA26AB38B3D33CD148BBA6D14C03739F7AB29B";
     std::string Sha256File(const fs::path& path); // uppercase hex, empty on error
+    // Git commit (40 hex) and its date (YYYY-MM-DD) these executables were built from; "" if unknown.
+    const char* BuildCommit();
+    const char* BuildCommitDate();
+    constexpr const char* kRepoUrl = "https://github.com/Higor046/project-vestroia";
 
     // ---- ISO (XDVDFS) extraction ----
     struct ExtractProgress
@@ -55,6 +59,7 @@ namespace vestroia
         int volume = 100;         // 0..100, master
         bool followFps = true;    // audio follows the video frame rate
         bool closeOnPlay = true;  // launcher closes when the game starts
+        bool checkUpdates = true; // launcher looks for a newer version on GitHub
         int language = 0;         // 0 auto, 1 Portuguese, 2 English
         int icons = 0;            // button icons: 0 auto (controller in use), 1 Xbox, 2 PlayStation
         bool mergePads = true;    // every controller drives player 1 (no double input with DS4Windows)

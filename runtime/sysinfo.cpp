@@ -1,6 +1,7 @@
 // Writes the player's PC configuration at the top of every log, so a log sent by a tester explains
 // itself: OS, CPU, RAM, GPUs/driver, displays, controllers, disk, build. No user or computer names.
 #include "common.h"
+#include "vestroia.h"
 
 #include <cstdio>
 #include <string>
@@ -75,7 +76,8 @@ namespace rt
         if (GetFileAttributesExW(exePath, GetFileExInfoStandard, &fa) && FileTimeToLocalFileTime(&fa.ftLastWriteTime, &local) &&
             FileTimeToSystemTime(&local, &bt))
             snprintf(built, sizeof(built), "%04u-%02u-%02u %02u:%02u", bt.wYear, bt.wMonth, bt.wDay, bt.wHour, bt.wMinute);
-        LOGI("build: %s, renderer: %s", built, renderer);
+        std::string commit = vestroia::BuildCommit();
+        LOGI("build: %s, commit %s, renderer: %s", built, commit.empty() ? "unknown" : commit.substr(0, 7).c_str(), renderer);
         LOGI("os: %s", WindowsVersion().c_str());
 
         SYSTEM_INFO si;

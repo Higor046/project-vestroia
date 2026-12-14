@@ -18,6 +18,7 @@ namespace vestroia::update
         std::mutex g_mutex;
         Status g_status;
         std::atomic<bool> g_running{ false };
+        std::string g_installing; // short commit being installed (package self-update)
 
         bool IsHash(const std::string& s)
         {
@@ -343,6 +344,7 @@ namespace vestroia::update
             std::lock_guard lock(g_mutex);
             if (g_status.state != State::Available || g_status.sha256.empty())
                 return;
+            g_installing = g_status.remote;
             if (g_running.exchange(true))
                 return;
             g_status.state = State::Installing;
@@ -356,7 +358,8 @@ namespace vestroia::update
 
     bool Restart()
     {
-        std::wstring cmd = L"\"" + SelfPath().wstring() + L"\" --wait-pid " + std::to_wstring(GetCurrentProcessId());
+        std::wstring cmd = L"\"" + SelfPath().wstring() + L"\" --wait-pid " + std::to_wstring(GetCurrentProcessId()) + L" --updated-to " +
+                           Widen(g_installing.empty() ? std::string("-") : g_installing);
         STARTUPINFOW si = { sizeof(si) };
         PROCESS_INFORMATION pi = {};
         if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, ExeDir().c_str(), &si, &pi))
@@ -366,18 +369,28 @@ namespace vestroia::update
         return true;
     }
 
-    void Startup(int argc, wchar_t** argv)
+    std::string Startup(int argc, wchar_t** argv)
     {
+        std::string updatedTo;
         for (int i = 1; i + 1 < argc; i++)
-            if (std::wstring(argv[i]) == L"--wait-pid")
+        {
+            std::wstring arg = argv[i];
+            if (arg == L"--wait-pid")
+            {
                 if (HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, DWORD(_wtoi(argv[i + 1]))))
                 {
                     WaitForSingleObject(p, 15000);
                     CloseHandle(p);
                 }
+            }
+            else if (arg == L"--updated-to")
+                for (wchar_t c : std::wstring(argv[i + 1]))
+                    updatedTo += char(c);
+        }
         fs::path old = SelfPath();
         old += L".old";
         DeleteFileW(old.c_str());
+        return updatedTo;
     }
 
     void CheckAsync()

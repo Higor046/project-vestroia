@@ -42,5 +42,6 @@ namespace vestroia::update
     void InstallAsync();
     bool Restart();
     // Launcher start: removes ProjectVestroia.exe.old left by an update; waits for `--wait-pid <pid>`.
-    void Startup(int argc, wchar_t** argv);
+    // Returns the commit just installed (`--updated-to`), so the automatic update never loops on it.
+    std::string Startup(int argc, wchar_t** argv);
 }

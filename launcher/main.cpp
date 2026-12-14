@@ -879,7 +879,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         }
         return r.error.empty() ? 0 : 1;
     }
-    update::Startup(argc, argv); // after a self-update: wait for the old launcher, delete its .old file
+    // After a self-update: wait for the old launcher, delete its .old file; never auto-install the same
+    // commit twice (if the downloaded exe were not that commit, this would loop).
+    g_autoUpdateSkipped = update::Startup(argc, argv);
     // Single instance: bring the existing launcher to the front.
     CreateMutexW(nullptr, TRUE, L"ProjectVestroiaLauncher");
     if (GetLastError() == ERROR_ALREADY_EXISTS)

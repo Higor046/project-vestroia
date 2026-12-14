@@ -22,6 +22,15 @@ namespace rt::gpu::icons
 
     // Texture known to contain button glyphs?
     bool IsIconTexture(uint64_t hash);
+    // The same atlas can reach the GPU through another fetch layout (pitch / packed mips / padding:
+    // the G-Power and timing-battle minigames do this with the battle HUD atlas), which changes the
+    // raw-memory hash but not the pixels. Textures of an atlas's size are therefore also matched by
+    // the hash of their decoded level 0 (`pixels`, XXH3 of the RGBA8 from DecodeRGBA).
+    bool IsAtlasSize(uint32_t w, uint32_t h, uint32_t guestFormat);
+    // Known atlas decoded under its own hash: remembers its pixel hash (logged once, for the table).
+    void NotePixels(uint64_t hash, uint64_t pixels);
+    // Table hash of the atlas with these pixels, 0 if none.
+    uint64_t FindByPixels(uint64_t pixels);
     // settings.ini changed (in-game menu): read the icon style again now.
     void ReloadSettings();
     // Part of the cache key for icon textures: changes when the icon style changes.

@@ -25,7 +25,7 @@ namespace fs = std::filesystem;
 namespace rt::gpu
 {
     // Bump when the source injection below changes (invalidates build/cache/shaders).
-    constexpr uint64_t kInjectionVersion = 0x1000000000000002ull;
+    constexpr uint64_t kInjectionVersion = 0x1000000000000003ull;
 
     namespace
     {
@@ -116,6 +116,20 @@ namespace rt::gpu
                 const std::string vpos = "float4((iPos.xy - 0.5) * float2(";
                 for (size_t p = source.find(vpos); p != std::string::npos; p = source.find(vpos, p + 1))
                     source.replace(p, vpos.size(), "float4(floor(iPos.xy * g_PixelScale.xy) * float2(");
+            }
+            // Control-flow loop guard: XenosRecomp emits Xenos jumps as `while (true) { switch (pc) ... }`,
+            // and a loop such as "for each light" only ends when a game constant says so (e.g. the light
+            // count vs a counter). With a garbage/huge/infinite constant in a frame the GPU spins until
+            // Windows resets the driver (device removed, picture frozen). Xenos loops run at most 255
+            // iterations, so cap the jumps well above anything real.
+            for (size_t p = source.find("while (true)"); p != std::string::npos; p = source.find("while (true)", p + 1))
+            {
+                size_t brace = source.find('{', p);
+                if (brace == std::string::npos)
+                    break;
+                source.insert(brace + 1, " if (++g_LoopGuard > 4096u) break;");
+                source.insert(p, "uint g_LoopGuard = 0u; ");
+                p += strlen("uint g_LoopGuard = 0u; ");
             }
             // Specialization constants: bake the value instead of linking a DXIL library.
             char spec[96];

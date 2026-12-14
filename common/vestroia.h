@@ -60,6 +60,7 @@ namespace vestroia
         bool followFps = true;    // audio follows the video frame rate
         bool closeOnPlay = true;  // launcher closes when the game starts
         bool checkUpdates = true; // launcher looks for a newer version on GitHub
+        bool autoUpdate = true;   // source checkout: install a new version by itself (game closed)
         int language = 0;         // 0 auto, 1 Portuguese, 2 English
         int icons = 0;            // button icons: 0 auto (controller in use), 1 Xbox, 2 PlayStation
         bool mergePads = true;    // every controller drives player 1 (no double input with DS4Windows)

@@ -158,11 +158,120 @@ namespace rt::gpu::detail
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
 
+        // GPU hang diagnostics: BAKUGAN_DRED=1 turns on D3D12 DRED (auto-breadcrumbs + page fault
+        // data); when the device is removed, ReportDeviceRemoved() logs the reason, the last GPU
+        // operations and, for a page fault, the allocations at the faulting address.
+        const char* BreadcrumbOpName(D3D12_AUTO_BREADCRUMB_OP op)
+        {
+            switch (op)
+            {
+            case D3D12_AUTO_BREADCRUMB_OP_SETMARKER: return "SetMarker";
+            case D3D12_AUTO_BREADCRUMB_OP_BEGINEVENT: return "BeginEvent";
+            case D3D12_AUTO_BREADCRUMB_OP_ENDEVENT: return "EndEvent";
+            case D3D12_AUTO_BREADCRUMB_OP_DRAWINSTANCED: return "DrawInstanced";
+            case D3D12_AUTO_BREADCRUMB_OP_DRAWINDEXEDINSTANCED: return "DrawIndexedInstanced";
+            case D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT: return "ExecuteIndirect";
+            case D3D12_AUTO_BREADCRUMB_OP_DISPATCH: return "Dispatch";
+            case D3D12_AUTO_BREADCRUMB_OP_COPYBUFFERREGION: return "CopyBufferRegion";
+            case D3D12_AUTO_BREADCRUMB_OP_COPYTEXTUREREGION: return "CopyTextureRegion";
+            case D3D12_AUTO_BREADCRUMB_OP_COPYRESOURCE: return "CopyResource";
+            case D3D12_AUTO_BREADCRUMB_OP_COPYTILES: return "CopyTiles";
+            case D3D12_AUTO_BREADCRUMB_OP_RESOLVESUBRESOURCE: return "ResolveSubresource";
+            case D3D12_AUTO_BREADCRUMB_OP_CLEARRENDERTARGETVIEW: return "ClearRenderTargetView";
+            case D3D12_AUTO_BREADCRUMB_OP_CLEARUNORDEREDACCESSVIEW: return "ClearUnorderedAccessView";
+            case D3D12_AUTO_BREADCRUMB_OP_CLEARDEPTHSTENCILVIEW: return "ClearDepthStencilView";
+            case D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER: return "ResourceBarrier";
+            case D3D12_AUTO_BREADCRUMB_OP_EXECUTEBUNDLE: return "ExecuteBundle";
+            case D3D12_AUTO_BREADCRUMB_OP_PRESENT: return "Present";
+            case D3D12_AUTO_BREADCRUMB_OP_RESOLVEQUERYDATA: return "ResolveQueryData";
+            default: return nullptr;
+            }
+        }
+
+        void EnableDred()
+        {
+            if (!getenv("BAKUGAN_DRED"))
+                return;
+            ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dred;
+            if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dred))))
+            {
+                dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+                dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+                LOGI("[gpu] DRED on (auto-breadcrumbs, page faults)");
+            }
+            else
+                LOGW("[gpu] DRED not available");
+        }
+
+        void ReportDeviceRemoved(const char* where)
+        {
+            static std::atomic<bool> reported{ false };
+            if (!s_device || reported.exchange(true))
+                return;
+            HRESULT reason = s_device->GetDeviceRemovedReason();
+            LOGE("[gpu] device removed (%s): reason %08X", where, unsigned(reason));
+            ComPtr<ID3D12DeviceRemovedExtendedData> dred;
+            if (FAILED(s_device.As(&dred)))
+            {
+                LOGW("[gpu] no DRED data (run with BAKUGAN_DRED=1)");
+                rt::LogFlush();
+                return;
+            }
+            D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT crumbs = {};
+            if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&crumbs)))
+            {
+                int nodes = 0;
+                for (const D3D12_AUTO_BREADCRUMB_NODE* n = crumbs.pHeadAutoBreadcrumbNode; n && nodes < 16; n = n->pNext, nodes++)
+                {
+                    uint32_t done = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0;
+                    LOGE("[gpu] DRED list %d: %u ops, %u completed%s", nodes, n->BreadcrumbCount, done,
+                         done < n->BreadcrumbCount ? " <- unfinished" : "");
+                    if (done >= n->BreadcrumbCount)
+                        continue;
+                    // Totals by op kind, then the ops around the first unfinished one.
+                    uint32_t counts[64] = {};
+                    for (uint32_t i = 0; i < n->BreadcrumbCount; i++)
+                        if (unsigned(n->pCommandHistory[i]) < 64)
+                            counts[n->pCommandHistory[i]]++;
+                    std::string totals;
+                    for (int k = 0; k < 64; k++)
+                        if (counts[k])
+                        {
+                            const char* name = BreadcrumbOpName(D3D12_AUTO_BREADCRUMB_OP(k));
+                            totals += (name ? std::string(name) : "op" + std::to_string(k)) + " " + std::to_string(counts[k]) + ", ";
+                        }
+                    LOGE("[gpu] DRED   ops: %s", totals.c_str());
+                    uint32_t from = done > 12 ? done - 12 : 0, to = std::min(n->BreadcrumbCount, done + 6);
+                    for (uint32_t i = from; i < to; i++)
+                    {
+                        const char* name = BreadcrumbOpName(n->pCommandHistory[i]);
+                        LOGE("[gpu] DRED   #%u %s%s", i, name ? name : ("op" + std::to_string(int(n->pCommandHistory[i]))).c_str(),
+                             i == done ? "   <== first not completed" : "");
+                    }
+                }
+            }
+            D3D12_DRED_PAGE_FAULT_OUTPUT fault = {};
+            if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&fault)) && fault.PageFaultVA)
+            {
+                LOGE("[gpu] DRED page fault at GPU VA %016llX", (unsigned long long)fault.PageFaultVA);
+                int k = 0;
+                for (const D3D12_DRED_ALLOCATION_NODE* a = fault.pHeadExistingAllocationNode; a && k < 16; a = a->pNext, k++)
+                    LOGE("[gpu] DRED   existing allocation: type %d name %s", int(a->AllocationType), a->ObjectNameA ? a->ObjectNameA : "-");
+                k = 0;
+                for (const D3D12_DRED_ALLOCATION_NODE* a = fault.pHeadRecentFreedAllocationNode; a && k < 16; a = a->pNext, k++)
+                    LOGE("[gpu] DRED   recently freed allocation: type %d name %s", int(a->AllocationType), a->ObjectNameA ? a->ObjectNameA : "-");
+            }
+            else
+                LOGE("[gpu] DRED: no page fault recorded (a hang/timeout, not a bad address)");
+            rt::LogFlush();
+        }
+
         bool CreateDeviceObjects()
         {
             ComPtr<IDXGIFactory4> factory;
             if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))))
                 return false;
+            EnableDred();
             if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&s_device))))
                 return false;
             D3D12_COMMAND_QUEUE_DESC qd = {};
@@ -330,6 +439,8 @@ namespace rt::gpu::detail
             }
             QueryPerformanceCounter(&t2);
             auto ms = [&](LARGE_INTEGER a, LARGE_INTEGER b) { return double(b.QuadPart - a.QuadPart) * 1000.0 / double(freq.QuadPart); };
+            if (FAILED(s_device->GetDeviceRemovedReason()))
+                ReportDeviceRemoved("frame fence");
             double frame = ms(lastEnd, t2);
             uint64_t faults = ProcessPageFaults();
             if (frame > 150.0 && !menu::OpenWithin(frame + 100.0)) // time spent in the pause menu is not a slow frame

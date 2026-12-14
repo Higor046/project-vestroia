@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 #define WIN32_LEAN_AND_MEAN
@@ -133,6 +134,13 @@ namespace rt::gpu::icons
 
     bool Dumping()
     {
+        // BAKUGAN_TEX_DUMP_AFTER=<seconds>: only textures first used after that (writing PNGs slows the
+        // game, which throws scripted routes off; mid-battle minigame atlases load late anyway).
+        static uint64_t start = GetTickCount64();
+        static const uint64_t afterMs = [] {
+            const char* v = getenv("BAKUGAN_TEX_DUMP_AFTER");
+            return v ? uint64_t(atof(v) * 1000.0) : 0;
+        }();
         int state = s_dumpState.load();
         if (state < 0)
         {
@@ -147,7 +155,7 @@ namespace rt::gpu::icons
             state = (dir && *dir) ? 1 : 0;
             s_dumpState = state;
         }
-        return state == 1;
+        return state == 1 && GetTickCount64() - start >= afterMs;
     }
 
     bool DecodeRGBA(DXGI_FORMAT format, const uint8_t* host, uint32_t w, uint32_t h, uint32_t rowPitch, std::vector<uint8_t>& rgba)
@@ -234,8 +242,17 @@ namespace rt::gpu::icons
 
     void Dump(uint64_t hash, uint32_t w, uint32_t h, uint32_t guestFormat, uint32_t swizzle, const std::vector<uint8_t>& rgba)
     {
-        if (!Dumping())
+        if (!Dumping() || guestFormat == 2) // format 2: video frames, a new texture every frame
             return;
+        // BAKUGAN_TEX_DUMP_ONLY=1024x512,256x256: only these sizes (keeps the game at full speed).
+        static const std::string only = [] { const char* v = getenv("BAKUGAN_TEX_DUMP_ONLY"); return std::string(v ? v : ""); }();
+        if (!only.empty())
+        {
+            char size[32];
+            snprintf(size, sizeof(size), "%ux%u", w, h);
+            if (("," + only + ",").find("," + std::string(size) + ",") == std::string::npos)
+                return;
+        }
         {
             std::lock_guard lock(s_dumpMutex);
             if (s_dumped.size() >= 6000 || !s_dumped.insert(hash).second) // videos would make one per frame
@@ -261,18 +278,22 @@ namespace rt::gpu::icons
             StickL, StickR, StickL3, StickR3,    // analog sticks (move / press)
             DpadUD, DpadLR, DpadR, DpadL, Dpad,  // D-pad with highlighted arms
             Pad,                                 // picture of the whole controller
+            PadGlow,                             // same, with a red glow around it (selected)
+            Erase,                               // just clear the box (leftovers of a replaced glyph)
+            LabelL,                              // bare "LS" caption -> "L" (white, dark outline)
         };
         // Inclusive pixel box of the Xbox glyph. `round`: the glyph sits on other artwork, so only
         // the disc inscribed in the box is replaced (face buttons).
         struct Spot { uint16_t x0, y0, x1, y1; Glyph glyph; bool round = false; };
-        struct IconTexture { uint64_t hash; uint16_t w, h; std::vector<Spot> spots; };
+        // `format`: guest texture format (k_DXT4_5 = 20, k_8_8_8_8 = 6).
+        struct IconTexture { uint64_t hash; uint16_t w, h; uint8_t format; std::vector<Spot> spots; uint64_t pixels = 0; };
 
         // From texture dumps (BAKUGAN_TEX_DUMP, see docs\PIPELINE.md): the button atlas (256x256,
         // k_8_8_8_8) and the UI atlases (DXT5) that carry Xbox buttons of their own.
         const std::vector<IconTexture>& Table()
         {
             static const std::vector<IconTexture> table = {
-                { 0x83B5837F60704A2Cull, 1024, 512, // battle HUD / tutorial
+                { 0x83B5837F60704A2Cull, 1024, 512, 20, // battle HUD / tutorial
                   {
                       { 365, 4, 585, 174, Glyph::Pad },      // Xbox 360 controller
                       { 371, 193, 442, 223, Glyph::L1 },     // LB
@@ -282,30 +303,65 @@ namespace rt::gpu::icons
                       { 439, 288, 480, 329, Glyph::Options }, // START (Info)
                       { 374, 301, 419, 329, Glyph::StickL }, // "LS"
                       { 242, 356, 299, 412, Glyph::Cross },  // A
-                  } },
-                { 0x27FAA840DA560B8Aull, 1024, 1024, // menus
+                  }, 0x3907C92E5DAFF1D1ull },
+                { 0x27FAA840DA560B8Aull, 1024, 1024, 20, // menus
                   {
                       { 673, 26, 744, 56, Glyph::L1 },       // LB
                       { 756, 26, 827, 56, Glyph::R1 },       // RB
                       { 438, 329, 470, 360, Glyph::Cross },  // A
-                  } },
-                { 0x9C9B03C6D8BF70C6ull, 1024, 1024, // battle HUD
+                  }, 0x008AF60A3E463C99ull },
+                { 0x9C9B03C6D8BF70C6ull, 1024, 1024, 20, // battle HUD
                   {
                       { 351, 503, 381, 534, Glyph::Square, true }, // X on the card icon
-                  } },
-                { 0xD849ABF336BB656Eull, 1024, 256, // dialogue box ("next" prompt)
+                  }, 0x82B4A5B3D48667CFull },
+                { 0xD849ABF336BB656Eull, 1024, 256, 20, // dialogue box ("next" prompt)
                   {
                       { 746, 2, 778, 33, Glyph::Cross },    // A
                       { 748, 63, 781, 96, Glyph::Cross },   // A (outline)
                   } },
-                { 0xD81AC1F05EC679ACull, 1024, 512, // "PRESS A" and friends
+                { 0xD81AC1F05EC679ACull, 1024, 512, 20, // "PRESS A" and friends
                   {
                       { 610, 299, 640, 328, Glyph::Cross, true },  // PRESS (A), blue
                       { 610, 335, 640, 364, Glyph::Cross, true },  // PRESS (A), red
                       { 252, 413, 283, 444, Glyph::Circle, true }, // B on the "back" icon
                       { 488, 385, 544, 429, Glyph::Pad },          // small Xbox 360 controller
+                  }, 0xEE00FCA189DC6177ull },
+                { 0xAEBEC5E0D5A88B50ull, 1024, 512, 20, // battle minigames (Power / Shooting / Timing)
+                  {
+                      { 12, 4, 242, 182, Glyph::PadGlow },    // Xbox 360 controller, red glow
+                      { 16, 192, 236, 362, Glyph::Pad },      // Xbox 360 controller
+                      { 266, 244, 298, 274, Glyph::Options }, // START ("Info")
+                      { 264, 292, 318, 346, Glyph::Cross },   // A
+                      { 331, 293, 384, 346, Glyph::Square },  // X
+                      { 398, 289, 455, 333, Glyph::Pad },     // small controller
+                      { 488, 252, 525, 313, Glyph::R2 },      // "R" trigger
+                      { 6, 377, 69, 436, Glyph::StickL },     // "LS"
+                      { 378, 368, 452, 414, Glyph::StickL },  // "LS" over the arrow
+                      { 394, 415, 452, 420, Glyph::Erase },   // rest of that stick, above the arrow
+                      { 386, 415, 393, 417, Glyph::Erase },   // ... and beside the arrow tip
                   } },
-                { 0xEC07092E426584F3ull, 256, 256,
+                { 0xDFC8F856AB5567B7ull, 1024, 1024, 20, // battle minigame instructions
+                  {
+                      { 464, 123, 531, 185, Glyph::StickL },  // "quickly moving LS
+                      { 645, 123, 712, 185, Glyph::StickR },  //  and RS"
+                      { 314, 299, 345, 353, Glyph::R2 },      // "using RT"
+                      { 483, 425, 541, 478, Glyph::StickL },  // "moving the LS"
+                      { 369, 496, 427, 549, Glyph::StickL },  // "Move LS"
+                      { 33, 622, 144, 673, Glyph::L1 },       // LB
+                      { 166, 622, 277, 674, Glyph::R1 },      // RB
+                      { 550, 699, 608, 757, Glyph::Cross },   // PRESS A
+                  } },
+                { 0x310943451D27014Cull, 512, 512, 20, // Shooting Battle ("LS AIM", "RT PULL")
+                  {
+                      { 8, 176, 68, 216, Glyph::LabelL },     // "LS" caption over the stick
+                      { 206, 116, 276, 242, Glyph::R2 },      // RT
+                  } },
+                { 0x51D49491807EC2DCull, 1024, 1024, 20, // store / collection screens
+                  {
+                      { 582, 260, 655, 292, Glyph::R1 },      // RB
+                      { 752, 261, 823, 291, Glyph::L1 },      // LB
+                  } },
+                { 0xEC07092E426584F3ull, 256, 256, 6,
                   {
                       { 4, 4, 24, 24, Glyph::Circle },     // B
                       { 32, 3, 52, 23, Glyph::Cross },     // A
@@ -326,7 +382,7 @@ namespace rt::gpu::icons
                       { 38, 88, 71, 102, Glyph::R1 },      // RB
                       { 77, 86, 90, 112, Glyph::L2 },      // LT
                       { 97, 86, 111, 112, Glyph::R2 },     // RT
-                  } },
+                  }, 0x639EDF169EE7E2FBull },
             };
             return table;
         }
@@ -481,11 +537,16 @@ namespace rt::gpu::icons
         std::vector<float> TextFit(const wchar_t* text, int maxW, int maxH, int& tw, int& th)
         {
             int bw = 0, bh = 0;
-            std::vector<float> big = TextMask(text, maxH * 4 * 4 / 3, bw, bh); // cap height ~ 3/4 of the em
+            // Drawn `ss` times larger, then filtered down; large text uses less oversampling so the
+            // glyphs still fit the GDI bitmap (160 px tall) and are not cut off.
+            int ss = 4;
+            while (ss > 1 && maxH * ss * 4 / 3 > 140)
+                ss--;
+            std::vector<float> big = TextMask(text, maxH * ss * 4 / 3, bw, bh); // cap height ~ 3/4 of the em
             tw = th = 0;
             if (big.empty() || maxW < 1 || maxH < 1)
                 return {};
-            th = std::min(maxH, std::max(1, int(std::lround(bh / 4.0))));
+            th = std::min(maxH, std::max(1, int(std::lround(bh / float(ss)))));
             float sy = float(bh) / th;
             tw = std::min(maxW, std::max(1, int(std::lround(bw / sy))));
             float sx = float(bw) / tw;
@@ -573,6 +634,9 @@ namespace rt::gpu::icons
         }
 
         // L1 / R1 (wide pill), L2 / R2 (tall trigger, rounded top): light shape, dark outline and text.
+        // L1 / R1: rounded pill filling the box. L2 / R2: trigger about as wide as tall, straight on the
+        // inner side, the outer side flaring out towards the bottom (L2 left, R2 right). Light shape, dark
+        // outline and dark label.
         void PaintShoulder(Canvas& c, const Spot& s)
         {
             c.Clear(s.x0, s.y0, s.x1, s.y1);
@@ -688,9 +752,16 @@ namespace rt::gpu::icons
         }
 
         // DualShock 4 seen from the front, drawn over the Xbox 360 controller picture.
-        void PaintPad(Canvas& c, const Spot& s)
+        void PaintPad(Canvas& c, const Spot& outer)
         {
-            c.Clear(s.x0, s.y0, s.x1, s.y1);
+            c.Clear(outer.x0, outer.y0, outer.x1, outer.y1);
+            Spot s = outer;
+            bool glow = outer.glyph == Glyph::PadGlow;
+            if (glow)
+            {
+                uint16_t m = uint16_t(std::max(3.0f, (outer.x1 - outer.x0 + 1) * 0.045f));
+                s.x0 += m, s.y0 += m, s.x1 -= m, s.y1 -= m;
+            }
             float w = float(s.x1 - s.x0 + 1), h = float(s.y1 - s.y0 + 1);
             float X = float(s.x0), Y = float(s.y0);
             auto P = [&](float u, float v) { return std::pair<float, float>(X + u * w, Y + v * h); };
@@ -708,6 +779,16 @@ namespace rt::gpu::icons
                 return d;
             };
             float line = std::max(1.0f, w * 0.012f);
+            if (glow)
+            {
+                // Soft red halo, as on the Xbox picture it replaces.
+                float reach = float(s.x0 - outer.x0);
+                for (int i = 4; i >= 1; i--)
+                {
+                    float d = reach * i / 4.0f;
+                    Fill(c, outer, Rgb{ 230, 30, 30 }, [&](float px, float py) { return body(px, py) < d; }, 0.28f);
+                }
+            }
             Fill(c, s, kDark, [&](float px, float py) { return body(px, py) < line; });
             Fill(c, s, Rgb{ 214, 220, 230 }, [&](float px, float py) { return body(px, py) < 0; });
             // Touchpad, light bar line, SHARE / OPTIONS, PS button.
@@ -772,7 +853,19 @@ namespace rt::gpu::icons
             case Glyph::L1: case Glyph::R1: case Glyph::L2: case Glyph::R2: PaintShoulder(c, s); break;
             case Glyph::Share: case Glyph::Options: PaintMenuButton(c, s); break;
             case Glyph::StickL: case Glyph::StickR: case Glyph::StickL3: case Glyph::StickR3: PaintStick(c, s); break;
-            case Glyph::Pad: PaintPad(c, s); break;
+            case Glyph::Pad: case Glyph::PadGlow: PaintPad(c, s); break;
+            case Glyph::Erase: c.Clear(s.x0, s.y0, s.x1, s.y1); break;
+            case Glyph::LabelL:
+                // Only the letters and their outline: the faint glow around them stays.
+                for (int y = s.y0; y <= std::min<int>(s.y1, int(c.h) - 1); y++)
+                    for (int x = s.x0; x <= std::min<int>(s.x1, int(c.w) - 1); x++)
+                    {
+                        uint8_t* q = &c.px[(size_t(y) * c.w + x) * 4];
+                        if (c.map[3] < 0 || q[c.map[3]] > 40)
+                            memset(q, 0, 4);
+                    }
+                Text(c, L"L", (s.x0 + s.x1 + 1) / 2.0f, (s.y0 + s.y1 + 1) / 2.0f, s.x1 - s.x0 - 3, s.y1 - s.y0 - 3, kBright, true);
+                break;
             default: PaintDpad(c, s); break;
             }
         }
@@ -782,6 +875,40 @@ namespace rt::gpu::icons
     }
 
     bool IsIconTexture(uint64_t hash) { return Find(hash) != nullptr; }
+
+    namespace
+    {
+        std::mutex s_pixelsMutex;
+        std::unordered_map<uint64_t, uint64_t> s_pixels; // pixel hash -> table hash (learned this run)
+    }
+
+    bool IsAtlasSize(uint32_t w, uint32_t h, uint32_t guestFormat)
+    {
+        for (const IconTexture& t : Table())
+            if (t.w == w && t.h == h && t.format == guestFormat)
+                return true;
+        return false;
+    }
+
+    void NotePixels(uint64_t hash, uint64_t pixels)
+    {
+        const IconTexture* t = Find(hash);
+        if (!t)
+            return;
+        std::lock_guard lock(s_pixelsMutex);
+        if (s_pixels.emplace(pixels, hash).second && t->pixels != pixels)
+            LOGI("[icons] texture %016llX: pixels %016llX", (unsigned long long)hash, (unsigned long long)pixels);
+    }
+
+    uint64_t FindByPixels(uint64_t pixels)
+    {
+        for (const IconTexture& t : Table())
+            if (t.pixels && t.pixels == pixels)
+                return t.hash;
+        std::lock_guard lock(s_pixelsMutex);
+        auto it = s_pixels.find(pixels);
+        return it == s_pixels.end() ? 0 : it->second;
+    }
 
     void ReloadSettings() { s_iconSetting = -1; }
 

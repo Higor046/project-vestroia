@@ -20,10 +20,12 @@
 #include "../common.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <unordered_set>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -656,6 +658,7 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             uint64_t checkedFrame = UINT64_MAX;
             uint32_t swizzle = 0;
             uint32_t levels = 1;
+            uint32_t pixelChecks = 0; // icon-atlas pixel comparisons that failed (stops at 3)
         };
         std::unordered_map<uint64_t, std::unique_ptr<Texture>> s_textures;
         // Resolve destinations (GPU-only textures), by guest physical base address.
@@ -893,6 +896,16 @@ void main(triangle V v[3], inout TriangleStream<V> s)
 
             // Render-to-texture result?
             auto resolved = s_resolved.find(base & 0x1FFFFFFF);
+            // Diagnostics: BAKUGAN_TEX_LOG=1 logs every distinct texture fetch constant once.
+            static const bool texLog = getenv("BAKUGAN_TEX_LOG") != nullptr;
+            if (texLog)
+            {
+                static std::unordered_set<uint64_t> seen;
+                if (seen.size() < 50000 && seen.insert(XXH3_64bits(f, 24)).second)
+                    LOGI("[tex] fetch base=%08X %ux%u fmt=%u dim=%u tiled=%d pitch=%u packed=%u mips=%u mipaddr=%08X swz=%03X endian=%u%s",
+                         base, width, height, format, dimension, tiled, pitchTexels, (f[5] >> 11) & 1, (f[4] >> 6) & 0xF, (f[5] >> 12) << 12,
+                         swizzle, endian, resolved != s_resolved.end() ? " RESOLVED" : "");
+            }
             DLOG("[draw]   tex base=%08X %ux%u fmt=%u tiled=%d pitch=%u swz=%03X %s", base, width, height, format, tiled,
                  pitchTexels, swizzle, resolved != s_resolved.end() ? "RESOLVED" : "memory");
             if (resolved != s_resolved.end() && resolved->second && resolved->second->checkedFrame != s_frame)
@@ -1046,12 +1059,24 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             uint64_t contentId = hash; // game data: the same in every run
             bool plain2D = dimension == 1 && faces == 1;
             bool iconTexture = plain2D && icons::IsIconTexture(contentId);
-            if (iconTexture)
+            // Same size as an icon atlas: maybe the atlas under another fetch layout (different raw
+            // hash, same pixels) - decided below from the decoded pixels.
+            // At most 3 tries per texture slot: textures rewritten every frame never pay for this.
+            bool atlasSized = plain2D && fi.convert == 0 && !iconTexture && t.pixelChecks < 3 &&
+                              icons::IsAtlasSize(bw * fi.blockSize, bh * fi.blockSize, format);
+            if (iconTexture || atlasSized)
                 hash ^= icons::ModeSalt();
             if (t.resource && hash == t.contentHash)
                 return t.descriptor;
+            if (texLog)
+            {
+                static std::unordered_set<uint64_t> seenContent;
+                if (seenContent.size() < 50000 && seenContent.insert(contentId).second)
+                    LOGI("[tex] content %016llX base=%08X %ux%u fmt=%u convert=%u icon=%d atlasSized=%d mipBytes=%zu", (unsigned long long)contentId, base,
+                         width, height, format, fi.convert, int(iconTexture), int(atlasSized), mipBytes);
+            }
             std::vector<uint8_t> patched; // RGBA8 level 0 replacing the guest texture
-            if (plain2D && fi.convert == 0 && (iconTexture || (icons::Dumping() && width * height <= 1024 * 1024)))
+            if (plain2D && fi.convert == 0 && (iconTexture || atlasSized || (icons::Dumping() && width * height <= 1024 * 1024)))
             {
                 uint32_t hostW = bw * fi.blockSize, hostH = bh * fi.blockSize, rowBytes = bw * fi.bytesPerBlock;
                 std::vector<uint8_t> host(size_t(rowBytes) * bh), blockData(fi.bytesPerBlock);
@@ -1068,6 +1093,23 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                 if (icons::DecodeRGBA(fi.dxgi, host.data(), hostW, hostH, rowBytes, rgba))
                 {
                     icons::Dump(contentId, hostW, hostH, format, swizzle, rgba);
+                    uint64_t pixels = XXH3_64bits(rgba.data(), rgba.size());
+                    if (iconTexture)
+                        icons::NotePixels(contentId, pixels);
+                    else if (uint64_t atlas = atlasSized ? icons::FindByPixels(pixels) : 0; !atlas)
+                    {
+                        if (atlasSized)
+                            t.pixelChecks++;
+                    }
+                    else
+                    {
+                        static std::atomic<int> logged{ 0 };
+                        if (logged.fetch_add(1) < 32)
+                            LOGI("[icons] texture %016llX has the pixels of %016llX (other fetch layout)", (unsigned long long)contentId,
+                                 (unsigned long long)atlas);
+                        contentId = atlas;
+                        iconTexture = true;
+                    }
                     if (iconTexture && icons::Patch(contentId, hostW, hostH, swizzle, rgba))
                     {
                         icons::Dump(contentId ^ 1, hostW, hostH, format, swizzle, rgba); // the painted version

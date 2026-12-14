@@ -23,6 +23,7 @@
 #include <wrl/client.h>
 
 #include <commdlg.h>
+#include <tlhelp32.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
@@ -354,6 +355,25 @@ namespace
     // ---- updates ----
     const ImVec4 kNewsBg(1.0f, 0.95f, 0.80f, 1.0f);
     constexpr uint64_t kUpdateEveryMs = 15 * 60 * 1000;
+    constexpr uint64_t kAutoUpdateDelayMs = 10 * 1000;
+
+    // Automatic update (source checkout): when a new commit shows up and the game is closed, a
+    // 10 s countdown in the Home banner, then the same flow as "Update now". Cancel skips that commit.
+    uint64_t g_autoUpdateAt = 0;      // tick when the countdown ends (0 = none)
+    std::string g_autoUpdateSkipped;  // remote commit the user cancelled
+
+    bool GameRunning()
+    {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE)
+            return false;
+        PROCESSENTRY32W e = { sizeof(e) };
+        bool found = false;
+        for (BOOL ok = Process32FirstW(snap, &e); ok && !found; ok = Process32NextW(snap, &e))
+            found = _wcsicmp(e.szExeFile, L"Bakugan.exe") == 0;
+        CloseHandle(snap);
+        return found;
+    }
 
     std::string BuildLabel()
     {
@@ -406,6 +426,12 @@ namespace
         else
             ImGui::TextUnformatted(T("Nova versão disponível!", "New version available!"));
         ImGui::PopFont();
+        if (g_autoUpdateAt)
+        {
+            uint64_t now = GetTickCount64();
+            int left = g_autoUpdateAt > now ? int((g_autoUpdateAt - now + 999) / 1000) : 0;
+            ImGui::TextColored(kRed, T("Atualizando automaticamente em %d s...", "Updating automatically in %d s..."), left);
+        }
         size_t shown = std::min<size_t>(u.changes.size(), 5);
         for (size_t i = 0; i < shown; ++i)
         {
@@ -417,6 +443,11 @@ namespace
             ImGui::TextColored(kMuted, T("... e mais %d", "... and %d more"), int(u.changes.size() - shown));
         ImGui::Spacing();
         UpdateButton();
+        if (g_autoUpdateAt && Button(T("Agora não", "Not now"), ImVec2(230 * g_dpi, 0), false))
+        {
+            g_autoUpdateAt = 0;
+            g_autoUpdateSkipped = u.remote;
+        }
         ImGui::EndChild();
         ImGui::PopStyleColor();
         ImGui::Spacing();
@@ -630,6 +661,9 @@ namespace
             if (g_settings.checkUpdates)
                 update::CheckAsync();
         }
+        if (!update::RepoRoot().empty())
+            changed |= ImGui::Checkbox(T("Instalar atualizações sozinho (com o jogo fechado)", "Install updates by itself (while the game is closed)"),
+                                       &g_settings.autoUpdate);
         UpdateStatus();
         if (changed)
             SaveSettings(g_settings);
@@ -928,6 +962,29 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                     g_message = T("Nova versão do Project Vestroia disponível - veja em Início.", "A new Project Vestroia version is available - see Home.");
                     g_messageError = false;
                 }
+            }
+            // Automatic install: source checkout only (a package has nothing to build from).
+            bool wantAuto = g_settings.autoUpdate && u.state == update::State::Available && u.remote != g_autoUpdateSkipped &&
+                            !update::RepoRoot().empty();
+            static uint64_t lastGameCheck = 0;
+            static bool gameRunning = false;
+            if (wantAuto && GetTickCount64() - lastGameCheck > 2000)
+            {
+                lastGameCheck = GetTickCount64();
+                gameRunning = GameRunning();
+            }
+            if (!wantAuto || gameRunning)
+                g_autoUpdateAt = 0;
+            else if (!g_autoUpdateAt)
+            {
+                g_autoUpdateAt = GetTickCount64() + kAutoUpdateDelayMs;
+                g_page = Page::Home;
+            }
+            else if (GetTickCount64() >= g_autoUpdateAt)
+            {
+                g_autoUpdateAt = 0;
+                g_autoUpdateSkipped = u.remote; // if it fails to start, do not loop
+                DoUpdate();
             }
         }
         ImGui_ImplDX11_NewFrame();

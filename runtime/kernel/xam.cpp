@@ -318,8 +318,72 @@ namespace rt
         int16_t lx = 0, ly = 0, rx = 0, ry = 0;
     };
 
+    // Test aid: BAKUGAN_INPUT_LIVE=<file> drives the virtual pad live from a file (re-read every
+    // 30 ms): one line "<hex buttons>[/<LT>/<RT>/<LX>/<LY>/<RX>/<RY>]", e.g. "1000" holds A, "0"
+    // releases everything; "off" hands the pad back to the real controller. Lets a tool walk
+    // through menus step by step.
+    static bool LivePad(XINPUT_STATE& st)
+    {
+        static const char* path = getenv("BAKUGAN_INPUT_LIVE");
+        if (!path)
+            return false;
+        static std::string last;
+        static ScriptStep cur{0.0};
+        static DWORD packet = 1;
+        static auto lastRead = std::chrono::steady_clock::time_point{};
+        auto now = std::chrono::steady_clock::now();
+        if (now - lastRead > std::chrono::milliseconds(30))
+        {
+            lastRead = now;
+            std::string text;
+            if (FILE* f = fopen(path, "rb"))
+            {
+                char buf[128] = {};
+                size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+                fclose(f);
+                text.assign(buf, n);
+                text = text.substr(0, text.find_first_of("\r\n"));
+            }
+            if (text != last)
+            {
+                last = text;
+                ScriptStep step{0.0};
+                step.buttons = uint16_t(strtoul(text.c_str(), nullptr, 16));
+                int16_t* axes[] = {&step.lx, &step.ly, &step.rx, &step.ry};
+                size_t slash = text.find('/');
+                for (int field = 0; slash != std::string::npos && field < 6; field++)
+                {
+                    long v = strtol(text.c_str() + slash + 1, nullptr, 10);
+                    if (field == 0) step.lt = uint8_t(v);
+                    else if (field == 1) step.rt = uint8_t(v);
+                    else *axes[field - 2] = int16_t(v);
+                    slash = text.find('/', slash + 1);
+                }
+                cur = step;
+                packet++;
+                if (text == "off")
+                    LOGI("Live pad: off (real pad)");
+                LOGI("Live pad: buttons %04X LT %u RT %u L(%d,%d) R(%d,%d)", cur.buttons, cur.lt, cur.rt, cur.lx, cur.ly, cur.rx, cur.ry);
+            }
+        }
+        if (last == "off")
+            return false;
+        memset(&st, 0, sizeof(st));
+        st.dwPacketNumber = packet;
+        st.Gamepad.wButtons = cur.buttons;
+        st.Gamepad.bLeftTrigger = cur.lt;
+        st.Gamepad.bRightTrigger = cur.rt;
+        st.Gamepad.sThumbLX = cur.lx;
+        st.Gamepad.sThumbLY = cur.ly;
+        st.Gamepad.sThumbRX = cur.rx;
+        st.Gamepad.sThumbRY = cur.ry;
+        return true;
+    }
+
     static bool ScriptedPad(XINPUT_STATE& st)
     {
+        if (LivePad(st))
+            return true;
         // Measured from process start (not from the first input poll, ~20 s later).
         static const auto start = g_processStart;
         static const std::vector<ScriptStep> script = [] {
@@ -854,7 +918,9 @@ GUEST_IMPORT(XamShowKeyboardUI)
     BroadcastNotification(0x00000009, 1); // XN_SYS_UI opened
     const char* fixed = getenv("BAKUGAN_PLAYER_NAME");
     XINPUT_STATE probe;
-    bool scripted = ScriptedPad(probe); // input script still driving the pad (not released)
+    // Input script still driving the pad (not released). The live pad is a person's helper:
+    // the name box opens normally for them to type.
+    bool scripted = ScriptedPad(probe) && !getenv("BAKUGAN_INPUT_LIVE");
     if (fixed || (scripted && !getenv("BAKUGAN_PROMPT_AUTO")) || !overlapped)
     {
         std::wstring answer = initial;

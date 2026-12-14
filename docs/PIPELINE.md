@@ -455,11 +455,36 @@ Pedido do usuário: controles de PS4/PS5 nativos + ícones do PlayStation no lau
   - `D849ABF336BB656E` 1024x256: "próximo" da caixa de diálogo (A verde e A contorno);
   - `D81AC1F05EC679AC` 1024x512: PRESS A (x2), B do ícone de voltar, controle 360 pequeno (o resto
     dessa textura é do Wii e não aparece).
+  - `AEBEC5E0D5A88B50` 1024x512: controles dos minigames (controle 360 com halo, START, A/X, LS, RT);
+  - `DFC8F856AB5567B7` 1024x1024: instruções dos minigames (LS/RS, RT, LB/RB, PRESS A);
+  - `310943451D27014C` 512x512: HUD do Shooting Battle ("LS AIM" → "L", "RT PULL" → R2);
+  - `51D49491807EC2DC` 1024x1024: loja/coleção (LB/RB).
+  Mesma imagem com outro layout de fetch (hash cru diferente): o renderer compara os pixels decodificados
+  de texturas do tamanho de um atlas (até 3 tentativas por slot) e pinta se baterem.
   Achar outras: `BAKUGAN_TEX_DUMP=<pasta>` grava PNG de cada textura distinta (canais crus; a versão
-  pintada sai com hash ^ 1). Rotas cobertas até agora: título, menu, cidade/diálogos da história, arena
-  (prática e batalha). Lojas, My Room e opções do jogo ainda não foram varridas.
+  pintada sai com hash ^ 1); `BAKUGAN_TEX_DUMP_AFTER=<s>`, `BAKUGAN_TEX_DUMP_ONLY=WxH,...`;
+  `BAKUGAN_TEX_LOG=1` registra cada fetch/conteúdo distinto. Conferido no jogo: título, menus, história,
+  loja, criação de personagem, batalha (cartas de habilidade, PRESS ✕) e os minigames Power, Shooting e
+  Timing Battle.
+- Pad ao vivo para testes: `BAKUGAN_INPUT_LIVE=<arquivo>` — o jogo relê o arquivo a cada 30 ms; uma linha
+  `<botões hex>[/LT/RT/LX/LY/RX/RY]` vira o controle 1 (tem prioridade sobre o script); `off` devolve ao
+  controle real/script. Com ele o name prompt abre normalmente.
 - Sem controle físico neste PC: entrada real de DS4/DualSense ainda **não testada** aqui (só o pad de
   script). Batalhas de 240 s com ícones PS: 0 erros, 0 underruns.
+
+## GPU travando na batalha → "device removed" (2026-12-14)
+- Sintoma: em algumas partidas (3 de ~35 testes, sempre ao mirar/escolher o Bakugan ou na vez da CPU) um
+  quadro leva 3-5 s ("slow frame ... gpu wait 4000+"), o Windows reinicia o driver e a imagem congela; o
+  log mostra depois `pipeline creation failed (0x887A0005)` (DXGI_ERROR_DEVICE_REMOVED). O jogo segue rodando.
+- Causa provável: os vertex shaders traduzidos (188 com controle de fluxo) viram `while (true) { switch (pc) }`;
+  laços como "para cada luz" só terminam quando uma constante do jogo manda (contador vs `$sharedRegister(12).w`,
+  `$spotLightsParam(0).w`). Com uma constante lixo/enorme num quadro a GPU gira até o TDR.
+- Correção (`shader_compiler.cpp`, `kInjectionVersion` 3): trava de 4096 voltas injetada no `while (true)`
+  (laços do Xenos têm no máximo 255 iterações). Batalha de 420 s depois: 0 erros, imagem normal.
+- Diagnóstico: `BAKUGAN_DRED=1` liga o DRED do D3D12; quando o device é removido o log ganha
+  `[gpu] device removed` + últimas operações da GPU e, se houver, o endereço da falha de página
+  (`presenter.cpp`, `ReportDeviceRemoved`). A travada não se repetiu nas partidas com DRED, então a causa
+  ainda não foi confirmada pelo DRED — se voltar, rodar com `BAKUGAN_DRED=1` e ler essas linhas.
 
 ## Menu de pausa no jogo (2026-12-14)
 - `runtime\gpu\pause_menu.cpp` + `presenter.cpp`: Dear ImGui (DX12) sobre o último quadro. Abre com
@@ -484,6 +509,9 @@ Pedido do usuário: controles de PS4/PS5 nativos + ícones do PlayStation no lau
   `git pull --ff-only --autostash`, submódulos de `third_party` se mudaram, XenonRecomp se
   `config\*.toml` mudou, `build.cmd`, reabre o launcher. Avisa (sem fazer) se `patches\` ou a extração de
   shaders mudaram. Teste sem publicar nada: `VESTROIA_UPDATE_TEST_COMMIT=<commit antigo>`.
+- Atualização automática (`[launcher] auto_update`, padrão 1, Opções "Instalar atualizações sozinho"; só
+  no checkout do código): com versão nova e o jogo fechado, o Início mostra 10 s de contagem ("Agora não"
+  pula aquele commit) e segue o mesmo fluxo do "Atualizar agora". Com o jogo aberto, espera ele fechar.
 
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:

@@ -1,5 +1,5 @@
-BAKUGAN: BATTLE BRAWLERS - PC RECOMPILATION (test build)
-========================================================
+﻿PROJECT VESTROIA - BAKUGAN: BATTLE BRAWLERS FOR PC (test build)
+===============================================================
 
 A native Windows version of the Xbox 360 game, made by static recompilation.
 It does NOT include the game files: you need your own copy (ISO) of "Bakugan: Battle Brawlers"
@@ -21,12 +21,13 @@ REQUIREMENTS
 
 SETUP
 -----
-1. Extract this whole package into a folder (e.g. C:\Games\BakuganRecomp).
-2. Run Bakugan.exe.
-3. The first time it asks for the game's ISO: click OK, pick the .iso file and wait for the
-   extraction (~1 minute). The files go to the "game" folder next to Bakugan.exe.
+1. Extract this whole package into a folder (e.g. C:\Games\ProjectVestroia).
+2. Run ProjectVestroia.exe (the launcher).
+3. In "Install game", click "Choose the ISO...", pick the .iso file and wait for the
+   extraction (~1 minute). The files go to the "game" folder next to the executables.
    (You can also extract the ISO yourself into that "game" folder; it must contain default.xex.)
-4. From then on, just run Bakugan.exe.
+4. Click PLAY. The launcher's "Options" page has fullscreen, VSync, window size, volume and
+   language.
 
 A "different version" warning means your ISO is not the USA version this recomp was built for;
 the game will most likely not work properly.
@@ -52,7 +53,10 @@ REPORTING A PROBLEM
 -------------------
 1. When the problem happens, press F12 (it leaves a mark in the log at that exact moment).
 2. Close the game.
-3. Send:
+3. In the launcher, open "Report a problem", describe what happened and click "Create report".
+   It makes a .zip on your Desktop with the log, the .dmp (if the game closed with an error),
+   your settings and your description (and your saves, if you tick that box). Send that .zip.
+   Or, to do it by hand, send:
    - bakugan.log (or that session's log inside logs\);
    - if the game closed by itself with an error message: the .dmp file named in the message
      (in logs\, same name as the log);

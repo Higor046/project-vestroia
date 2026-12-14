@@ -403,6 +403,26 @@ Decisão do usuário: os problemas do modo história (itens 4/5) serão relatado
 - Pendências: FFmpeg mínimo (só o decodificador XMA; hoje 90 MB de DLLs), teclado (roadmap item 3),
   proporção em monitores não 16:9 (hoje estica).
 
+## Project Vestroia — launcher e repositório (2026-12-14)
+Plano completo em `C:\Users\<usuário>\.claude\plans\scalable-foraging-thompson.md` (fases 1–5).
+- **Repositório** privado `Higor046/project-vestroia` (só código-fonte). `.gitignore` deixa de fora tudo
+  que vem do jogo ou é gerado (`game\`, `ppc\`, `shaders_pc\`, `config\image.bin`, stubs/trace gerados).
+  **Antes de cada push**: `tools\scripts\check_repo.ps1`. XenonRecomp/XenosRecomp são submódulos nos
+  commits upstream + `patches\*.patch` (regerar com `git -C tools\XenonRecomp diff --binary --output=...`).
+  Submódulos também: `third_party\imgui` (v1.93.1), `third_party\miniz` (3.1.2).
+- **`VestroiaCommon`** (`common\`): idioma (`settings.ini [general] language` 0 auto/1 PT/2 EN),
+  `FindGameRoot`, SHA-256, extrator XDVDFS com progresso (`ExtractIso`/`InstallFromIso`), `Settings` ⇄
+  `settings.ini`, `BuildReport` (zip miniz na Área de Trabalho: descrição, 2 logs mais novos + `.dmp`,
+  `VERSION.txt`, `settings.ini`, opcional `userdata\content`). Usada pelo jogo (`app\first_run.cpp`) e pelo
+  launcher.
+- **Launcher `ProjectVestroia.exe`** (`launcher\main.cpp`, D3D11 + ImGui; logo/ícone em `assets\`):
+  Início (status/JOGAR), Instalar (ISO → `game`), Opções, Relatar problema, pastas de saves/logs.
+  CLI: `--extract-iso <iso> <dir>`, `--report <out.txt> <descrição> [--saves]`, `--page <home|install|options|report>`
+  (capturas de tela). Teste: instalação numa pasta nova = 8075 arquivos, 0 hashes diferentes.
+- `Bakugan.exe` aberto direto sem `game\` → oferece abrir o launcher (fallback com caixas de mensagem se
+  o launcher não estiver junto). Janela: "Project Vestroia - Bakugan: Battle Brawlers".
+- Pacote: `dist\ProjectVestroia_<versão>\` (launcher + jogo).
+
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
 

@@ -114,9 +114,36 @@ target_compile_definitions(XenosRecompCore PUBLIC FMT_HEADER_ONLY _CRT_SECURE_NO
 target_compile_options(XenosRecompCore PRIVATE /FI${XENOS_DIR}/XenosRecomp/pch.h
     -Wno-switch -Wno-unused-variable -Wno-null-arithmetic -fms-extensions)
 
+# ---------------------------------------------------------------------------
+# Project Vestroia: shared code (ISO install, settings, bug reports), Dear ImGui, launcher
+# ---------------------------------------------------------------------------
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniz miniz EXCLUDE_FROM_ALL)
+add_library(VestroiaCommon STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/common.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/iso.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/report.cpp)
+target_include_directories(VestroiaCommon PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/common)
+target_link_libraries(VestroiaCommon PRIVATE miniz)
+target_compile_definitions(VestroiaCommon PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+
+set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
+add_library(ImGui STATIC
+    ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_win32.cpp ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp ${IMGUI_DIR}/backends/imgui_impl_dx12.cpp)
+target_include_directories(ImGui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+target_compile_definitions(ImGui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_OBSOLETE_FUNCTIONS PRIVATE UNICODE _UNICODE)
+
+enable_language(RC)
+add_executable(ProjectVestroia WIN32 ${CMAKE_CURRENT_SOURCE_DIR}/launcher/main.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/launcher.rc)
+target_link_libraries(ProjectVestroia PRIVATE VestroiaCommon ImGui d3d11 dxgi d3dcompiler comdlg32 shell32 ole32)
+target_compile_definitions(ProjectVestroia PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+target_compile_options(ProjectVestroia PRIVATE /EHsc /Z7)
+target_link_options(ProjectVestroia PRIVATE /DEBUG)
+
 add_executable(Bakugan
     ${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/app/first_run.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/bakugan.rc
     ${RUNTIME_SOURCES}
     ${STUBS_GEN}
 )
@@ -148,7 +175,7 @@ if(BAKUGAN_WITH_XENIA)
     target_link_libraries(Bakugan PRIVATE BakuganXeGlue)
 endif()
 target_compile_options(Bakugan PRIVATE /EHsc /arch:AVX /Z7 -Wno-unused-function -Wno-unused-variable)
-target_link_libraries(Bakugan PRIVATE BakuganPPC XenosRecompCore XenonUtils onecore winmm xinput dbghelp)
+target_link_libraries(Bakugan PRIVATE BakuganPPC XenosRecompCore XenonUtils VestroiaCommon ImGui onecore winmm xinput dbghelp)
 # Windows (GUI) subsystem: no console window on double-click; main() still runs via mainCRTStartup.
 # The runtime attaches to the parent terminal (or opens one with --console) for stderr output.
 target_link_options(Bakugan PRIVATE /DEBUG /STACK:0x1000000 /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)

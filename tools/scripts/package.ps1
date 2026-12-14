@@ -1,4 +1,4 @@
-# Builds the player package: dist\BakuganRecomp_<version>\ (+ .zip) with the executable, its DLLs,
+# Builds the player package: dist\ProjectVestroia_<version>\ (+ .zip) with the launcher, the game, its DLLs,
 # symbols (crash logs show function names), the runtime shader sources, the player readmes and the
 # third-party notices. Never includes game files: players extract their own ISO on first run.
 #
@@ -16,16 +16,16 @@ if ($Build) {
     & cmd /c "`"$root\build.cmd`" 2>&1" | Select-String -Pattern "error:|FAILED|Linking" | ForEach-Object { $_.Line }
     if ($LASTEXITCODE) { throw "build failed" }
 }
-if (Get-Process | Where-Object { $_.Path -eq (Join-Path $bin "Bakugan.exe") }) { throw "Bakugan.exe is running; close it first." }
+if (Get-Process | Where-Object { $_.Path -in @((Join-Path $bin "Bakugan.exe"), (Join-Path $bin "ProjectVestroia.exe")) }) { throw "Bakugan.exe or ProjectVestroia.exe is running; close it first." }
 
-$name = "BakuganRecomp_$Version"
+$name = "ProjectVestroia_$Version"
 $dist = Join-Path $root "dist"
 $out = Join-Path $dist $name
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory -Force $out | Out-Null
 
 # Executable, symbols and DLLs.
-$files = @("Bakugan.exe", "Bakugan.pdb", "dxcompiler.dll", "dxil.dll")
+$files = @("ProjectVestroia.exe", "ProjectVestroia.pdb", "Bakugan.exe", "Bakugan.pdb", "dxcompiler.dll", "dxil.dll")
 $files += (Get-ChildItem $bin -Filter "avcodec-*.dll").Name
 $files += (Get-ChildItem $bin -Filter "avutil-*.dll").Name
 $files += (Get-ChildItem $bin -Filter "swresample-*.dll").Name
@@ -46,10 +46,12 @@ $sections = @(
     @{ Title = "XenonRecomp (PowerPC recompiler; generated code support headers)"; File = "tools\XenonRecomp\LICENSE.md" },
     @{ Title = "XenosRecomp (Xenos shader translator)"; File = "tools\XenosRecomp\LICENSE.md" },
     @{ Title = "xxHash"; File = "tools\XenosRecomp\thirdparty\xxHash\LICENSE" },
-    @{ Title = "{fmt}"; File = "tools\XenosRecomp\thirdparty\fmt\LICENSE" }
+    @{ Title = "{fmt}"; File = "tools\XenosRecomp\thirdparty\fmt\LICENSE" },
+    @{ Title = "Dear ImGui (launcher and in-game menu UI)"; File = "third_party\imgui\LICENSE.txt" },
+    @{ Title = "miniz (bug report zip)"; File = "third_party\miniz\LICENSE" }
 )
 $text = @"
-THIRD-PARTY NOTICES - Bakugan: Battle Brawlers PC recompilation
+THIRD-PARTY NOTICES - Project Vestroia (Bakugan: Battle Brawlers PC recompilation)
 ================================================================
 
 FFmpeg (avcodec, avutil, swresample DLLs) - XMA audio decoding

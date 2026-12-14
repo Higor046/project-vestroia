@@ -1,4 +1,4 @@
-﻿// Bakugan: Battle Brawlers - native PC runtime for the statically recompiled X360 executable.
+// Bakugan: Battle Brawlers - native PC runtime for the statically recompiled X360 executable.
 #include "../runtime/common.h"
 #include "../runtime/loader.h"
 #include "../runtime/memory.h"
@@ -260,8 +260,8 @@ int main(int argc, char** argv)
                        L"Could not load default.xex (corrupted file or a different version).");
         return 1;
     }
-    if (!(gpu::UseNative() ? gpu::Init("Bakugan: Battle Brawlers (recomp, native renderer)", 1280, 720)
-                            : xegpu::Init("Bakugan: Battle Brawlers (recomp)", 1280, 720)))
+    if (!(gpu::UseNative() ? gpu::Init("Project Vestroia - Bakugan: Battle Brawlers", 1280, 720)
+                            : xegpu::Init("Project Vestroia - Bakugan: Battle Brawlers (Xenia GPU)", 1280, 720)))
     {
         LOGE("GPU initialization failed (see bakugan_gpu.log)");
         app::ShowError(L"Não foi possível iniciar o Direct3D 12. Atualize o driver da placa de vídeo (é necessária uma GPU com DirectX 12).",

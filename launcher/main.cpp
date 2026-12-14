@@ -1,0 +1,710 @@
+// Project Vestroia launcher: install the game from the player's ISO, options (settings.ini), bug
+// report zip, and start Bakugan.exe. Win32 + D3D11 + Dear ImGui; mouse, keyboard or controller.
+//   ProjectVestroia.exe                       the launcher
+//   ProjectVestroia.exe --extract-iso <iso> <dir>   extraction only (setup scripts), exit code 0/1
+//   ProjectVestroia.exe --report <out.txt> <description> [--saves]   builds the report zip, writes its path to out.txt
+//   ProjectVestroia.exe --page <home|install|options|report>   opens on that page
+#include "vestroia.h"
+#include "resource.h"
+
+#include <imgui.h>
+#include <imgui_impl_dx11.h>
+#include <imgui_impl_win32.h>
+
+#include <d3d11.h>
+#include <dxgi.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
+#include <commdlg.h>
+#include <shellapi.h>
+#include <shlobj.h>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#pragma comment(lib, "windowscodecs.lib")
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+using Microsoft::WRL::ComPtr;
+using namespace vestroia;
+
+namespace
+{
+    // ---- D3D11 ----
+    ComPtr<ID3D11Device> g_device;
+    ComPtr<ID3D11DeviceContext> g_context;
+    ComPtr<IDXGISwapChain> g_swapChain;
+    ComPtr<ID3D11RenderTargetView> g_rtv;
+    UINT g_resizeWidth = 0, g_resizeHeight = 0;
+
+    void CreateRenderTarget()
+    {
+        ComPtr<ID3D11Texture2D> back;
+        g_swapChain->GetBuffer(0, IID_PPV_ARGS(&back));
+        g_device->CreateRenderTargetView(back.Get(), nullptr, &g_rtv);
+    }
+
+    bool CreateDevice(HWND hwnd)
+    {
+        DXGI_SWAP_CHAIN_DESC sd = {};
+        sd.BufferCount = 2;
+        sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.OutputWindow = hwnd;
+        sd.SampleDesc.Count = 1;
+        sd.Windowed = TRUE;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+        HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &sd,
+                                                   &g_swapChain, &g_device, nullptr, &g_context);
+        if (hr == DXGI_ERROR_UNSUPPORTED) // no GPU driver: software rasterizer is fine for a launcher
+            hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &sd,
+                                               &g_swapChain, &g_device, nullptr, &g_context);
+        if (FAILED(hr))
+            return false;
+        CreateRenderTarget();
+        return true;
+    }
+
+    // Logo (PNG embedded as RCDATA) -> D3D11 texture via WIC.
+    ComPtr<ID3D11ShaderResourceView> g_logo;
+    ImVec2 g_logoSize;
+    void LoadLogo()
+    {
+        HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_LOGO), MAKEINTRESOURCEW(10)); // RT_RCDATA
+        if (!res)
+            return;
+        const void* data = LockResource(LoadResource(nullptr, res));
+        DWORD size = SizeofResource(nullptr, res);
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<IWICStream> stream;
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        ComPtr<IWICFormatConverter> converter;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+            FAILED(wic->CreateStream(&stream)) ||
+            FAILED(stream->InitializeFromMemory(static_cast<BYTE*>(const_cast<void*>(data)), size)) ||
+            FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)) ||
+            FAILED(decoder->GetFrame(0, &frame)) || FAILED(wic->CreateFormatConverter(&converter)) ||
+            FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+            return;
+        UINT w = 0, h = 0;
+        converter->GetSize(&w, &h);
+        std::vector<uint8_t> pixels(size_t(w) * h * 4);
+        if (FAILED(converter->CopyPixels(nullptr, w * 4, UINT(pixels.size()), pixels.data())))
+            return;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_IMMUTABLE;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init = { pixels.data(), w * 4, 0 };
+        ComPtr<ID3D11Texture2D> tex;
+        if (SUCCEEDED(g_device->CreateTexture2D(&td, &init, &tex)) && SUCCEEDED(g_device->CreateShaderResourceView(tex.Get(), nullptr, &g_logo)))
+            g_logoSize = ImVec2(float(w), float(h));
+    }
+
+    // ---- theme (colors of the logo: red, white, black) ----
+    const ImVec4 kRed(0.843f, 0.098f, 0.125f, 1.0f);      // #D71920
+    const ImVec4 kRedHover(0.925f, 0.200f, 0.220f, 1.0f);
+    const ImVec4 kRedActive(0.650f, 0.060f, 0.090f, 1.0f);
+    const ImVec4 kInk(0.08f, 0.08f, 0.09f, 1.0f);
+    const ImVec4 kMuted(0.42f, 0.42f, 0.45f, 1.0f);
+    const ImVec4 kOk(0.10f, 0.55f, 0.25f, 1.0f);
+    ImFont* g_fontBody = nullptr;
+    ImFont* g_fontBold = nullptr;
+    float g_dpi = 1.0f;
+
+    void ApplyTheme()
+    {
+        ImGuiStyle& s = ImGui::GetStyle();
+        ImGui::StyleColorsLight(&s);
+        s.WindowRounding = 0;
+        s.ChildRounding = 10;
+        s.FrameRounding = 8;
+        s.GrabRounding = 8;
+        s.FramePadding = ImVec2(12, 8);
+        s.ItemSpacing = ImVec2(10, 10);
+        s.WindowPadding = ImVec2(24, 24);
+        ImVec4* c = s.Colors;
+        c[ImGuiCol_WindowBg] = ImVec4(1, 1, 1, 1);
+        c[ImGuiCol_ChildBg] = ImVec4(0.955f, 0.955f, 0.960f, 1);
+        c[ImGuiCol_Text] = kInk;
+        c[ImGuiCol_TextDisabled] = kMuted;
+        c[ImGuiCol_Border] = ImVec4(0.85f, 0.85f, 0.87f, 1);
+        c[ImGuiCol_FrameBg] = ImVec4(1, 1, 1, 1);
+        c[ImGuiCol_FrameBgHovered] = ImVec4(1.0f, 0.93f, 0.93f, 1);
+        c[ImGuiCol_FrameBgActive] = ImVec4(1.0f, 0.88f, 0.88f, 1);
+        c[ImGuiCol_CheckMark] = kRed;
+        c[ImGuiCol_SliderGrab] = kRed;
+        c[ImGuiCol_SliderGrabActive] = kRedActive;
+        c[ImGuiCol_Button] = ImVec4(0.90f, 0.90f, 0.92f, 1);
+        c[ImGuiCol_ButtonHovered] = ImVec4(1.0f, 0.86f, 0.86f, 1);
+        c[ImGuiCol_ButtonActive] = ImVec4(1.0f, 0.78f, 0.78f, 1);
+        c[ImGuiCol_Header] = ImVec4(1.0f, 0.90f, 0.90f, 1);
+        c[ImGuiCol_HeaderHovered] = ImVec4(1.0f, 0.84f, 0.84f, 1);
+        c[ImGuiCol_PlotHistogram] = kRed;
+        c[ImGuiCol_NavCursor] = kRed;
+        s.FrameBorderSize = 1;
+        s.ScaleAllSizes(g_dpi);
+        s.FontScaleDpi = g_dpi;
+    }
+
+    bool Button(const char* label, ImVec2 size, bool primary = false, bool enabled = true)
+    {
+        if (!enabled)
+            ImGui::BeginDisabled();
+        if (primary)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Button, kRed);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kRedHover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, kRedActive);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+            ImGui::PushStyleColor(ImGuiCol_Border, kRedActive);
+        }
+        bool pressed = ImGui::Button(label, size);
+        if (primary)
+            ImGui::PopStyleColor(5);
+        if (!enabled)
+            ImGui::EndDisabled();
+        return pressed && enabled;
+    }
+
+    void Heading(const char* text)
+    {
+        ImGui::PushFont(g_fontBold, 30.0f);
+        ImGui::TextUnformatted(text);
+        ImGui::PopFont();
+        ImGui::Spacing();
+    }
+
+    void Paragraph(const char* text, ImVec4 color = kInk)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        ImGui::TextWrapped("%s", text);
+        ImGui::PopStyleColor();
+    }
+
+    // ---- state ----
+    enum class Page { Home, Install, Options, Report };
+    Page g_page = Page::Home;
+    fs::path g_root;              // game root (empty: not installed)
+    enum class Version { Missing, Checking, Ok, Mismatch };
+    std::atomic<Version> g_version{ Version::Missing };
+    Settings g_settings;
+    std::string g_message;        // last status line (UTF-8)
+    bool g_messageError = false;
+    HWND g_hwnd = nullptr;
+
+    void CheckInstall()
+    {
+        g_root = FindGameRoot();
+        if (g_root.empty())
+        {
+            g_version = Version::Missing;
+            return;
+        }
+        g_version = Version::Checking;
+        fs::path xex = g_root / "game" / "default.xex";
+        std::thread([xex] { g_version = Sha256File(xex) == kExpectedXexSha256 ? Version::Ok : Version::Mismatch; }).detach();
+    }
+
+    void OpenFolder(const fs::path& path)
+    {
+        std::error_code ec;
+        fs::create_directories(path, ec);
+        ShellExecuteW(g_hwnd, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+
+    void Play()
+    {
+        fs::path exe = ExeDir() / "Bakugan.exe";
+        if (!fs::exists(exe))
+        {
+            g_message = T("Bakugan.exe não encontrado ao lado do launcher. Extraia o pacote inteiro de novo.",
+                          "Bakugan.exe not found next to the launcher. Extract the whole package again.");
+            g_messageError = true;
+            return;
+        }
+        std::wstring cmd = L"\"" + exe.wstring() + L"\"";
+        STARTUPINFOW si = { sizeof(si) };
+        PROCESS_INFORMATION pi = {};
+        if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_root.c_str(), &si, &pi))
+        {
+            g_message = T("Não foi possível abrir o jogo.", "Could not start the game.");
+            g_messageError = true;
+            return;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (g_settings.closeOnPlay)
+            PostQuitMessage(0);
+        else
+        {
+            g_message = T("Jogo aberto.", "Game started.");
+            g_messageError = false;
+        }
+    }
+
+    // ---- install ----
+    struct Install
+    {
+        ExtractProgress progress;
+        std::atomic<int> state{ 0 }; // 0 idle, 1 running, 2 done, 3 failed
+        std::string error;
+        fs::path iso;
+    };
+    std::unique_ptr<Install> g_install;
+
+    bool PickIso(fs::path& iso)
+    {
+        wchar_t file[MAX_PATH] = {};
+        OPENFILENAMEW ofn = { sizeof(ofn) };
+        ofn.hwndOwner = g_hwnd;
+        ofn.lpstrFilter = Portuguese() ? L"Imagem de disco do Xbox 360 (*.iso)\0*.iso\0Todos os arquivos\0*.*\0"
+                                       : L"Xbox 360 disc image (*.iso)\0*.iso\0All files\0*.*\0";
+        ofn.lpstrFile = file;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrTitle = T(L"Selecione a ISO de Bakugan: Battle Brawlers (Xbox 360)", L"Select your Bakugan: Battle Brawlers (Xbox 360) ISO");
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+        if (!GetOpenFileNameW(&ofn))
+            return false;
+        iso = file;
+        return true;
+    }
+
+    void StartInstall(const fs::path& iso)
+    {
+        g_install = std::make_unique<Install>();
+        g_install->iso = iso;
+        g_install->state = 1;
+        Install* job = g_install.get();
+        std::thread([job] {
+            std::string error;
+            bool ok = InstallFromIso(job->iso, InstallRoot(), &job->progress, error);
+            job->error = error;
+            job->state = ok ? 2 : 3;
+        }).detach();
+    }
+
+    // ---- pages ----
+    void PageHome()
+    {
+        Heading(T("Bem-vindo, Brawler!", "Welcome, Brawler!"));
+        Paragraph(T("Bakugan: Battle Brawlers (Xbox 360) rodando nativo no PC.", "Bakugan: Battle Brawlers (Xbox 360) running natively on PC."), kMuted);
+        ImGui::Spacing();
+        ImGui::BeginChild("status", ImVec2(0, 150 * g_dpi), ImGuiChildFlags_None);
+        ImGui::PushFont(g_fontBold, 0.0f);
+        ImGui::TextUnformatted(T("Estado", "Status"));
+        ImGui::PopFont();
+        switch (g_version.load())
+        {
+        case Version::Missing:
+            ImGui::TextColored(kRed, "%s", T("Jogo não instalado. Use \"Instalar jogo\" e escolha a sua ISO.", "Game not installed. Use \"Install game\" and pick your ISO."));
+            break;
+        case Version::Checking:
+            ImGui::TextColored(kMuted, "%s", T("Verificando os arquivos do jogo...", "Checking the game files..."));
+            break;
+        case Version::Ok:
+            ImGui::TextColored(kOk, "%s", T("Jogo instalado - versão americana (USA) confirmada.", "Game installed - USA version confirmed."));
+            break;
+        case Version::Mismatch:
+            ImGui::TextColored(kRed, "%s", T("Atenção: o default.xex não é a versão americana; o jogo pode não funcionar.", "Warning: default.xex is not the USA version; the game may not work."));
+            break;
+        }
+        if (!g_root.empty())
+            ImGui::TextColored(kMuted, "%s", (std::string(T("Pasta: ", "Folder: ")) + Narrow(g_root.wstring())).c_str());
+        ImGui::EndChild();
+        ImGui::Spacing();
+        bool installed = g_version == Version::Ok || g_version == Version::Mismatch;
+        ImGui::PushFont(g_fontBold, 26.0f);
+        if (Button(T("JOGAR", "PLAY"), ImVec2(260 * g_dpi, 64 * g_dpi), true, installed))
+            Play();
+        ImGui::PopFont();
+        ImGui::Spacing();
+        Paragraph(T("Dentro do jogo: Alt+Enter ou F11 = tela cheia, F12 = marcar um problema no log.",
+                    "In game: Alt+Enter or F11 = fullscreen, F12 = mark a problem in the log."), kMuted);
+    }
+
+    void PageInstall()
+    {
+        Heading(T("Instalar o jogo", "Install the game"));
+        Paragraph(T("O Project Vestroia usa a SUA cópia de Bakugan: Battle Brawlers (Xbox 360, versão americana). "
+                    "Escolha o arquivo .iso do jogo: os arquivos (~3,2 GB) serão extraídos para a pasta \"game\" ao lado do launcher.",
+                    "Project Vestroia uses YOUR copy of Bakugan: Battle Brawlers (Xbox 360, USA version). "
+                    "Pick the game's .iso file: its files (~3.2 GB) are extracted into the \"game\" folder next to the launcher."));
+        ImGui::Spacing();
+        int state = g_install ? g_install->state.load() : 0;
+        if (state == 1)
+        {
+            uint64_t done = g_install->progress.done, total = std::max<uint64_t>(g_install->progress.total, 1);
+            char overlay[64];
+            snprintf(overlay, sizeof(overlay), "%llu / %llu MB", (unsigned long long)(done >> 20), (unsigned long long)(total >> 20));
+            ImGui::ProgressBar(float(double(done) / double(total)), ImVec2(-1, 34 * g_dpi), overlay);
+            std::string current;
+            {
+                std::lock_guard lock(g_install->progress.mutex);
+                current = g_install->progress.current;
+            }
+            ImGui::TextColored(kMuted, "%s", current.c_str());
+            if (Button(T("Cancelar", "Cancel"), ImVec2(180 * g_dpi, 0)))
+                g_install->progress.cancel = true;
+            return;
+        }
+        if (state == 2)
+        {
+            g_install.reset();
+            CheckInstall();
+            g_message = T("Jogo instalado! Volte ao início e clique em JOGAR.", "Game installed! Go back home and press PLAY.");
+            g_messageError = false;
+            g_page = Page::Home;
+            return;
+        }
+        if (state == 3)
+        {
+            std::string error = g_install->error;
+            g_install.reset();
+            if (error != "cancelled")
+            {
+                g_message = std::string(T("Não foi possível instalar: ", "Install failed: ")) + error;
+                g_messageError = true;
+            }
+        }
+        if (Button(T("Escolher a ISO...", "Choose the ISO..."), ImVec2(260 * g_dpi, 52 * g_dpi), true))
+        {
+            fs::path iso;
+            if (PickIso(iso))
+                StartInstall(iso);
+        }
+        if (!g_root.empty())
+        {
+            ImGui::Spacing();
+            Paragraph(T("O jogo já está instalado; instalar de novo substitui a pasta \"game\" (os saves não são apagados).",
+                        "The game is already installed; installing again replaces the \"game\" folder (saves are kept)."), kMuted);
+        }
+    }
+
+    void PageOptions()
+    {
+        Heading(T("Opções", "Options"));
+        bool changed = false;
+        const char* languages[] = { T("Automático (idioma do Windows)", "Automatic (Windows language)"), "Português (Brasil)", "English" };
+        ImGui::SetNextItemWidth(320 * g_dpi);
+        changed |= ImGui::Combo(T("Idioma", "Language"), &g_settings.language, languages, 3);
+        ImGui::Spacing();
+        ImGui::PushFont(g_fontBold, 0.0f);
+        ImGui::TextUnformatted(T("Vídeo", "Video"));
+        ImGui::PopFont();
+        changed |= ImGui::Checkbox(T("Tela cheia", "Fullscreen"), &g_settings.fullscreen);
+        changed |= ImGui::Checkbox(T("VSync (sincronia vertical)", "VSync"), &g_settings.vsync);
+        const float scales[] = { 1.0f, 1.25f, 1.5f, 2.0f };
+        const char* scaleNames[] = { "1280x720 (1x)", "1600x900 (1.25x)", "1920x1080 (1.5x)", "2560x1440 (2x)" };
+        int scale = 0;
+        for (int i = 0; i < 4; i++)
+            if (std::abs(g_settings.windowScale - scales[i]) < 0.01f)
+                scale = i;
+        ImGui::SetNextItemWidth(320 * g_dpi);
+        if (ImGui::Combo(T("Tamanho da janela", "Window size"), &scale, scaleNames, 4))
+        {
+            g_settings.windowScale = scales[scale];
+            changed = true;
+        }
+        ImGui::Spacing();
+        ImGui::PushFont(g_fontBold, 0.0f);
+        ImGui::TextUnformatted(T("Áudio", "Audio"));
+        ImGui::PopFont();
+        ImGui::SetNextItemWidth(320 * g_dpi);
+        changed |= ImGui::SliderInt(T("Volume", "Volume"), &g_settings.volume, 0, 100, "%d%%");
+        changed |= ImGui::Checkbox(T("Áudio acompanha o FPS (sem cortes quando o jogo fica lento)", "Audio follows the frame rate (no gaps when the game slows down)"),
+                                   &g_settings.followFps);
+        ImGui::Spacing();
+        ImGui::PushFont(g_fontBold, 0.0f);
+        ImGui::TextUnformatted("Launcher");
+        ImGui::PopFont();
+        changed |= ImGui::Checkbox(T("Fechar o launcher ao abrir o jogo", "Close the launcher when the game starts"), &g_settings.closeOnPlay);
+        if (changed)
+            SaveSettings(g_settings);
+        ImGui::Spacing();
+        Paragraph(T("As opções são salvas na hora e valem na próxima vez que o jogo abrir.", "Options are saved right away and apply the next time the game starts."), kMuted);
+    }
+
+    char g_reportText[4096] = {};
+    bool g_reportSaves = false;
+    fs::path g_lastReport;
+
+    void PageReport()
+    {
+        Heading(T("Relatar um problema", "Report a problem"));
+        Paragraph(T("Descreva o que aconteceu: o que você estava fazendo (modo história? qual batalha? menu?), o que deu errado e se acontece de novo. "
+                    "Dica: no jogo, aperte F12 na hora do problema para marcar o momento no log.",
+                    "Describe what happened: what you were doing (story mode? which battle? a menu?), what went wrong and whether it happens again. "
+                    "Tip: in game, press F12 when it happens to mark the moment in the log."));
+        ImGui::InputTextMultiline("##desc", g_reportText, sizeof(g_reportText), ImVec2(-1, 180 * g_dpi));
+        ImGui::Checkbox(T("Incluir meus saves (para problemas de save)", "Include my saves (for save problems)"), &g_reportSaves);
+        ImGui::Spacing();
+        if (Button(T("Gerar relatório", "Create report"), ImVec2(260 * g_dpi, 52 * g_dpi), true))
+        {
+            fs::path root = g_root.empty() ? InstallRoot() : g_root;
+            ReportResult r = BuildReport(root, g_reportText, g_reportSaves);
+            if (r.error.empty())
+            {
+                g_lastReport = r.zip;
+                g_message = std::string(T("Relatório criado na Área de Trabalho: ", "Report created on the Desktop: ")) + Narrow(r.zip.filename().wstring());
+                g_messageError = false;
+            }
+            else
+            {
+                g_message = std::string(T("Não foi possível criar o relatório: ", "Could not create the report: ")) + r.error;
+                g_messageError = true;
+            }
+        }
+        if (!g_lastReport.empty())
+        {
+            ImGui::SameLine();
+            if (Button(T("Mostrar o arquivo", "Show the file"), ImVec2(220 * g_dpi, 52 * g_dpi)))
+            {
+                std::wstring args = L"/select,\"" + g_lastReport.wstring() + L"\"";
+                ShellExecuteW(g_hwnd, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+            }
+            Paragraph(T("Envie esse .zip para o desenvolvedor junto com a descrição.", "Send that .zip to the developer."), kMuted);
+        }
+    }
+
+    void Frame()
+    {
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(vp->WorkPos);
+        ImGui::SetNextWindowSize(vp->WorkSize);
+        ImGui::Begin("Project Vestroia", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                                   ImGuiWindowFlags_NoBringToFrontOnFocus);
+        float side = 330 * g_dpi;
+        ImGui::BeginChild("side", ImVec2(side, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        float navWidth = side - 10 * g_dpi;
+        if (g_logo)
+        {
+            // Logo sized to leave room for the 7 buttons below it.
+            float buttons = 7 * 42 * g_dpi + 9 * ImGui::GetStyle().ItemSpacing.y;
+            float h = std::clamp(ImGui::GetContentRegionAvail().y - buttons, 120 * g_dpi, navWidth * g_logoSize.y / g_logoSize.x);
+            float w = h * g_logoSize.x / g_logoSize.y;
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (navWidth - w) / 2);
+            ImGui::Image(ImTextureRef(ImTextureID(g_logo.Get())), ImVec2(w, h));
+        }
+        ImGui::Spacing();
+        ImVec2 nav(navWidth, 42 * g_dpi);
+        bool installed = !g_root.empty();
+        auto navButton = [&](const char* label, Page page) {
+            bool current = g_page == page;
+            if (Button(label, nav, current))
+                g_page = page, g_message.clear();
+        };
+        navButton(T("Início", "Home"), Page::Home);
+        navButton(installed ? T("Reinstalar jogo", "Reinstall game") : T("Instalar jogo", "Install game"), Page::Install);
+        navButton(T("Opções", "Options"), Page::Options);
+        navButton(T("Relatar problema", "Report a problem"), Page::Report);
+        ImGui::Spacing();
+        fs::path root = installed ? g_root : InstallRoot();
+        if (Button(T("Pasta de saves", "Saves folder"), nav))
+            OpenFolder(root / "userdata");
+        if (Button(T("Pasta de logs", "Logs folder"), nav))
+            OpenFolder(root / "logs");
+        if (Button(T("Sair", "Quit"), nav))
+            PostQuitMessage(0);
+        ImGui::EndChild();
+        ImGui::SameLine();
+        ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding);
+        switch (g_page)
+        {
+        case Page::Home: PageHome(); break;
+        case Page::Install: PageInstall(); break;
+        case Page::Options: PageOptions(); break;
+        case Page::Report: PageReport(); break;
+        }
+        if (!g_message.empty())
+        {
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::TextColored(g_messageError ? kRed : kOk, "%s", g_message.c_str());
+        }
+        ImGui::EndChild();
+        ImGui::End();
+    }
+
+    LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+    {
+        if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp))
+            return true;
+        switch (msg)
+        {
+        case WM_SIZE:
+            if (wp != SIZE_MINIMIZED)
+            {
+                g_resizeWidth = LOWORD(lp);
+                g_resizeHeight = HIWORD(lp);
+            }
+            return 0;
+        case WM_GETMINMAXINFO:
+        {
+            auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
+            mm->ptMinTrackSize = { LONG(900 * g_dpi), LONG(600 * g_dpi) };
+            return 0;
+        }
+        case WM_SYSCOMMAND:
+            if ((wp & 0xfff0) == SC_KEYMENU)
+                return 0;
+            break;
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
+{
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argc >= 4 && std::wstring(argv[1]) == L"--extract-iso")
+    {
+        std::string error;
+        bool ok = ExtractIso(argv[2], argv[3], nullptr, error);
+        if (!ok)
+            MessageBoxW(nullptr, Widen(error).c_str(), L"Project Vestroia", MB_OK | MB_ICONERROR);
+        return ok ? 0 : 1;
+    }
+    if (argc >= 4 && std::wstring(argv[1]) == L"--report")
+    {
+        bool saves = argc >= 5 && std::wstring(argv[4]) == L"--saves";
+        fs::path root = FindGameRoot();
+        ReportResult r = BuildReport(root.empty() ? ExeDir() : root, Narrow(argv[3]), saves);
+        if (FILE* f = _wfopen(argv[2], L"wb"))
+        {
+            fprintf(f, "%s\n%d\n%s\n", Narrow(r.zip.wstring()).c_str(), r.files, r.error.c_str());
+            fclose(f);
+        }
+        return r.error.empty() ? 0 : 1;
+    }
+    // Single instance: bring the existing launcher to the front.
+    CreateMutexW(nullptr, TRUE, L"ProjectVestroiaLauncher");
+    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        if (HWND other = FindWindowW(L"ProjectVestroia", nullptr))
+            SetForegroundWindow(other);
+        return 0;
+    }
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    ImGui_ImplWin32_EnableDpiAwareness();
+    POINT origin = { 0, 0 };
+    g_dpi = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY));
+
+    WNDCLASSEXW wc = { sizeof(wc) };
+    wc.style = CS_CLASSDC;
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = instance;
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_VESTROIA));
+    wc.hIconSm = wc.hIcon;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"ProjectVestroia";
+    RegisterClassExW(&wc);
+    int w = int(1120 * g_dpi), h = int(700 * g_dpi);
+    RECT work;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Project Vestroia", WS_OVERLAPPEDWINDOW, work.left + (work.right - work.left - w) / 2,
+                             work.top + (work.bottom - work.top - h) / 2, w, h, nullptr, nullptr, instance, nullptr);
+    if (!g_hwnd || !CreateDevice(g_hwnd))
+    {
+        MessageBoxW(nullptr, T(L"Não foi possível iniciar o Direct3D.", L"Could not start Direct3D."), L"Project Vestroia", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    ShowWindow(g_hwnd, SW_SHOWDEFAULT);
+    UpdateWindow(g_hwnd);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    wchar_t windows[MAX_PATH];
+    GetWindowsDirectoryW(windows, MAX_PATH);
+    fs::path fonts = fs::path(windows) / "Fonts";
+    std::error_code ec;
+    if (fs::exists(fonts / "segoeui.ttf", ec))
+        g_fontBody = io.Fonts->AddFontFromFileTTF(Narrow((fonts / "segoeui.ttf").wstring()).c_str(), 20.0f);
+    if (fs::exists(fonts / "seguibl.ttf", ec))
+        g_fontBold = io.Fonts->AddFontFromFileTTF(Narrow((fonts / "seguibl.ttf").wstring()).c_str(), 20.0f);
+    else if (fs::exists(fonts / "segoeuib.ttf", ec))
+        g_fontBold = io.Fonts->AddFontFromFileTTF(Narrow((fonts / "segoeuib.ttf").wstring()).c_str(), 20.0f);
+    if (!g_fontBody)
+        g_fontBody = io.Fonts->AddFontDefault();
+    if (!g_fontBold)
+        g_fontBold = g_fontBody;
+    ApplyTheme();
+    ImGui_ImplWin32_Init(g_hwnd);
+    ImGui_ImplDX11_Init(g_device.Get(), g_context.Get());
+    LoadLogo();
+
+    g_settings = LoadSettings();
+    CheckInstall();
+    if (g_root.empty())
+        g_page = Page::Install;
+    // --page <home|install|options|report>: open on a given page (screenshots/tests).
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::wstring(argv[i]) == L"--page")
+        {
+            std::wstring p = argv[i + 1];
+            g_page = p == L"install" ? Page::Install : p == L"options" ? Page::Options : p == L"report" ? Page::Report : Page::Home;
+        }
+
+    bool done = false;
+    while (!done)
+    {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            if (msg.message == WM_QUIT)
+                done = true;
+        }
+        if (done)
+            break;
+        if (g_resizeWidth && g_resizeHeight)
+        {
+            g_rtv.Reset();
+            g_swapChain->ResizeBuffers(0, g_resizeWidth, g_resizeHeight, DXGI_FORMAT_UNKNOWN, 0);
+            g_resizeWidth = g_resizeHeight = 0;
+            CreateRenderTarget();
+        }
+        ImGui_ImplDX11_NewFrame();
+        ImGui_ImplWin32_NewFrame();
+        ImGui::NewFrame();
+        Frame();
+        ImGui::Render();
+        const float clear[4] = { 1, 1, 1, 1 };
+        ID3D11RenderTargetView* rtv = g_rtv.Get();
+        g_context->OMSetRenderTargets(1, &rtv, nullptr);
+        g_context->ClearRenderTargetView(rtv, clear);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        g_swapChain->Present(1, 0);
+    }
+    if (g_install && g_install->state == 1)
+    {
+        g_install->progress.cancel = true;
+        while (g_install->state == 1)
+            Sleep(20);
+    }
+    ImGui_ImplDX11_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext();
+    return 0;
+}

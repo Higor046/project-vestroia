@@ -1,5 +1,5 @@
-BAKUGAN: BATTLE BRAWLERS - RECOMPILAÇÃO PARA PC (versão de teste)
-=================================================================
+﻿PROJECT VESTROIA - BAKUGAN: BATTLE BRAWLERS PARA PC (versão de teste)
+=====================================================================
 
 Esta é uma versão nativa para Windows do jogo de Xbox 360, feita por recompilação estática.
 Ela NÃO inclui os arquivos do jogo: você precisa da sua própria cópia (ISO) de
@@ -22,12 +22,13 @@ REQUISITOS
 
 INSTALAÇÃO
 ----------
-1. Extraia este pacote inteiro numa pasta (ex.: C:\Jogos\BakuganRecomp).
-2. Abra o Bakugan.exe.
-3. Na primeira vez ele pede a ISO do jogo: clique em OK, escolha o arquivo .iso e aguarde a
-   extração (~1 minuto). Os arquivos vão para a pasta "game" ao lado do Bakugan.exe.
+1. Extraia este pacote inteiro numa pasta (ex.: C:\Jogos\ProjectVestroia).
+2. Abra o ProjectVestroia.exe (o launcher).
+3. Em "Instalar jogo", clique em "Escolher a ISO...", escolha o arquivo .iso e aguarde a
+   extração (~1 minuto). Os arquivos vão para a pasta "game" ao lado dos executáveis.
    (Se preferir, extraia a ISO você mesmo para essa pasta "game"; ela deve conter o default.xex.)
-4. Depois disso, é só abrir o Bakugan.exe.
+4. Clique em JOGAR. Nas "Opções" do launcher dá para escolher tela cheia, VSync, tamanho da
+   janela, volume e idioma.
 
 Se aparecer um aviso de "versão diferente", sua ISO não é a versão americana para a qual esta
 recomp foi feita; o jogo provavelmente não vai funcionar direito.
@@ -53,7 +54,10 @@ COMO RELATAR UM PROBLEMA
 ------------------------
 1. Quando acontecer o problema, aperte F12 (isso deixa uma marca no log no momento exato).
 2. Feche o jogo.
-3. Envie:
+3. No launcher, abra "Relatar problema", descreva o que aconteceu e clique em "Gerar relatório".
+   Ele cria um .zip na sua Área de Trabalho com o log, o .dmp (se o jogo fechou com erro), as
+   configurações e a sua descrição (e os saves, se você marcar a opção). Envie esse .zip.
+   Se preferir fazer à mão, envie:
    - o arquivo bakugan.log (ou o log daquela sessão, dentro de logs\);
    - se o jogo fechou sozinho com uma mensagem de erro: o arquivo .dmp indicado na mensagem
      (fica em logs\, com o mesmo nome do log);

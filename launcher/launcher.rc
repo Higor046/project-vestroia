@@ -1,0 +1,4 @@
+#include "resource.h"
+
+IDI_VESTROIA ICON   "../assets/vestroia.ico"
+IDR_LOGO     RCDATA "../assets/logo.png"

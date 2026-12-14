@@ -1,0 +1,3 @@
+#include "../launcher/resource.h"
+
+IDI_VESTROIA ICON "../assets/vestroia.ico"

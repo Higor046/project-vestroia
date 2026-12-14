@@ -1,0 +1,69 @@
+// Project Vestroia - code shared by the game (Bakugan.exe) and the launcher (ProjectVestroia.exe):
+// game-file discovery, ISO extraction, version check, settings.ini, bug-report zip, UI language.
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <mutex>
+#include <string>
+
+namespace vestroia
+{
+    namespace fs = std::filesystem;
+
+    // ---- language: settings.ini [general] language = 0 auto (PT-BR if the Windows display language
+    // or the regional format is Portuguese), 1 Portuguese, 2 English ----
+    bool Portuguese();
+    void SetLanguage(int language);
+    inline const char* T(const char* pt, const char* en) { return Portuguese() ? pt : en; }
+    inline const wchar_t* T(const wchar_t* pt, const wchar_t* en) { return Portuguese() ? pt : en; }
+    std::wstring Widen(const std::string& utf8);
+    std::string Narrow(const std::wstring& wide);
+
+    // ---- layout ----
+    fs::path ExeDir();
+    // The "root" holds game\, userdata\, logs\ and bakugan.log: the first of the working directory,
+    // the executable's folder and its parent that has game\default.xex. Empty if none.
+    fs::path FindGameRoot();
+    // Where a fresh install goes (next to the executables).
+    inline fs::path InstallRoot() { return ExeDir(); }
+
+    // ---- version ----
+    // SHA-256 of the default.xex this build was recompiled from (Bakugan: Battle Brawlers, USA).
+    constexpr const char* kExpectedXexSha256 = "7F47FF62B744239FB3C1B98BB9CA26AB38B3D33CD148BBA6D14C03739F7AB29B";
+    std::string Sha256File(const fs::path& path); // uppercase hex, empty on error
+
+    // ---- ISO (XDVDFS) extraction ----
+    struct ExtractProgress
+    {
+        std::atomic<uint64_t> done{ 0 }, total{ 0 };
+        std::atomic<bool> cancel{ false };
+        std::mutex mutex;
+        std::string current; // file being written (guarded by mutex)
+    };
+    // Extracts every file of the image into `out` (created). `progress` may be null.
+    bool ExtractIso(const fs::path& iso, const fs::path& out, ExtractProgress* progress, std::string& error);
+    // Full install: extracts into <root>\game.partial, then renames to <root>\game.
+    bool InstallFromIso(const fs::path& iso, const fs::path& root, ExtractProgress* progress, std::string& error);
+
+    // ---- settings.ini (next to the executables) ----
+    struct Settings
+    {
+        bool fullscreen = false;
+        bool vsync = false;
+        float windowScale = 1.0f; // windowed size = 1280x720 * scale
+        int volume = 100;         // 0..100, master
+        bool followFps = true;    // audio follows the video frame rate
+        bool closeOnPlay = true;  // launcher closes when the game starts
+        int language = 0;         // 0 auto, 1 Portuguese, 2 English
+    };
+    fs::path SettingsPath();
+    Settings LoadSettings();
+    void SaveSettings(const Settings& s);
+
+    // ---- bug report ----
+    struct ReportResult { fs::path zip; std::string error; int files = 0; };
+    // Zip on the Desktop with the newest log of `root` (+ its .dmp), VERSION.txt, settings.ini, the
+    // player's description and, optionally, userdata\ (saves).
+    ReportResult BuildReport(const fs::path& root, const std::string& description, bool includeSaves);
+}

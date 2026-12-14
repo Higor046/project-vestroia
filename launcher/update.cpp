@@ -14,6 +14,7 @@ namespace vestroia::update
 {
     namespace
     {
+        constexpr const wchar_t* kReleaseTag = L"launcher-latest"; // .github/workflows/launcher.yml
         std::mutex g_mutex;
         Status g_status;
         std::atomic<bool> g_running{ false };
@@ -131,44 +132,133 @@ namespace vestroia::update
             return int(code);
         }
 
-        // Newest commit of main through the public GitHub API (works once the repository is public).
-        std::string ApiLatest()
+        // HTTPS GET (redirects followed: GitHub release downloads go to another host). Returns the HTTP
+        // status (0 = no connection); stops reading after maxBytes.
+        DWORD HttpsGet(const std::wstring& host, const std::wstring& path, std::string& body, size_t maxBytes, DWORD timeoutMs = 15000)
         {
-            std::string repo = kRepoUrl;
-            const std::string prefix = "https://github.com/";
-            if (repo.rfind(prefix, 0) != 0)
-                return {};
-            std::wstring path = L"/repos/" + Widen(repo.substr(prefix.size())) + L"/commits/main";
-            std::string body;
+            body.clear();
+            DWORD status = 0, size = sizeof(status);
             HINTERNET session = WinHttpOpen(L"ProjectVestroia-launcher", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                                             WINHTTP_NO_PROXY_BYPASS, 0);
             if (!session)
-                return {};
-            WinHttpSetTimeouts(session, 10000, 10000, 10000, 10000);
-            HINTERNET connect = WinHttpConnect(session, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+                return 0;
+            WinHttpSetTimeouts(session, int(timeoutMs), int(timeoutMs), int(timeoutMs), int(timeoutMs));
+            HINTERNET connect = WinHttpConnect(session, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
             HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                                              WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
                                         : nullptr;
-            const wchar_t* headers = L"Accept: application/vnd.github.sha\r\n";
-            DWORD status = 0, size = sizeof(status);
-            if (request && WinHttpSendRequest(request, headers, DWORD(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            if (request && WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
                 WinHttpReceiveResponse(request, nullptr) &&
                 WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size,
                                     WINHTTP_NO_HEADER_INDEX) &&
                 status == 200)
             {
-                char buf[256];
+                std::vector<char> buf(64 * 1024);
                 DWORD n = 0;
-                while (body.size() < 4096 && WinHttpReadData(request, buf, sizeof(buf), &n) && n)
-                    body.append(buf, n);
+                while (body.size() < maxBytes && WinHttpReadData(request, buf.data(), DWORD(buf.size()), &n) && n)
+                    body.append(buf.data(), n);
             }
             if (request)
                 WinHttpCloseHandle(request);
             if (connect)
                 WinHttpCloseHandle(connect);
             WinHttpCloseHandle(session);
-            body = Trim(body);
-            return IsHash(body) ? body : std::string();
+            return status;
+        }
+
+        std::wstring RepoPath() // "/Higor046/project-vestroia"
+        {
+            std::string repo = kRepoUrl;
+            const std::string prefix = "https://github.com";
+            return repo.rfind(prefix, 0) == 0 ? Widen(repo.substr(prefix.size())) : std::wstring();
+        }
+
+        // version.txt of the rolling launcher release: "commit <40 hex>" and "sha256 <64 hex>" lines.
+        bool ReleaseVersion(std::string& commit, std::string& sha256, std::string& error)
+        {
+            std::string body;
+            DWORD status = HttpsGet(L"github.com", RepoPath() + L"/releases/download/" + kReleaseTag + L"/version.txt", body, 4096);
+            if (status != 200)
+            {
+                error = status ? "version.txt: HTTP " + std::to_string(status) : std::string("GitHub not reachable");
+                return false;
+            }
+            for (const std::string& line : Lines(body))
+            {
+                if (line.rfind("commit ", 0) == 0)
+                    commit = Trim(line.substr(7));
+                else if (line.rfind("sha256 ", 0) == 0)
+                    sha256 = Trim(line.substr(7));
+            }
+            for (char& c : sha256)
+                c = char(toupper(static_cast<unsigned char>(c)));
+            if (!IsHash(commit) || sha256.size() != 64)
+            {
+                error = "version.txt: unexpected content";
+                return false;
+            }
+            return true;
+        }
+
+        fs::path SelfPath()
+        {
+            wchar_t exe[MAX_PATH];
+            DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            return fs::path(std::wstring(exe, n));
+        }
+
+        void SetFailed(const std::string& error)
+        {
+            std::lock_guard lock(g_mutex);
+            g_status.state = State::Failed;
+            g_status.error = error;
+            g_status.finishedAt = GetTickCount64();
+        }
+
+        void RunInstall(std::string expectedSha)
+        {
+            std::string body;
+            DWORD status = HttpsGet(L"github.com", RepoPath() + L"/releases/download/" + kReleaseTag + L"/ProjectVestroia.exe", body,
+                                    64u << 20, 60000);
+            if (status != 200)
+                return SetFailed(status ? "download: HTTP " + std::to_string(status) : std::string("download failed"));
+            if (body.size() < (1u << 20) || body.compare(0, 2, "MZ") != 0)
+                return SetFailed("download: not an executable");
+            fs::path self = SelfPath();
+            fs::path fresh = self;
+            fresh += L".new";
+            fs::path old = self;
+            old += L".old";
+            {
+                FILE* f = _wfopen(fresh.c_str(), L"wb");
+                if (!f)
+                    return SetFailed("cannot write next to the launcher (folder is read-only?)");
+                bool ok = fwrite(body.data(), 1, body.size(), f) == body.size();
+                ok = fclose(f) == 0 && ok;
+                if (!ok)
+                    return SetFailed("cannot write next to the launcher (disk full?)");
+            }
+            if (Sha256File(fresh) != expectedSha)
+            {
+                DeleteFileW(fresh.c_str());
+                return SetFailed("download: SHA-256 does not match version.txt");
+            }
+            // A running exe can be renamed (not overwritten): move it aside, put the new one in its place.
+            DeleteFileW(old.c_str());
+            if (!MoveFileExW(self.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING))
+            {
+                DeleteFileW(fresh.c_str());
+                return SetFailed("cannot replace ProjectVestroia.exe");
+            }
+            if (!MoveFileExW(fresh.c_str(), self.c_str(), MOVEFILE_REPLACE_EXISTING))
+            {
+                MoveFileExW(old.c_str(), self.c_str(), MOVEFILE_REPLACE_EXISTING);
+                DeleteFileW(fresh.c_str());
+                return SetFailed("cannot replace ProjectVestroia.exe");
+            }
+            std::lock_guard lock(g_mutex);
+            g_status.state = State::Installed;
+            g_status.finishedAt = GetTickCount64();
         }
 
         void RunCheck()
@@ -215,19 +305,16 @@ namespace vestroia::update
             }
             else
             {
-                // Package: the newest commit through git (if installed and allowed), else the public API.
-                std::string remote;
-                if (RunGit({}, L"ls-remote " + Widen(kRepoUrl) + L".git refs/heads/main", out, 30000) == 0 && out.size() >= 40)
-                    remote = out.substr(0, 40);
-                if (!IsHash(remote))
-                    remote = ApiLatest();
-                if (!IsHash(remote))
-                    s.error = out.empty() ? "GitHub not reachable" : LastLine(out);
+                // Package: the launcher built for the newest commit (rolling release, see update.h).
+                std::string remote, sha;
+                if (!ReleaseVersion(remote, sha, s.error))
+                    ;
                 else if (!IsHash(built))
                     s.error = "unknown build";
                 else
                 {
                     s.remote = remote.substr(0, 7);
+                    s.sha256 = sha;
                     s.state = remote == built ? State::UpToDate : State::Available;
                 }
             }
@@ -247,6 +334,50 @@ namespace vestroia::update
         if (fs::exists(repo / ".git", ec) && fs::exists(repo / "launcher" / "main.cpp", ec) && fs::exists(repo / "tools" / "scripts" / "update.ps1", ec))
             return repo;
         return {};
+    }
+
+    void InstallAsync()
+    {
+        std::string sha;
+        {
+            std::lock_guard lock(g_mutex);
+            if (g_status.state != State::Available || g_status.sha256.empty())
+                return;
+            if (g_running.exchange(true))
+                return;
+            g_status.state = State::Installing;
+            sha = g_status.sha256;
+        }
+        std::thread([sha] {
+            RunInstall(sha);
+            g_running = false;
+        }).detach();
+    }
+
+    bool Restart()
+    {
+        std::wstring cmd = L"\"" + SelfPath().wstring() + L"\" --wait-pid " + std::to_wstring(GetCurrentProcessId());
+        STARTUPINFOW si = { sizeof(si) };
+        PROCESS_INFORMATION pi = {};
+        if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, ExeDir().c_str(), &si, &pi))
+            return false;
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return true;
+    }
+
+    void Startup(int argc, wchar_t** argv)
+    {
+        for (int i = 1; i + 1 < argc; i++)
+            if (std::wstring(argv[i]) == L"--wait-pid")
+                if (HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, DWORD(_wtoi(argv[i + 1]))))
+                {
+                    WaitForSingleObject(p, 15000);
+                    CloseHandle(p);
+                }
+        fs::path old = SelfPath();
+        old += L".old";
+        DeleteFileW(old.c_str());
     }
 
     void CheckAsync()

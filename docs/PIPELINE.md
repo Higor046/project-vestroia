@@ -512,6 +512,13 @@ Pedido do usuário: controles de PS4/PS5 nativos + ícones do PlayStation no lau
 - Atualização automática (`[launcher] auto_update`, padrão 1, Opções "Instalar atualizações sozinho"; só
   no checkout do código): com versão nova e o jogo fechado, o Início mostra 10 s de contagem ("Agora não"
   pula aquele commit) e segue o mesmo fluxo do "Atualizar agora". Com o jogo aberto, espera ele fechar.
+- Launcher baixado do GitHub (pacote, sem checkout): `.github/workflows/launcher.yml` compila só o launcher
+  (`-DVESTROIA_LAUNCHER_ONLY=ON`: sem ppc/, FFmpeg nem dados do jogo) a cada push no `main` e publica na
+  release fixa `launcher-latest` o `ProjectVestroia.exe` + `version.txt` (`commit <sha>`, `sha256 <hex>`).
+  O launcher compara o commit; "Atualizar agora" (ou o automático) baixa o exe, confere o SHA-256, renomeia
+  o exe em uso para `.old`, põe o novo no lugar e reabre (`--wait-pid`); o `.old` é apagado ao abrir.
+  Push de arquivos em `.github/workflows` exige o escopo `workflow` no login do gh
+  (`gh auth refresh -h github.com -s workflow`).
 
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:

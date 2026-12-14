@@ -3,7 +3,11 @@
 //  - Source checkout (launcher built in <repo>\build*\): `git fetch origin main` with the git login of
 //    this PC (the repository is private), then the missing commits and their titles. "Update now" runs
 //    tools\scripts\update.ps1: waits for the launcher to close, pulls, builds, reopens the launcher.
-//  - Package (no checkout): `git ls-remote`, then the public GitHub API; only says a newer version exists.
+//  - Package (no checkout): the rolling GitHub release `launcher-latest` (built by
+//    .github/workflows/launcher.yml on every push) has version.txt ("commit <sha>", "sha256 <hex>") and
+//    ProjectVestroia.exe. A different commit = update; Install() downloads the exe, checks the SHA-256,
+//    swaps it for the running one (the old file becomes ProjectVestroia.exe.old, deleted next start)
+//    and the launcher restarts itself.
 // Nothing here ever asks for a password: git runs with prompts disabled and no window.
 // Test: VESTROIA_UPDATE_TEST_COMMIT=<older commit> makes the launcher believe it was built from it.
 #pragma once
@@ -14,7 +18,7 @@
 
 namespace vestroia::update
 {
-    enum class State { Idle, Checking, UpToDate, Available, Failed };
+    enum class State { Idle, Checking, UpToDate, Available, Failed, Installing, Installed };
     struct Status
     {
         State state = State::Idle;
@@ -23,6 +27,7 @@ namespace vestroia::update
         std::vector<std::string> changes; // their titles, newest first (source checkout only)
         std::string error;                // State::Failed
         uint64_t finishedAt = 0;          // GetTickCount64() when the last check ended (0: never)
+        std::string sha256;               // package: SHA-256 of the new ProjectVestroia.exe (uppercase hex)
     };
 
     // Source checkout this launcher was built in, empty for a package.
@@ -32,4 +37,10 @@ namespace vestroia::update
     Status Get();
     // Source checkout: starts tools\scripts\update.ps1 in its own console; the caller then quits.
     bool StartUpdate(std::string& error);
+    // Package: downloads and swaps ProjectVestroia.exe on a background thread (State::Installing, then
+    // Installed or Failed). After Installed, Restart() starts the new launcher; the caller then quits.
+    void InstallAsync();
+    bool Restart();
+    // Launcher start: removes ProjectVestroia.exe.old left by an update; waits for `--wait-pid <pid>`.
+    void Startup(int argc, wchar_t** argv);
 }

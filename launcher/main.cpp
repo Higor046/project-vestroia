@@ -383,8 +383,20 @@ namespace
         return commit.substr(0, 7) + (date.empty() ? "" : " (" + date + ")");
     }
 
+    // Package: a launcher built for the newest commit can be downloaded (GitHub release).
+    bool CanSelfUpdate()
+    {
+        update::Status u = update::Get();
+        return update::RepoRoot().empty() && u.state == update::State::Available && !u.sha256.empty();
+    }
+
     void DoUpdate()
     {
+        if (CanSelfUpdate())
+        {
+            update::InstallAsync();
+            return;
+        }
         if (update::RepoRoot().empty())
         {
             std::wstring url = Widen(std::string(kRepoUrl) + "/commits/main");
@@ -403,18 +415,27 @@ namespace
 
     void UpdateButton()
     {
-        bool repo = !update::RepoRoot().empty();
-        if (Button(repo ? T("Atualizar agora", "Update now") : T("Ver no GitHub", "View on GitHub"), ImVec2(230 * g_dpi, 44 * g_dpi), true))
+        bool repo = !update::RepoRoot().empty(), self = CanSelfUpdate();
+        if (Button(repo || self ? T("Atualizar agora", "Update now") : T("Ver no GitHub", "View on GitHub"), ImVec2(230 * g_dpi, 44 * g_dpi), true))
             DoUpdate();
         if (repo)
             Paragraph(T("O launcher fecha, baixa a versão nova, compila (alguns minutos) e abre de novo. Feche o jogo antes.",
                         "The launcher closes, downloads the new version, builds it (a few minutes) and reopens. Close the game first."), kMuted);
+        else if (self)
+            Paragraph(T("Baixa o launcher novo do GitHub (alguns segundos) e reabre.", "Downloads the new launcher from GitHub (a few seconds) and reopens."),
+                      kMuted);
     }
 
     // Home: shown only when GitHub has a newer version.
     void UpdateBanner()
     {
         update::Status u = update::Get();
+        if (u.state == update::State::Installing || u.state == update::State::Installed)
+        {
+            ImGui::TextColored(kRed, "%s", T("Baixando a versão nova do launcher...", "Downloading the new launcher..."));
+            ImGui::Spacing();
+            return;
+        }
         if (u.state != update::State::Available)
             return;
         ImGui::PushStyleColor(ImGuiCol_ChildBg, kNewsBg);
@@ -471,6 +492,10 @@ namespace
         case update::State::Available:
             ImGui::TextColored(kRed, T("Nova versão disponível: %s", "New version available: %s"), u.remote.c_str());
             UpdateButton();
+            break;
+        case update::State::Installing:
+        case update::State::Installed:
+            ImGui::TextColored(kMuted, "%s", T("Baixando a versão nova do launcher...", "Downloading the new launcher..."));
             break;
         case update::State::Failed:
             ImGui::TextColored(kMuted, "%s", T("Não foi possível verificar agora (sem internet ou sem acesso ao repositório no GitHub).",
@@ -661,9 +686,8 @@ namespace
             if (g_settings.checkUpdates)
                 update::CheckAsync();
         }
-        if (!update::RepoRoot().empty())
-            changed |= ImGui::Checkbox(T("Instalar atualizações sozinho (com o jogo fechado)", "Install updates by itself (while the game is closed)"),
-                                       &g_settings.autoUpdate);
+        changed |= ImGui::Checkbox(T("Instalar atualizações sozinho (com o jogo fechado)", "Install updates by itself (while the game is closed)"),
+                                   &g_settings.autoUpdate);
         UpdateStatus();
         if (changed)
             SaveSettings(g_settings);
@@ -855,6 +879,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         }
         return r.error.empty() ? 0 : 1;
     }
+    update::Startup(argc, argv); // after a self-update: wait for the old launcher, delete its .old file
     // Single instance: bring the existing launcher to the front.
     CreateMutexW(nullptr, TRUE, L"ProjectVestroiaLauncher");
     if (GetLastError() == ERROR_ALREADY_EXISTS)
@@ -947,6 +972,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             g_resizeWidth = g_resizeHeight = 0;
             CreateRenderTarget();
         }
+        // Package self-update done: start the new launcher (it waits for this one) and quit.
+        if (update::Get().state == update::State::Installed)
+        {
+            static bool restarted = false;
+            if (!restarted)
+            {
+                restarted = true;
+                if (update::Restart())
+                    PostQuitMessage(0);
+                else
+                {
+                    g_message = T("Launcher atualizado - abra de novo para usar a versão nova.", "Launcher updated - open it again to use the new version.");
+                    g_messageError = false;
+                }
+            }
+        }
         if (g_settings.checkUpdates)
         {
             update::Status u = update::Get();
@@ -963,9 +1004,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                     g_messageError = false;
                 }
             }
-            // Automatic install: source checkout only (a package has nothing to build from).
+            // Automatic install: source checkout (pull + build) or package (download the new launcher).
             bool wantAuto = g_settings.autoUpdate && u.state == update::State::Available && u.remote != g_autoUpdateSkipped &&
-                            !update::RepoRoot().empty();
+                            (!update::RepoRoot().empty() || !u.sha256.empty());
             static uint64_t lastGameCheck = 0;
             static bool gameRunning = false;
             if (wantAuto && GetTickCount64() - lastGameCheck > 2000)

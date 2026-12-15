@@ -236,10 +236,16 @@ namespace
     void Play()
     {
         fs::path exe = ExeDir() / "Bakugan.exe";
-        if (!fs::exists(exe))
+        std::error_code ec;
+        if (!fs::exists(exe, ec) || !fs::exists(ExeDir() / "dxcompiler.dll", ec) || !fs::exists(ExeDir() / "shaders_pc", ec))
         {
-            g_message = T("Bakugan.exe não encontrado ao lado do launcher. Extraia o pacote inteiro de novo.",
-                          "Bakugan.exe not found next to the launcher. Extract the whole package again.");
+            // The launcher from GitHub comes alone; the game executable, its DLLs and shaders_pc\ come in the package.
+            g_message = T("Faltam os arquivos do jogo nesta pasta (Bakugan.exe, as DLLs e a pasta shaders_pc). "
+                          "O launcher baixado do GitHub vem sozinho: extraia aqui o pacote ProjectVestroia_<data>.zip inteiro "
+                          "(a pasta game e os saves continuam).",
+                          "The game files are missing from this folder (Bakugan.exe, the DLLs and the shaders_pc folder). "
+                          "The launcher from GitHub comes alone: extract the whole ProjectVestroia_<date>.zip package here "
+                          "(the game folder and your saves are kept).");
             g_messageError = true;
             return;
         }
@@ -812,7 +818,9 @@ namespace
         {
             ImGui::Spacing();
             ImGui::Separator();
-            ImGui::TextColored(g_messageError ? kRed : kOk, "%s", g_message.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, g_messageError ? kRed : kOk);
+            ImGui::TextWrapped("%s", g_message.c_str());
+            ImGui::PopStyleColor();
         }
         // Controller: button hints at the bottom; circle/B goes back home, START/OPTIONS plays.
         bool installed2 = g_version == Version::Ok || g_version == Version::Mismatch;

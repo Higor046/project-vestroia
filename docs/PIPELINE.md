@@ -426,6 +426,14 @@ Plano completo em `C:\Users\<usuário>\.claude\plans\scalable-foraging-thompson.
   Início (status/JOGAR), Instalar (ISO → `game`), Opções, Relatar problema, pastas de saves/logs.
   CLI: `--extract-iso <iso> <dir>`, `--report <out.txt> <descrição> [--saves]`, `--page <home|install|options|report>`
   (capturas de tela). Teste: instalação numa pasta nova = 8075 arquivos, 0 hashes diferentes.
+- **Visual (2026-12-15)**: menu lateral escuro com ícones (fonte Segoe Fluent Icons / Segoe MDL2 Assets do
+  próprio Windows, mesclada nas fontes do ImGui; sem ela, só texto) e o logo num painel branco; cada página
+  com faixa vermelha em gradiente no topo (`PageHeader`) e conteúdo em cartões brancos (`BeginCard`/`EndCard`,
+  faixa colorida à esquerda: vermelho = ação, âmbar = atualização/recompilação, verde = sucesso). Início:
+  cartão "Estado" (arquivos do jogo, jogo compilado, controle), "Atalhos no jogo" com teclas desenhadas e
+  rodapé fixo com JOGAR + "Pronto para jogar". Opções em abas (Vídeo / Áudio e controles / Launcher e
+  atualizações). Mensagens viram um cartão no topo da página, com botão de fechar. Navegação por controle
+  igual (itens do menu são `InvisibleButton`).
 - `Bakugan.exe` aberto direto sem `game\` → oferece abrir o launcher (fallback com caixas de mensagem se
   o launcher não estiver junto). Janela: "Project Vestroia - Bakugan: Battle Brawlers".
 - Pacote: `dist\ProjectVestroia_<versão>\` (launcher + jogo).

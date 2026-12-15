@@ -499,6 +499,7 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             s_list->SetDescriptorHeaps(2, heaps);
             s_list->SetGraphicsRootSignature(s_rootSignature.Get());
             s_listOpen = true;
+            detail::GpuTimestamp(s_list.Get(), 0); // GPU frame time: start of the title's frame
         }
 
         // ---- render targets ----
@@ -596,7 +597,12 @@ void main(triangle V v[3], inout TriangleStream<V> s)
         std::shared_ptr<const std::vector<uint8_t>> s_blitVs, s_blitPs;
         std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>> s_blitPso; // by RTV format
         const char* kBlitVs = "float4 main(uint id : SV_VertexID) : SV_Position { float2 uv = float2((id << 1) & 2, id & 2); return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }";
-        const char* kBlitPs = "Texture2D<float4> t : register(t0); cbuffer C : register(b0) { uint2 s; }; float4 main(float4 p : SV_Position) : SV_Target { return t.Load(int3(int2(p.xy) * int2(s), 0)); }";
+        // Scaled resolve: pixel <- sample grid (x*s.x + o.x .. + n.x-1, y*s.y + o.y .. + n.y-1), averaged
+        // (RB_COPY_CONTROL copy_sample_select: one sample, or the mean of 2 or 4 like the hardware).
+        const char* kBlitPs = "Texture2D<float4> t : register(t0); cbuffer C : register(b0) { uint2 s; uint2 o; uint2 n; };"
+                              "float4 main(float4 p : SV_Position) : SV_Target { int2 b = int2(p.xy) * int2(s) + int2(o); float4 c = 0;"
+                              "for (uint y = 0; y < n.y; y++) for (uint x = 0; x < n.x; x++) c += t.Load(int3(b + int2(x, y), 0));"
+                              "return c / float(n.x * n.y); }";
 
         ID3D12PipelineState* GetBlitPso(DXGI_FORMAT format)
         {
@@ -614,7 +620,7 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                 params[0].DescriptorTable.pDescriptorRanges = &range;
                 params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
                 params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-                params[1].Constants.Num32BitValues = 2;
+                params[1].Constants.Num32BitValues = 6;
                 params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
                 D3D12_ROOT_SIGNATURE_DESC desc = {};
                 desc.NumParameters = 2;
@@ -1294,6 +1300,9 @@ void main(triangle V v[3], inout TriangleStream<V> s)
 
         // ---- samplers ----
         std::unordered_map<uint64_t, uint32_t> s_samplers;
+        // Anisotropic filtering (video option): 1 = off, else 2/4/8/16 for every linear sampler. Part of the
+        // sampler cache key, so a change from the menu simply creates the new samplers on first use.
+        std::atomic<int> s_anisotropy{ 1 };
         D3D12_TEXTURE_ADDRESS_MODE AddressMode(uint32_t clamp)
         {
             switch (clamp)
@@ -1311,7 +1320,8 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             uint32_t clampX = (f[0] >> 10) & 7, clampY = (f[0] >> 13) & 7, clampZ = (f[0] >> 16) & 7;
             uint32_t mag = (f[3] >> 19) & 3, min = (f[3] >> 21) & 3;
             bool linear = (mag == 1) || (min == 1);
-            uint64_t key = clampX | (clampY << 3) | (clampZ << 6) | (uint64_t(linear) << 9);
+            uint32_t aniso = linear ? uint32_t(s_anisotropy.load(std::memory_order_relaxed)) : 1;
+            uint64_t key = clampX | (clampY << 3) | (clampZ << 6) | (uint64_t(linear) << 9) | (uint64_t(aniso) << 10);
             auto it = s_samplers.find(key);
             if (it != s_samplers.end())
                 return it->second;
@@ -1319,6 +1329,11 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                 return 0;
             D3D12_SAMPLER_DESC d = {};
             d.Filter = linear ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT;
+            if (aniso > 1)
+            {
+                d.Filter = D3D12_FILTER_ANISOTROPIC;
+                d.MaxAnisotropy = aniso;
+            }
             d.AddressU = AddressMode(clampX);
             d.AddressV = AddressMode(clampY);
             d.AddressW = AddressMode(clampZ);
@@ -2670,8 +2685,40 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                     D3D12_GPU_DESCRIPTOR_HANDLE h0 = s_srvHeap->GetGPUDescriptorHandleForHeapStart();
                     h0.ptr += UINT64(sourceTarget->depthSrv) * s_srvIncrement;
                     s_list->SetGraphicsRootDescriptorTable(0, h0);
-                    UINT scale[2] = { sx, sy };
-                    s_list->SetGraphicsRoot32BitConstants(1, 2, scale, 0);
+                    // copy_sample_select (sanitized like Xenia's SanitizeCopySampleSelect; depth is never
+                    // averaged). Host sample grid: 4x sample i at (i & 1, i >> 1), 2x sample i at (0, i).
+                    static const bool pointResolve = getenv("BAKUGAN_RESOLVE_POINT") != nullptr; // diagnostics: old behaviour (sample 0)
+                    uint32_t select = pointResolve ? 0 : (copyControl >> 4) & 7;
+                    if (msaa >= 2)
+                    {
+                        select = std::min(select, 6u);
+                        if (depthSource)
+                            select = select == 5 ? 2 : (select == 4 || select == 6) ? 0 : select;
+                    }
+                    else if (msaa == 1)
+                    {
+                        select = select == 2 ? 0 : select == 3 ? 1 : std::min(select, 4u);
+                        if (depthSource && select == 4)
+                            select = 0;
+                    }
+                    else
+                        select = 0;
+                    UINT consts[6] = { sx, sy, 0, 0, 1, 1 };
+                    if (select < 4)
+                    {
+                        consts[2] = msaa >= 2 ? (select & 1) : 0;
+                        consts[3] = msaa >= 2 ? (select >> 1) : select;
+                    }
+                    else if (msaa == 1)
+                        consts[5] = 2;                            // 2x: samples 0+1 (vertical pair)
+                    else
+                    {
+                        consts[3] = select == 5 ? 1 : 0;          // 4x: 01 = top pair, 23 = bottom pair
+                        consts[4] = 2;
+                        consts[5] = select == 6 ? 2 : 1;          // 0123 = all four
+                    }
+                    DLOG("[draw]   resolve samples: select %u -> offset %u,%u count %ux%u", select, consts[2], consts[3], consts[4], consts[5]);
+                    s_list->SetGraphicsRoot32BitConstants(1, 6, consts, 0);
                     s_list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                     s_list->DrawInstanced(3, 1, 0, 0);
                     s_list->SetGraphicsRootSignature(s_rootSignature.Get()); // back to the main signature
@@ -2905,5 +2952,15 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                  (unsigned long long)s_stats.noTarget, (unsigned long long)s_stats.noPipeline, (unsigned long long)s_stats.resolves,
                  (unsigned long long)s_stats.clears, (unsigned long long)s_stats.textures, (unsigned long long)s_stats.uploads);
         return front != nullptr;
+    }
+}
+
+namespace rt::gpu::detail
+{
+    void RendererSetAnisotropy(int level)
+    {
+        int l = level >= 16 ? 16 : level >= 8 ? 8 : level >= 4 ? 4 : level >= 2 ? 2 : 1;
+        render::s_anisotropy = l;
+        LOGI("Video: anisotropic filtering %s", l > 1 ? (std::to_string(l) + "x").c_str() : "off");
     }
 }

@@ -28,6 +28,8 @@ namespace rt
 namespace rt::gpu::detail
 {
     void PresenterSetVsync(bool on);
+    void PresenterSetScaler(int scaler, int sharpness);
+    void RendererSetAnisotropy(int level);
     void PresenterSetFullscreen(bool on);
     bool PresenterFullscreen();
     HWND PresenterWindow();
@@ -309,6 +311,36 @@ namespace rt::gpu::menu
             {
                 detail::PresenterSetVsync(s_settings.vsync);
                 changed = true;
+            }
+            const char* scalerNames[] = { T("Bilinear (simples)", "Bilinear (plain)"), "AMD FSR 1" };
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+            if (ImGui::Combo(T("Escala da imagem", "Image scaling"), &s_settings.upscaler, scalerNames, 2))
+            {
+                detail::PresenterSetScaler(s_settings.upscaler, s_settings.sharpness);
+                changed = true;
+            }
+            if (s_settings.upscaler == 1)
+            {
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+                if (ImGui::SliderInt(T("Nitidez (FSR)", "Sharpness (FSR)"), &s_settings.sharpness, 0, 100, "%d%%"))
+                {
+                    detail::PresenterSetScaler(s_settings.upscaler, s_settings.sharpness);
+                    changed = true;
+                }
+            }
+            {
+                const char* anisoNames[] = { T("Desligado", "Off"), "2x", "4x", "8x", "16x" };
+                const int anisoLevels[] = { 1, 2, 4, 8, 16 };
+                int item = 0;
+                while (item < 4 && anisoLevels[item] < s_settings.anisotropy)
+                    item++;
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+                if (ImGui::Combo(T("Filtro anisotrópico", "Anisotropic filtering"), &item, anisoNames, 5))
+                {
+                    s_settings.anisotropy = anisoLevels[item];
+                    detail::RendererSetAnisotropy(s_settings.anisotropy);
+                    changed = true;
+                }
             }
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
             if (ImGui::SliderInt(T("Volume", "Volume"), &s_settings.volume, 0, 100, "%d%%"))

@@ -540,7 +540,8 @@ Só começar depois que o jogo estiver estável e jogável do início ao fim. Or
    downscale (2x → 1080p) ou upscale (720p + FSR). Como o código é nativo, dá para mudar direto no
    código do jogo o tamanho dos render targets/resolves e corrigir efeitos que dependem de pixel fixo
    (bloom, sombras, efeitos de tela, aliasing de EDRAM).
-2. **FSR 1 + presets gráficos** — FSR 1 (EASU + CAS) como pós-processo em D3D12 (o presenter do Xenia
+2. **FSR 1 + presets gráficos** — *FSR 1 feito em 2026-12-15 (ver "Feito: saída na resolução da janela
+   + FSR 1"); faltam presets, anisotrópico, AA.* FSR 1 (EASU + CAS) como pós-processo em D3D12 (o presenter do Xenia
    já tem; levar para o renderizador nativo). Presets Baixo/Médio/Alto/Ultra = resolução interna +
    FSR/nitidez + anisotrópico + AA + VSync, salvos em `config/` (menu no jogo: item 5). 60 fps: item 6.
    - **Anti-aliasing** (opção "Anti-aliasing" na aba Gráficos):
@@ -758,6 +759,42 @@ esses comandos, sem mexer no código do jogo (exceto 60 fps). Detalhes do render
   intermediário reexecutando-a com as matrizes interpoladas.
 - **Ordem de implementação:** só depois da paridade com o Xenia (3D da batalha correto) — apresentação
   na GPU → escala → SMAA/FSR → anisotrópico/VSync → MSAA real → 60 fps.
+
+### Feito: saída na resolução da janela + FSR 1 (2026-12-15)
+- `settings.ini` ganhou `[graphics]`: `upscaler` (0 bilinear, 1 FSR 1), `sharpness` (0–100), e já reserva
+  `aa`, `anisotropy`, `render_scale`, `fps60`, `preset` para as próximas fases.
+- **Presenter** (`runtime/gpu/presenter.cpp`):
+  - a swap chain agora tem o tamanho da área cliente da janela (ou do monitor em tela cheia) e é
+    redimensionada no `WM_SIZE` (`ApplyResize`, na thread da GPU; minimizar não muda o tamanho);
+  - o quadro do jogo (1280x720) é copiado para `s_frame` e escalado por shader (`Compose`) para um
+    retângulo 16:9 com faixas pretas; o menu ImGui é desenhado depois, na resolução da janela.
+- **`runtime/gpu/postfx.cpp`** + `shaders/postfx.hlsl`:
+  - passes bilinear, FSR 1 EASU (escala) e RCAS (nitidez; `stops = 2*(1 - nitidez/100)`);
+  - pixel shaders sobre um triângulo de tela cheia, compilados pelo DXC na inicialização;
+  - o HLSL e os headers da AMD (`third_party/fsr1`, MIT, FidelityFX-FSR v1.0.2) entram no exe como
+    texto (`tools/cmake/embed_text.cmake` → `build/generated/postfx_embedded.cpp`);
+  - se o FSR falhar ao compilar, cai para bilinear; se nada compilar, volta ao modo antigo (swap chain
+    do tamanho do quadro, cópia direta).
+- **Medição:** timestamps de GPU (início do quadro do renderizador, escala, fim) → linha
+  `[gpu] gpu ms per frame: frame X scale Y (FSR 1, 1280x720 -> WxH)` a cada 60 quadros.
+  - GTX 1050 Ti: FSR 1 para 1920x1080 ≈ 0,8 ms, bilinear ≈ 0,1 ms.
+- **Menu de pausa → Opções:** "Escala da imagem" (Bilinear / AMD FSR 1) e "Nitidez (FSR)", valendo na hora.
+- **Testes:** `bakugan-test.ps1 -Full` grava prints no tamanho real da janela (para comparar nitidez).
+  - Rodadas sem erros nem underruns em: title; arena r1 em janela 1782x1032 com FSR e com bilinear;
+    tela cheia 1920x1080; redimensionar, janela alta (faixas pretas), maximizar, minimizar e restaurar
+    durante o jogo; menu aberto com a janela maximizada e restaurada.
+  - O visual "posterizado" da água/céu ampliado é o próprio quadro de 1280x720 (igual antes da mudança na
+    mesma escala); melhora só com a escala interna (fase 4).
+
+### Feito: filtro anisotrópico + MSAA da cena resolvido como no hardware (2026-12-15)
+- **Anisotrópico** (`[graphics] anisotropy`, padrão 8x; menu de pausa e launcher): samplers lineares
+  viram `D3D12_FILTER_ANISOTROPIC`. O nível faz parte da chave do cache de samplers, então a mudança
+  no menu vale no próximo uso. Custo medido: dentro do ruído (< 0,3 ms/quadro).
+- **Resolve com média das amostras:** o resolve escalado usava sempre a amostra 0. O jogo pede
+  `copy_sample_select = 01` (média das 2 amostras) no resolve da cena 3D (1120x584, MSAA 2x) — agora o
+  blit segue o campo (amostra única, média de 2 ou de 4, regras do `SanitizeCopySampleSelect` do Xenia;
+  profundidade nunca é média). É o anti-aliasing original do jogo: bordas do tabuleiro e linhas do chão
+  menos serrilhadas. `BAKUGAN_RESOLVE_POINT=1` volta ao comportamento antigo (comparação).
 
 ## Story mode (2026-11-11)
 - Travava no fundo vermelho após "Now Loading": o jogo pede o nome do jogador via `XamShowKeyboardUI`, mas o

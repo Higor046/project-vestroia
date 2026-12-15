@@ -178,12 +178,30 @@ target_compile_definitions(XenosRecompCore PUBLIC FMT_HEADER_ONLY _CRT_SECURE_NO
 target_compile_options(XenosRecompCore PRIVATE /FI${XENOS_DIR}/XenosRecomp/pch.h
     -Wno-switch -Wno-unused-variable -Wno-null-arithmetic -fms-extensions)
 
+# Post-process shaders (runtime/gpu/postfx.cpp) are compiled at runtime by DXC; their HLSL and the
+# FSR 1 headers (third_party/fsr1, MIT) are embedded into the exe as text.
+set(POSTFX_EMBED ${CMAKE_CURRENT_BINARY_DIR}/generated/postfx_embedded.cpp)
+set(POSTFX_TEXT
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/gpu/shaders/postfx.hlsl
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h)
+add_custom_command(
+    OUTPUT ${POSTFX_EMBED}
+    COMMAND ${CMAKE_COMMAND} -DOUT=${POSTFX_EMBED}
+            "-DINPUTS=postfx_hlsl=${CMAKE_CURRENT_SOURCE_DIR}/runtime/gpu/shaders/postfx.hlsl|ffx_a_h=${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h|ffx_fsr1_h=${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/cmake/embed_text.cmake
+    DEPENDS ${POSTFX_TEXT} ${CMAKE_CURRENT_SOURCE_DIR}/tools/cmake/embed_text.cmake
+    COMMENT "Embedding post-process shaders"
+    VERBATIM
+)
+
 add_executable(Bakugan
     ${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/app/first_run.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/app/bakugan.rc
     ${RUNTIME_SOURCES}
     ${STUBS_GEN}
+    ${POSTFX_EMBED}
 )
 
 target_include_directories(Bakugan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/runtime)

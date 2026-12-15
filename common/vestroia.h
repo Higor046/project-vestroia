@@ -68,6 +68,14 @@ namespace vestroia
         int language = 0;         // 0 auto, 1 Portuguese, 2 English
         int icons = 0;            // button icons: 0 auto (controller in use), 1 Xbox, 2 PlayStation
         bool mergePads = true;    // every controller drives player 1 (no double input with DS4Windows)
+        // [graphics] (runtime/gpu: presenter/postfx, renderer)
+        int upscaler = 1;         // game frame -> window: 0 bilinear, 1 FSR 1 (EASU + RCAS)
+        int sharpness = 60;       // FSR 1 sharpening, 0..100
+        int aa = 0;               // 3D scene anti-aliasing: 0 off, 1 FXAA, 2 SMAA
+        int anisotropy = 8;       // texture filtering: 1 (off), 2, 4, 8, 16
+        int renderScale = 100;    // internal resolution in percent: 100, 150, 200, 300
+        bool fps60 = false;       // 60 fps by interpolation (game logic stays at 30)
+        int preset = 4;           // 0 low, 1 medium, 2 high, 3 ultra, 4 custom
     };
     fs::path SettingsPath();
     Settings LoadSettings();

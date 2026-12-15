@@ -763,6 +763,27 @@ namespace
             g_settings.windowScale = scales[scale];
             changed = true;
         }
+        const char* scalerNames[] = { T("Bilinear (simples)", "Bilinear (plain)"), T("AMD FSR 1 (mais nítido)", "AMD FSR 1 (sharper)") };
+        ImGui::SetNextItemWidth(320 * g_dpi);
+        changed |= ImGui::Combo(T("Escala da imagem para a tela", "Image scaling to the screen"), &g_settings.upscaler, scalerNames, 2);
+        if (g_settings.upscaler == 1)
+        {
+            ImGui::SetNextItemWidth(320 * g_dpi);
+            changed |= ImGui::SliderInt(T("Nitidez (FSR)", "Sharpness (FSR)"), &g_settings.sharpness, 0, 100, "%d%%");
+        }
+        {
+            const char* anisoNames[] = { T("Desligado", "Off"), "2x", "4x", "8x", "16x" };
+            const int anisoLevels[] = { 1, 2, 4, 8, 16 };
+            int item = 0;
+            while (item < 4 && anisoLevels[item] < g_settings.anisotropy)
+                item++;
+            ImGui::SetNextItemWidth(320 * g_dpi);
+            if (ImGui::Combo(T("Filtro anisotrópico (texturas nítidas ao longe)", "Anisotropic filtering (sharp distant textures)"), &item, anisoNames, 5))
+            {
+                g_settings.anisotropy = anisoLevels[item];
+                changed = true;
+            }
+        }
         ImGui::Spacing();
         ImGui::PushFont(g_fontBold, 0.0f);
         ImGui::TextUnformatted(T("Áudio", "Audio"));

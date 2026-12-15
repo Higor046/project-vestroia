@@ -242,12 +242,12 @@ namespace rt::gpu
         return mask;
     }
 
-    std::shared_ptr<const std::vector<uint8_t>> CompileHlslProfile(const std::string& source, const wchar_t* profile)
+    std::shared_ptr<const std::vector<uint8_t>> CompileHlslProfile(const std::string& source, const wchar_t* profile, const wchar_t* hlslVersion)
     {
         std::lock_guard lock(s_mutex);
         if (!Initialize())
             return nullptr;
-        const wchar_t* args[] = { L"-T", profile, L"-E", L"main", L"-HV", L"2021", L"-O3", L"-Qstrip_debug" };
+        const wchar_t* args[] = { L"-T", profile, L"-E", L"main", L"-HV", hlslVersion, L"-O3", L"-Qstrip_debug" };
         DxcBuffer buffer = { source.data(), source.size(), DXC_CP_UTF8 };
         ComPtr<IDxcResult> result;
         if (FAILED(s_compiler->Compile(&buffer, args, UINT32(std::size(args)), nullptr, IID_PPV_ARGS(&result))))

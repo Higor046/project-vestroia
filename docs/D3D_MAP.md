@@ -198,6 +198,9 @@ Ordem para a primeira imagem: vídeo/logos (VS quad interno + PS YUV, 3 texturas
   Xenia). Implementado para o nível base de qualquer textura com `packed_mips`.
 - Grade de amostras completa: 2x = 1×2 amostras/pixel, 4x = 2×2; desenhos escalam viewport/scissor em x e y;
   resolves com escala usam um blit (pixel ← amostra (x·sx, y·sy)); profundidade idem (R32_FLOAT).
+  - 2026-12-15: o blit segue `RB_COPY_CONTROL` bits 4–6 (`copy_sample_select`: 0–3 amostra única, 4 = média
+    0+1, 5 = média 2+3, 6 = média das 4); na grade do host a amostra i do 4x fica em (i&1, i>>1) e a do 2x em
+    (0, i). O resolve da cena da batalha usa 4 (média) → AA original do jogo.
 - Culling por `PA_SU_SC_MODE_CNTL` (face==0 → frente anti-horária), alpha test com tolerância de 1/255.
 - Diagnóstico: `BAKUGAN_DUMP_DRAW_COUNT=<n>` (ou 999999 = 1º desenho com a rampa 128×4) grava
   `regs_native.bin` / `regs_xenia.bin` para comparar registradores do mesmo desenho nos dois modos.

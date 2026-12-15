@@ -11,6 +11,7 @@ param(
     [switch]$Release,                # hand the pad back to the user after the script's last step
     [switch]$KeepOpen,               # don't kill the game at the end of Duration
     [switch]$Screen,                 # capture the screen area of the window (includes overlays like the name screen)
+    [switch]$Full,                   # keep shots at full window size (default: half size)
     [hashtable]$Env = @{}            # extra environment variables for the game
 )
 Add-Type -AssemblyName System.Drawing
@@ -59,7 +60,8 @@ while (((Get-Date) - $start).TotalSeconds -lt $Duration) {
                 $g = [System.Drawing.Graphics]::FromImage($bmp)
                 if ($Screen) { $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size) }
                 else { $dc = $g.GetHdc(); [void][BkWin]::PrintWindow($h, $dc, 2); $g.ReleaseHdc($dc) }
-                $small = New-Object System.Drawing.Bitmap $bmp, ([int]($w / 2)), ([int]($hh / 2))
+                $scale = if ($Full) { 1 } else { 2 }
+                $small = New-Object System.Drawing.Bitmap $bmp, ([int]($w / $scale)), ([int]($hh / $scale))
                 $small.Save(("{0}\s{1:000}.png" -f $OutDir, [int]$t), [System.Drawing.Imaging.ImageFormat]::Png)
                 $g.Dispose(); $bmp.Dispose(); $small.Dispose()
             }

@@ -26,6 +26,7 @@ Options: `-Build` (runs `build.cmd` first; the game must be closed), `-Renderer 
 comparison; native is the default. The normal build has no Xenia: it runs `build_xenia\Bakugan.exe`, built
 with `build_xenia.cmd`; `-Build` does not rebuild that one), `-Duration s`, `-ShotEvery s` (≥ 1), `-Tag text`,
 `-RestoreSave <name>` / `-ClearSave` (both back up the current save first), `-NoBackup`,
+`-Full` (shots at full window size instead of half, to compare image quality: FSR vs bilinear, AA...),
 `-Env @{ VAR = "value" }` (extra environment variables, e.g. `BAKUGAN_TEST_FRAME_DELAY_MS = "45"` simulates
 ~21 fps; `BAKUGAN_AUDIO_FOLLOW_VIDEO = "0"` turns off audio following the frame rate).
 `name`, `story`, `battle`, `play` back up the save automatically (`userdata_backup\savegame_<timestamp>.txt`).

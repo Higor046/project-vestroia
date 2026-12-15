@@ -1,12 +1,16 @@
 // Native presenter: Win32 window + D3D12 flip swap chain. Each VdSwap shows the title's front
-// buffer (a tiled k_8_8_8_8 texture in guest physical memory, written by resolves), untiled on
-// the CPU into an upload buffer and copied to the back buffer.
+// buffer: the GPU texture of its last resolve (renderer.cpp), or memory untiled on the CPU. The
+// 1280x720 frame lands in s_frame and is scaled to the window / monitor size (swap chain = client
+// size) by postfx.cpp: bilinear or FSR 1, letterboxed to 16:9.
 #include "gpu.h"
 #include "../common.h"
 #include "pause_menu.h"
+#include "postfx.h"
 #include "vestroia.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -42,7 +46,18 @@ namespace rt::gpu::detail
     {
         constexpr UINT kBufferCount = 2;
         HWND s_hwnd = nullptr;
-        uint32_t s_width = 1280, s_height = 720;
+        uint32_t s_width = 1280, s_height = 720;   // the game's frame
+        uint32_t s_outW = 1280, s_outH = 720;      // swap chain (window client area)
+        std::atomic<uint32_t> s_pendingW{ 0 }, s_pendingH{ 0 }; // WM_SIZE (window thread)
+        // The game's frame (s_width x s_height): COPY_DEST between frames, kept for the pause menu.
+        ComPtr<ID3D12Resource> s_frame;
+        uint32_t s_frameW = 1280, s_frameH = 720;  // part of s_frame holding the current picture
+        std::atomic<int> s_scaler{ 1 }, s_sharpness{ 60 };
+        // GPU timestamps: 0 = renderer frame start, 1 = before scaling, 2 = after scaling.
+        ComPtr<ID3D12QueryHeap> s_queryHeap;
+        ComPtr<ID3D12Resource> s_queryReadback;
+        uint64_t s_timestampFrequency = 0;
+        bool s_frameStartStamped = false;
         ComPtr<ID3D12Device> s_device;
         ComPtr<ID3D12CommandQueue> s_queue;
         ComPtr<IDXGISwapChain3> s_swapChain;
@@ -66,11 +81,10 @@ namespace rt::gpu::detail
         bool s_imguiReady = false;
         ComPtr<ID3D12DescriptorHeap> s_rtvHeap, s_srvHeap;
         UINT s_rtvIncrement = 0, s_srvIncrement = 0, s_srvNext = 0;
-        ComPtr<ID3D12Resource> s_lastFrame; // copy of the frame shown when the menu opened
         constexpr UINT WM_APP_FULLSCREEN = WM_APP + 1; // wParam = on (from other threads)
 
-        // Borderless fullscreen on the window's monitor (Alt+Enter / F11). The swap chain stays
-        // 1280x720 and is stretched by the flip model.
+        // Borderless fullscreen on the window's monitor (Alt+Enter / F11): the swap chain follows the
+        // window (WM_SIZE), so fullscreen renders at the monitor's resolution.
         bool s_fullscreen = false;
         RECT s_windowedRect = {};
         void SetFullscreen(HWND hwnd, bool on, bool remember)
@@ -126,6 +140,13 @@ namespace rt::gpu::detail
             case WM_APP_FULLSCREEN:
                 SetFullscreen(hwnd, wp != 0, true);
                 return 0;
+            case WM_SIZE:
+                if (wp != SIZE_MINIMIZED && LOWORD(lp) > 0 && HIWORD(lp) > 0)
+                {
+                    s_pendingW = LOWORD(lp);
+                    s_pendingH = HIWORD(lp);
+                }
+                break;
             case WM_KEYDOWN:
                 if (lp & (1 << 30))
                     break; // auto-repeat
@@ -266,6 +287,40 @@ namespace rt::gpu::detail
             rt::LogFlush();
         }
 
+        void CreateBackBufferViews()
+        {
+            for (UINT i = 0; i < kBufferCount; i++)
+            {
+                D3D12_CPU_DESCRIPTOR_HANDLE h = s_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+                h.ptr += SIZE_T(i) * s_rtvIncrement;
+                s_device->CreateRenderTargetView(s_backBuffers[i].Get(), nullptr, h);
+            }
+        }
+
+        // GPU thread, between frames (the previous frame ended with a full GPU wait, so nothing uses
+        // the back buffers): follow the window size. Without the post-processing pipelines the swap
+        // chain keeps the frame size (plain copy, stretched by DXGI).
+        void ApplyResize()
+        {
+            uint32_t w = s_pendingW.exchange(0), h = s_pendingH.exchange(0);
+            if (!w || !h || !postfx::Ready() || (w == s_outW && h == s_outH))
+                return;
+            for (auto& b : s_backBuffers)
+                b.Reset();
+            HRESULT hr = s_swapChain->ResizeBuffers(kBufferCount, w, h, DXGI_FORMAT_UNKNOWN, 0);
+            if (FAILED(hr))
+                LOGW("[gpu] swap chain resize to %ux%u failed (%08X)", w, h, unsigned(hr));
+            else
+            {
+                s_outW = w;
+                s_outH = h;
+            }
+            for (UINT i = 0; i < kBufferCount; i++)
+                s_swapChain->GetBuffer(i, IID_PPV_ARGS(&s_backBuffers[i]));
+            CreateBackBufferViews();
+            LOGI("[gpu] output %ux%u", s_outW, s_outH);
+        }
+
         bool CreateDeviceObjects()
         {
             ComPtr<IDXGIFactory4> factory;
@@ -279,9 +334,13 @@ namespace rt::gpu::detail
             if (FAILED(s_device->CreateCommandQueue(&qd, IID_PPV_ARGS(&s_queue))))
                 return false;
 
+            RECT client = {};
+            GetClientRect(s_hwnd, &client);
+            s_outW = std::max<uint32_t>(uint32_t(client.right - client.left), 1);
+            s_outH = std::max<uint32_t>(uint32_t(client.bottom - client.top), 1);
             DXGI_SWAP_CHAIN_DESC1 sd = {};
-            sd.Width = s_width;
-            sd.Height = s_height;
+            sd.Width = s_outW;
+            sd.Height = s_outH;
             sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
             sd.SampleDesc.Count = 1;
             sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -296,11 +355,53 @@ namespace rt::gpu::detail
             for (UINT i = 0; i < kBufferCount; i++)
                 s_swapChain->GetBuffer(i, IID_PPV_ARGS(&s_backBuffers[i]));
 
+            D3D12_DESCRIPTOR_HEAP_DESC hd = {};
+            hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+            hd.NumDescriptors = kBufferCount;
+            if (FAILED(s_device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&s_rtvHeap))))
+                return false;
+            s_rtvIncrement = s_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            CreateBackBufferViews();
+
             s_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s_allocator));
             s_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s_allocator.Get(), nullptr, IID_PPV_ARGS(&s_list));
             s_list->Close();
             s_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&s_fence));
             s_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
+            {
+                D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
+                D3D12_RESOURCE_DESC rd = {};
+                rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                rd.Width = s_width;
+                rd.Height = s_height;
+                rd.DepthOrArraySize = 1;
+                rd.MipLevels = 1;
+                rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                rd.SampleDesc.Count = 1;
+                if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&s_frame))))
+                    return false;
+            }
+            {
+                D3D12_QUERY_HEAP_DESC qd2 = {};
+                qd2.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+                qd2.Count = 4;
+                D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_READBACK };
+                D3D12_RESOURCE_DESC rd = {};
+                rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                rd.Width = 4 * sizeof(uint64_t);
+                rd.Height = 1;
+                rd.DepthOrArraySize = 1;
+                rd.MipLevels = 1;
+                rd.SampleDesc.Count = 1;
+                rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                if (FAILED(s_device->CreateQueryHeap(&qd2, IID_PPV_ARGS(&s_queryHeap))) || FAILED(s_queue->GetTimestampFrequency(&s_timestampFrequency)) ||
+                    FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&s_queryReadback))))
+                {
+                    s_queryHeap.Reset();
+                    LOGW("[gpu] GPU timestamps not available");
+                }
+            }
 
             s_uploadPitch = (s_width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
             D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_UPLOAD };
@@ -366,6 +467,24 @@ namespace rt::gpu::detail
                                      CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
                                      nullptr, nullptr, wc.hInstance, nullptr);
             bool ok = s_hwnd && CreateDeviceObjects();
+            s_scaler = settings.upscaler;
+            s_sharpness = settings.sharpness;
+            RendererSetAnisotropy(settings.anisotropy);
+            if (ok && !postfx::Init(s_device.Get()))
+            {
+                // No scaling pipelines: plain copy into a frame-sized swap chain (DXGI stretches it).
+                for (auto& b : s_backBuffers)
+                    b.Reset();
+                s_swapChain->ResizeBuffers(kBufferCount, s_width, s_height, DXGI_FORMAT_UNKNOWN, 0);
+                s_outW = s_width;
+                s_outH = s_height;
+                for (UINT i = 0; i < kBufferCount; i++)
+                    s_swapChain->GetBuffer(i, IID_PPV_ARGS(&s_backBuffers[i]));
+                CreateBackBufferViews();
+            }
+            if (ok)
+                LOGI("Video options: output %ux%u, scaler %s, sharpness %d%%", s_outW, s_outH, settings.upscaler == 1 ? "FSR 1" : "bilinear",
+                     settings.sharpness);
             if (ok && settings.fullscreen)
                 SetFullscreen(s_hwnd, true, false);
             {
@@ -396,6 +515,20 @@ namespace rt::gpu::detail
     {
         s_vsync = on;
         LOGI("Display: vsync %s", on ? "on" : "off");
+    }
+    void PresenterSetScaler(int scaler, int sharpness)
+    {
+        s_scaler = scaler;
+        s_sharpness = sharpness;
+        LOGI("Video: scaler %s, sharpness %d%%", scaler == 1 ? "FSR 1" : "bilinear", sharpness);
+    }
+    void GpuTimestamp(ID3D12GraphicsCommandList* list, uint32_t slot)
+    {
+        if (!s_queryHeap || !list)
+            return;
+        list->EndQuery(s_queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot);
+        if (slot == 0)
+            s_frameStartStamped = true;
     }
     void PresenterSetFullscreen(bool on)
     {
@@ -443,6 +576,33 @@ namespace rt::gpu::detail
                 ReportDeviceRemoved("frame fence");
             double frame = ms(lastEnd, t2);
             uint64_t faults = ProcessPageFaults();
+            // GPU time (timestamps written by Compose and the renderer's BeginFrame), logged every 60 frames.
+            if (s_queryHeap && s_timestampFrequency)
+            {
+                static double frameSum = 0, scaleSum = 0;
+                static int samples = 0, frameSamples = 0;
+                uint64_t* t = nullptr;
+                D3D12_RANGE range = { 0, 3 * sizeof(uint64_t) };
+                if (SUCCEEDED(s_queryReadback->Map(0, &range, reinterpret_cast<void**>(&t))))
+                {
+                    double tick = 1000.0 / double(s_timestampFrequency);
+                    if (t[2] >= t[1])
+                        scaleSum += double(t[2] - t[1]) * tick, samples++;
+                    if (s_frameStartStamped && t[2] >= t[0])
+                        frameSum += double(t[2] - t[0]) * tick, frameSamples++;
+                    D3D12_RANGE none = { 0, 0 };
+                    s_queryReadback->Unmap(0, &none);
+                }
+                s_frameStartStamped = false;
+                if (samples >= 60)
+                {
+                    LOGI("[gpu] gpu ms per frame: frame %.2f (recording start to presented, incl. CPU waits), scale %.3f (%s, %ux%u -> %ux%u)",
+                         frameSamples ? frameSum / frameSamples : 0.0, scaleSum / samples, s_scaler == 1 && postfx::FsrAvailable() ? "FSR 1" : "bilinear", s_frameW, s_frameH, s_outW,
+                         s_outH);
+                    frameSum = scaleSum = 0;
+                    samples = frameSamples = 0;
+                }
+            }
             if (frame > 150.0 && !menu::OpenWithin(frame + 100.0)) // time spent in the pause menu is not a slow frame
             {
                 PROCESS_MEMORY_COUNTERS pmc = { sizeof(pmc) };
@@ -478,34 +638,12 @@ namespace rt::gpu::detail
                 return false;
             failed = true;
             D3D12_DESCRIPTOR_HEAP_DESC hd = {};
-            hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-            hd.NumDescriptors = kBufferCount;
-            if (FAILED(s_device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&s_rtvHeap))))
-                return false;
-            s_rtvIncrement = s_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-            for (UINT i = 0; i < kBufferCount; i++)
-            {
-                D3D12_CPU_DESCRIPTOR_HANDLE h = s_rtvHeap->GetCPUDescriptorHandleForHeapStart();
-                h.ptr += SIZE_T(i) * s_rtvIncrement;
-                s_device->CreateRenderTargetView(s_backBuffers[i].Get(), nullptr, h);
-            }
             hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
             hd.NumDescriptors = 64;
             hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
             if (FAILED(s_device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&s_srvHeap))))
                 return false;
             s_srvIncrement = s_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
-            D3D12_RESOURCE_DESC rd = {};
-            rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            rd.Width = s_width;
-            rd.Height = s_height;
-            rd.DepthOrArraySize = 1;
-            rd.MipLevels = 1;
-            rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            rd.SampleDesc.Count = 1;
-            if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&s_lastFrame))))
-                return false;
             std::lock_guard lock(s_imguiMutex);
             IMGUI_CHECKVERSION();
             ImGui::CreateContext();
@@ -539,13 +677,81 @@ namespace rt::gpu::detail
             s_list->ResourceBarrier(1, &b);
         }
 
-        // The menu loop: runs on the GPU thread (the game waits for it), ~60 Hz with VSync.
+        void BeginList()
+        {
+            s_allocator->Reset();
+            s_list->Reset(s_allocator.Get(), nullptr);
+        }
+
+        // s_frame holds the picture (COPY_DEST): scale it into the current back buffer (16:9 inside the
+        // window, black bars around), the menu on top when `menu`, and leave the back buffer ready to present.
+        void Compose(bool menu)
+        {
+            UINT index = s_swapChain->GetCurrentBackBufferIndex();
+            ID3D12Resource* back = s_backBuffers[index].Get();
+            D3D12_CPU_DESCRIPTOR_HANDLE rtv = s_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+            rtv.ptr += SIZE_T(index) * s_rtvIncrement;
+            if (postfx::Ready())
+            {
+                Barrier(s_frame.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                Barrier(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                // Largest 16:9 (frame aspect) rectangle inside the output.
+                int w = int(s_outW), h = int(s_outH);
+                if (uint64_t(s_outW) * s_frameH > uint64_t(s_outH) * s_frameW)
+                    w = int(std::lround(double(s_outH) * s_frameW / s_frameH));
+                else
+                    h = int(std::lround(double(s_outW) * s_frameH / s_frameW));
+                int x = (int(s_outW) - w) / 2, y = (int(s_outH) - h) / 2;
+                if (w != int(s_outW) || h != int(s_outH))
+                {
+                    const float black[4] = { 0, 0, 0, 1 };
+                    s_list->ClearRenderTargetView(rtv, black, 0, nullptr);
+                }
+                if (!menu)
+                    GpuTimestamp(s_list.Get(), 1);
+                postfx::Scale(s_list.Get(), s_frame.Get(), s_frameW, s_frameH, rtv, x, y, w, h, postfx::Scaler(s_scaler.load()), s_sharpness);
+                if (!menu)
+                    GpuTimestamp(s_list.Get(), 2);
+                Barrier(s_frame.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            }
+            else
+            {
+                // Plain copy (swap chain = frame size).
+                Barrier(s_frame.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                Barrier(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+                D3D12_TEXTURE_COPY_LOCATION dst = {};
+                dst.pResource = back;
+                dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                D3D12_TEXTURE_COPY_LOCATION src = {};
+                src.pResource = s_frame.Get();
+                src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                D3D12_BOX box = { 0, 0, 0, std::min(s_frameW, s_outW), std::min(s_frameH, s_outH), 1 };
+                s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+                Barrier(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                Barrier(s_frame.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            }
+            if (menu)
+            {
+                s_list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+                ID3D12DescriptorHeap* heaps[] = { s_srvHeap.Get() };
+                s_list->SetDescriptorHeaps(1, heaps);
+                std::lock_guard lock(s_imguiMutex);
+                ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), s_list.Get());
+            }
+            else if (s_queryHeap)
+                s_list->ResolveQueryData(s_queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, s_queryReadback.Get(), 0);
+            Barrier(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+        }
+
+        // The menu loop: runs on the GPU thread (the game waits for it), ~60 Hz with VSync. s_frame keeps
+        // the last game frame underneath.
         void RunMenu()
         {
             menu::OnOpen();
-            bool keep = true, first = true;
+            bool keep = true;
             while (keep)
             {
+                ApplyResize();
                 {
                     std::lock_guard lock(s_imguiMutex);
                     ImGui_ImplDX12_NewFrame();
@@ -555,34 +761,14 @@ namespace rt::gpu::detail
                     GetClientRect(s_hwnd, &rc);
                     float cw = float(std::max<LONG>(rc.right - rc.left, 1)), ch = float(std::max<LONG>(rc.bottom - rc.top, 1));
                     io.DisplaySize = ImVec2(cw, ch);
-                    io.DisplayFramebufferScale = ImVec2(float(s_width) / cw, float(s_height) / ch); // window -> 1280x720 swap chain
+                    io.DisplayFramebufferScale = ImVec2(float(s_outW) / cw, float(s_outH) / ch); // window -> swap chain
                     menu::FeedGamepad();
                     ImGui::NewFrame();
                     keep = menu::Frame();
                     ImGui::Render();
                 }
-                UINT index = s_swapChain->GetCurrentBackBufferIndex();
-                ID3D12Resource* back = s_backBuffers[index].Get();
-                s_allocator->Reset();
-                s_list->Reset(s_allocator.Get(), nullptr);
-                Barrier(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
-                if (first)
-                    Barrier(s_lastFrame.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                first = false;
-                s_list->CopyResource(back, s_lastFrame.Get());
-                Barrier(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                D3D12_CPU_DESCRIPTOR_HANDLE rtv = s_rtvHeap->GetCPUDescriptorHandleForHeapStart();
-                rtv.ptr += SIZE_T(index) * s_rtvIncrement;
-                s_list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-                ID3D12DescriptorHeap* heaps[] = { s_srvHeap.Get() };
-                s_list->SetDescriptorHeaps(1, heaps);
-                {
-                    std::lock_guard lock(s_imguiMutex);
-                    ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), s_list.Get());
-                }
-                Barrier(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
-                if (!keep)
-                    Barrier(s_lastFrame.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+                BeginList();
+                Compose(true);
                 s_list->Close();
                 ID3D12CommandList* lists[] = { s_list.Get() };
                 s_queue->ExecuteCommandLists(1, lists);
@@ -603,34 +789,19 @@ namespace rt::gpu::detail
         if (!s_swapChain)
             return;
         bool openMenu = menu::ShouldOpen() && EnsureImGui();
-        UINT index = s_swapChain->GetCurrentBackBufferIndex();
-        ID3D12Resource* back = s_backBuffers[index].Get();
-        s_allocator->Reset();
-        s_list->Reset(s_allocator.Get(), nullptr);
-        D3D12_RESOURCE_BARRIER b = {};
-        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        b.Transition.pResource = back;
-        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        b.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
-        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-        s_list->ResourceBarrier(1, &b);
+        ApplyResize();
+        BeginList();
+        s_frameW = std::min(width, s_width);
+        s_frameH = std::min(height, s_height);
         D3D12_TEXTURE_COPY_LOCATION dst = {};
-        dst.pResource = back;
+        dst.pResource = s_frame.Get();
         dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         D3D12_TEXTURE_COPY_LOCATION src = {};
         src.pResource = texture;
         src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        D3D12_BOX box = { 0, 0, 0, std::min(width, s_width), std::min(height, s_height), 1 };
+        D3D12_BOX box = { 0, 0, 0, s_frameW, s_frameH, 1 };
         s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
-        if (openMenu)
-        {
-            D3D12_TEXTURE_COPY_LOCATION keep = {};
-            keep.pResource = s_lastFrame.Get();
-            keep.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            s_list->CopyTextureRegion(&keep, 0, 0, 0, &src, &box);
-        }
-        std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
-        s_list->ResourceBarrier(1, &b);
+        Compose(false);
         SubmitAndPresent();
         if (openMenu)
             RunMenu();
@@ -641,6 +812,7 @@ namespace rt::gpu::detail
         if (!s_swapChain)
             return;
         bool openMenu = menu::ShouldOpen() && EnsureImGui();
+        ApplyResize();
         uint32_t w = std::min(width, s_width), h = std::min(height, s_height);
         // Untile the front buffer (32 bpp; R,G,B,A byte order with no endian swap).
         if (frontBuffer)
@@ -663,20 +835,11 @@ namespace rt::gpu::detail
             for (uint32_t y = 0; y < h; y++)
                 memset(s_uploadMapped + size_t(y) * s_uploadPitch, 0, size_t(w) * 4);
         }
-
-        UINT index = s_swapChain->GetCurrentBackBufferIndex();
-        ID3D12Resource* back = s_backBuffers[index].Get();
-        s_allocator->Reset();
-        s_list->Reset(s_allocator.Get(), nullptr);
-        D3D12_RESOURCE_BARRIER b = {};
-        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        b.Transition.pResource = back;
-        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        b.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
-        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-        s_list->ResourceBarrier(1, &b);
+        BeginList();
+        s_frameW = std::max<uint32_t>(w, 1);
+        s_frameH = std::max<uint32_t>(h, 1);
         D3D12_TEXTURE_COPY_LOCATION dst = {};
-        dst.pResource = back;
+        dst.pResource = s_frame.Get();
         dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         D3D12_TEXTURE_COPY_LOCATION srcLoc = {};
         srcLoc.pResource = s_upload.Get();
@@ -687,26 +850,9 @@ namespace rt::gpu::detail
         srcLoc.PlacedFootprint.Footprint.Depth = 1;
         srcLoc.PlacedFootprint.Footprint.RowPitch = s_uploadPitch;
         s_list->CopyTextureRegion(&dst, 0, 0, 0, &srcLoc, nullptr);
-        if (openMenu)
-        {
-            D3D12_TEXTURE_COPY_LOCATION keep = {};
-            keep.pResource = s_lastFrame.Get();
-            keep.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            s_list->CopyTextureRegion(&keep, 0, 0, 0, &srcLoc, nullptr);
-        }
-        std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
-        s_list->ResourceBarrier(1, &b);
-        s_list->Close();
-        ID3D12CommandList* lists[] = { s_list.Get() };
-        s_queue->ExecuteCommandLists(1, lists);
-        s_swapChain->Present(s_vsync ? 1 : 0, 0);
+        Compose(false);
         // Simple full sync (the upload buffer is reused next frame).
-        s_queue->Signal(s_fence.Get(), ++s_fenceValue);
-        if (s_fence->GetCompletedValue() < s_fenceValue)
-        {
-            s_fence->SetEventOnCompletion(s_fenceValue, s_fenceEvent);
-            WaitForSingleObject(s_fenceEvent, INFINITE);
-        }
+        SubmitAndPresent();
         if (openMenu)
             RunMenu();
     }

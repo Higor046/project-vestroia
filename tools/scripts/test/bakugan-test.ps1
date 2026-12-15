@@ -26,6 +26,7 @@ param(
     [switch]$ClearSave,
     [switch]$NoBackup,
     [string]$Tag = "",
+    [switch]$Full,               # full-size shots (default: half size), e.g. to compare image quality
     [hashtable]$Env = @{}        # extra environment variables for the game (e.g. @{ BAKUGAN_TEST_FRAME_DELAY_MS = "12" })
 )
 $ErrorActionPreference = "Stop"
@@ -106,7 +107,7 @@ if ($ShotFrom -ge 0) { $from = $ShotFrom }
 $name = $Route + $(if ($Route -in @("arena", "battle")) { "_$Arena" } else { "" }) + $(if ($Renderer) { "_$Renderer" } else { "" }) + $(if ($Tag) { "_$Tag" } else { "" }) + "_" + (Get-Date -Format "yyyyMMdd_HHmmss")
 $out = Join-Path $root "test_runs\$name"
 "run: $name ($dur s, shots from $from s every $every s)"
-$res = & (Join-Path $here "run_shots.ps1") -Script $script -Duration $dur -ShotFrom $from -ShotEvery $every -OutDir $out -Renderer $Renderer -Release:$release -KeepOpen:$keepOpen -Screen:($Route -eq "name") -Env $envs
+$res = & (Join-Path $here "run_shots.ps1") -Script $script -Duration $dur -ShotFrom $from -ShotEvery $every -OutDir $out -Renderer $Renderer -Release:$release -KeepOpen:$keepOpen -Screen:($Route -eq "name") -Full:$Full -Env $envs
 if ($res.ExitedAt) { "GAME EXITED at $($res.ExitedAt) s" }
 if ($res.StillRunning) { "game left open for the user (pid $($res.Pid))" }
 if ($res.Shots) { & (Join-Path $here "sheet.ps1") -Dirs $out -Out (Join-Path $out "sheet.png") -Cols 6 | Out-Null }

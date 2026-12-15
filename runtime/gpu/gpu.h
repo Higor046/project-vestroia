@@ -30,6 +30,7 @@ namespace rt::gpu
 struct ID3D12Device;
 struct ID3D12CommandQueue;
 struct ID3D12Resource;
+struct ID3D12GraphicsCommandList;
 
 namespace rt::gpu
 {
@@ -37,6 +38,12 @@ namespace rt::gpu
     {
         ID3D12Device* PresenterDevice();
         ID3D12CommandQueue* PresenterQueue();
+        // GPU timestamp into the presenter's query heap (slot 0 = start of the renderer's frame).
+        void GpuTimestamp(ID3D12GraphicsCommandList* list, uint32_t slot);
+        // Live video options (pause menu): 0 bilinear / 1 FSR 1, sharpness 0..100.
+        void PresenterSetScaler(int scaler, int sharpness);
+        // Anisotropic filtering of the game's linear samplers: 1 (off), 2, 4, 8, 16.
+        void RendererSetAnisotropy(int level);
         // Shows a GPU texture (R8G8B8A8, COPY_SOURCE state on entry/exit) instead of untiling memory.
         void PresentTexture(ID3D12Resource* texture, uint32_t width, uint32_t height);
     }

@@ -15,8 +15,9 @@ namespace rt::gpu
     // Same for a container shader (reads shaders_pc/hlsl once, cached).
     uint32_t ContainerSamplerMask(uint64_t containerHash, bool pixel);
 
-    // DXIL for standalone HLSL with an explicit profile (e.g. L"gs_6_0").
-    std::shared_ptr<const std::vector<uint8_t>> CompileHlslProfile(const std::string& source, const wchar_t* profile);
+    // DXIL for standalone HLSL with an explicit profile (e.g. L"gs_6_0") and HLSL language version.
+    std::shared_ptr<const std::vector<uint8_t>> CompileHlslProfile(const std::string& source, const wchar_t* profile,
+                                                                   const wchar_t* hlslVersion = L"2021");
 
     // DXIL for generated HLSL (raw microcode translations).
     std::shared_ptr<const std::vector<uint8_t>> CompileHlsl(const std::string& source, bool pixel, uint32_t specConstants);

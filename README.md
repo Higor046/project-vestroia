@@ -57,7 +57,8 @@ Nunca versionar: `game/`, `ppc/`, `shaders_pc/`, `config/image.bin`, saves, buil
 ## Créditos
 XenonRecomp / XenosRecomp (hedge-dev, MIT) · Xenia (BSD 3-Clause; referência e parte da lógica de
 layout de texturas) · FFmpeg (LGPL v3) · DirectX Shader Compiler (Microsoft) · xxHash, {fmt} ·
-Dear ImGui (MIT) · miniz (MIT) · SDL3 (zlib; controles Xbox, DualShock 4 e DualSense nativos).
+Dear ImGui (MIT) · miniz (MIT) · SDL3 (zlib; controles Xbox, DualShock 4 e DualSense nativos) ·
+AMD FidelityFX Super Resolution 1 (MIT; escala da imagem para a resolução da tela).
 
 ## Licença
 O código deste projeto está sob a [licença MIT](LICENSE). Ela **não** cobre o jogo, seus arquivos nem nada

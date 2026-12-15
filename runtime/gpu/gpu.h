@@ -24,6 +24,9 @@ namespace rt::gpu
         // (tiled 8_8_8_8), 0 = nothing resolved yet.
         void Present(uint32_t frontBuffer, uint32_t width, uint32_t height);
         bool PresenterInit(const char* title, uint32_t width, uint32_t height);
+        // Time (QPC ticks) the command processor thread spent idle, waiting for the game: the room left
+        // for the 60 fps in-between frames.
+        uint64_t CommandProcessorIdleTicks();
     }
 }
 
@@ -44,7 +47,13 @@ namespace rt::gpu
         void PresenterSetScaler(int scaler, int sharpness);
         // Anisotropic filtering of the game's linear samplers: 1 (off), 2, 4, 8, 16.
         void RendererSetAnisotropy(int level);
+        // 60 fps by interpolation (renderer.cpp InterpolatedFrame / presenter pacing thread).
+        void RendererSetFps60(bool on);
+        void PresenterSetFpsCounter(bool on);
+        ID3D12Resource* PresenterRealFrameTarget(uint32_t width, uint32_t height);
+        void PresenterQueueFrame(double delayMs);
         // Shows a GPU texture (R8G8B8A8, COPY_SOURCE state on entry/exit) instead of untiling memory.
-        void PresentTexture(ID3D12Resource* texture, uint32_t width, uint32_t height);
+        // wait = false: returns without waiting for the GPU (the next present waits).
+        void PresentTexture(ID3D12Resource* texture, uint32_t width, uint32_t height, bool wait = true);
     }
 }

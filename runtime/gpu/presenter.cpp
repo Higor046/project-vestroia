@@ -44,7 +44,7 @@ namespace rt::gpu::detail
 {
     namespace
     {
-        constexpr UINT kBufferCount = 2;
+        constexpr UINT kBufferCount = 3; // 3: the 60 fps in-between frames never wait for a buffer still on screen
         HWND s_hwnd = nullptr;
         uint32_t s_width = 1280, s_height = 720;   // the game's frame
         uint32_t s_outW = 1280, s_outH = 720;      // swap chain (window client area)
@@ -53,6 +53,20 @@ namespace rt::gpu::detail
         ComPtr<ID3D12Resource> s_frame;
         uint32_t s_frameW = 1280, s_frameH = 720;  // part of s_frame holding the current picture
         std::atomic<int> s_scaler{ 1 }, s_sharpness{ 60 };
+        // 60 fps (renderer.cpp InterpolatedFrame): the real frame is kept in s_frameReal and presented by the
+        // pacing thread half a frame after the in-between one. s_presentMutex serializes the presenter's
+        // command list / swap chain between the GPU thread and the pacing thread.
+        std::mutex s_presentMutex;
+        std::condition_variable s_pacingCv;
+        ComPtr<ID3D12Resource> s_frameReal;           // COPY_DEST between uses
+        uint32_t s_realW = 0, s_realH = 0;
+        bool s_realPending = false;
+        LARGE_INTEGER s_realDue = {};
+        uint64_t s_presents = 0;                     // for the presents-per-second log
+        // Frame rate overlay (F3 / menu): game frames (VdSwap) and presented frames per second.
+        std::atomic<bool> s_showFps{ false };
+        uint64_t s_gameFrames = 0;
+        double s_fpsGame = 0, s_fpsScreen = 0;
         // GPU timestamps: 0 = renderer frame start, 1 = before scaling, 2 = after scaling.
         ComPtr<ID3D12QueryHeap> s_queryHeap;
         ComPtr<ID3D12Resource> s_queryReadback;
@@ -160,6 +174,13 @@ namespace rt::gpu::detail
                     // Players mark the moment a problem happens; reports point to these lines.
                     menu::MarkProblem();
                     FlashWindow(hwnd, FALSE);
+                    return 0;
+                }
+                if (wp == VK_F3)
+                {
+                    bool on = !s_showFps;
+                    s_showFps = on;
+                    WritePrivateProfileStringW(L"graphics", L"fps_counter", on ? L"1" : L"0", SettingsPath().c_str());
                     return 0;
                 }
                 if (wp == VK_ESCAPE || wp == VK_F1)
@@ -297,14 +318,35 @@ namespace rt::gpu::detail
             }
         }
 
-        // GPU thread, between frames (the previous frame ended with a full GPU wait, so nothing uses
-        // the back buffers): follow the window size. Without the post-processing pipelines the swap
-        // chain keeps the frame size (plain copy, stretched by DXGI).
+        void PresentStats(LARGE_INTEGER t0, LARGE_INTEGER t1);
+        bool s_statsPending = false;
+        LARGE_INTEGER s_statsT0 = {}, s_statsT1 = {};
+
+        // Waits for the presenter's last submission (frames are presented without waiting for the GPU),
+        // then logs that frame's statistics.
+        void WaitPresented()
+        {
+            if (s_fence && s_fence->GetCompletedValue() < s_fenceValue)
+            {
+                s_fence->SetEventOnCompletion(s_fenceValue, s_fenceEvent);
+                WaitForSingleObject(s_fenceEvent, INFINITE);
+            }
+            if (s_statsPending)
+            {
+                s_statsPending = false;
+                PresentStats(s_statsT0, s_statsT1);
+            }
+        }
+
+        // GPU thread, between frames (after WaitPresented nothing uses the back buffers): follow the
+        // window size. Without the post-processing pipelines the swap chain keeps the frame size (plain
+        // copy, stretched by DXGI).
         void ApplyResize()
         {
             uint32_t w = s_pendingW.exchange(0), h = s_pendingH.exchange(0);
             if (!w || !h || !postfx::Ready() || (w == s_outW && h == s_outH))
                 return;
+            WaitPresented();
             for (auto& b : s_backBuffers)
                 b.Reset();
             HRESULT hr = s_swapChain->ResizeBuffers(kBufferCount, w, h, DXGI_FORMAT_UNKNOWN, 0);
@@ -470,6 +512,8 @@ namespace rt::gpu::detail
             s_scaler = settings.upscaler;
             s_sharpness = settings.sharpness;
             RendererSetAnisotropy(settings.anisotropy);
+            RendererSetFps60(settings.fps60);
+            s_showFps = settings.fpsCounter;
             if (ok && !postfx::Init(s_device.Get()))
             {
                 // No scaling pipelines: plain copy into a frame-sized swap chain (DXGI stretches it).
@@ -516,6 +560,7 @@ namespace rt::gpu::detail
         s_vsync = on;
         LOGI("Display: vsync %s", on ? "on" : "off");
     }
+    void PresenterSetFpsCounter(bool on) { s_showFps = on; }
     void PresenterSetScaler(int scaler, int sharpness)
     {
         s_scaler = scaler;
@@ -552,24 +597,56 @@ namespace rt::gpu::detail
             return GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)) ? pmc.PageFaultCount : 0;
         }
 
-        void SubmitAndPresent()
+        void SubmitAndPresent(bool wait = true)
         {
-            LARGE_INTEGER freq, t0, t1, t2;
+            LARGE_INTEGER freq, t0, t1;
             QueryPerformanceFrequency(&freq);
             QueryPerformanceCounter(&t0);
-            static uint64_t lastFaults = ProcessPageFaults();
-            static LARGE_INTEGER lastEnd = t0;
             s_list->Close();
             ID3D12CommandList* lists[] = { s_list.Get() };
             s_queue->ExecuteCommandLists(1, lists);
             s_swapChain->Present(s_vsync ? 1 : 0, 0); // without VSync the guest paces itself on the emulated vblank
             QueryPerformanceCounter(&t1);
-            s_queue->Signal(s_fence.Get(), ++s_fenceValue);
-            if (s_fence->GetCompletedValue() < s_fenceValue)
             {
-                s_fence->SetEventOnCompletion(s_fenceValue, s_fenceEvent);
-                WaitForSingleObject(s_fenceEvent, INFINITE);
+                static LARGE_INTEGER fpsStart = t1;
+                static uint64_t fpsPresents = 0, fpsGameStart = 0;
+                fpsPresents++;
+                double fpsSeconds = double(t1.QuadPart - fpsStart.QuadPart) / double(freq.QuadPart);
+                if (fpsSeconds >= 0.5)
+                {
+                    s_fpsScreen = double(fpsPresents) / fpsSeconds;
+                    s_fpsGame = double(s_gameFrames - fpsGameStart) / fpsSeconds;
+                    fpsStart = t1;
+                    fpsPresents = 0;
+                    fpsGameStart = s_gameFrames;
+                }
+                static LARGE_INTEGER windowStart = t1;
+                static uint64_t windowPresents = 0;
+                windowPresents++;
+                s_presents++;
+                double seconds = double(t1.QuadPart - windowStart.QuadPart) / double(freq.QuadPart);
+                if (seconds >= 10.0)
+                {
+                    LOGI("[gpu] presents per second: %.1f (game frames %.1f)", double(windowPresents) / seconds, s_fpsGame);
+                    windowStart = t1;
+                    windowPresents = 0;
+                }
             }
+            s_queue->Signal(s_fence.Get(), ++s_fenceValue);
+            s_statsPending = true;
+            s_statsT0 = t0;
+            s_statsT1 = t1;
+            if (wait)
+                WaitPresented(); // otherwise the next BeginList waits (and logs the frame statistics)
+        }
+
+        // Frame statistics once the GPU finished the frame: GPU time (timestamps), slow frames.
+        void PresentStats(LARGE_INTEGER t0, LARGE_INTEGER t1)
+        {
+            LARGE_INTEGER freq, t2;
+            QueryPerformanceFrequency(&freq);
+            static uint64_t lastFaults = ProcessPageFaults();
+            static LARGE_INTEGER lastEnd = t0;
             QueryPerformanceCounter(&t2);
             auto ms = [&](LARGE_INTEGER a, LARGE_INTEGER b) { return double(b.QuadPart - a.QuadPart) * 1000.0 / double(freq.QuadPart); };
             if (FAILED(s_device->GetDeviceRemovedReason()))
@@ -679,8 +756,42 @@ namespace rt::gpu::detail
 
         void BeginList()
         {
+            WaitPresented();
             s_allocator->Reset();
             s_list->Reset(s_allocator.Get(), nullptr);
+        }
+
+        // Frame rate overlay, top-left corner of the window (Dear ImGui, same context as the menu).
+        void DrawFpsOverlay(D3D12_CPU_DESCRIPTOR_HANDLE rtv)
+        {
+            std::lock_guard lock(s_imguiMutex);
+            ImGuiIO& io = ImGui::GetIO();
+            ImGuiConfigFlags flags = io.ConfigFlags;
+            io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange; // may run on the pacing thread
+            ImGui_ImplDX12_NewFrame();
+            ImGui_ImplWin32_NewFrame();
+            RECT rc;
+            GetClientRect(s_hwnd, &rc);
+            float cw = float(std::max<LONG>(rc.right - rc.left, 1)), ch = float(std::max<LONG>(rc.bottom - rc.top, 1));
+            io.DisplaySize = ImVec2(cw, ch);
+            io.DisplayFramebufferScale = ImVec2(float(s_outW) / cw, float(s_outH) / ch);
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(8, 8));
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.05f, 0.08f, 0.70f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+            ImGui::Begin("##fps", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
+                                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+            ImGui::Text("%s %2.0f fps", vestroia::T("Jogo", "Game"), s_fpsGame);
+            ImGui::Text("%s %2.0f fps", vestroia::T("Tela", "Screen"), s_fpsScreen);
+            ImGui::End();
+            ImGui::PopStyleColor(3);
+            ImGui::Render();
+            io.ConfigFlags = flags;
+            s_list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+            ID3D12DescriptorHeap* heaps[] = { s_srvHeap.Get() };
+            s_list->SetDescriptorHeaps(1, heaps);
+            ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), s_list.Get());
         }
 
         // s_frame holds the picture (COPY_DEST): scale it into the current back buffer (16:9 inside the
@@ -738,8 +849,13 @@ namespace rt::gpu::detail
                 std::lock_guard lock(s_imguiMutex);
                 ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), s_list.Get());
             }
-            else if (s_queryHeap)
-                s_list->ResolveQueryData(s_queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, s_queryReadback.Get(), 0);
+            else
+            {
+                if (s_showFps && EnsureImGui())
+                    DrawFpsOverlay(rtv);
+                if (s_queryHeap)
+                    s_list->ResolveQueryData(s_queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, s_queryReadback.Get(), 0);
+            }
             Barrier(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
         }
 
@@ -784,10 +900,214 @@ namespace rt::gpu::detail
         }
     }
 
-    void PresentTexture(ID3D12Resource* texture, uint32_t width, uint32_t height)
+    namespace
+    {
+        // Diagnostics: BAKUGAN_PRESENT_DUMP=<seconds>:<count> writes the next <count> presented game
+        // frames after <seconds> to userdata/present_dump/<n>_<kind>_<ms>.bmp (kind R = real frame shown
+        // by the 60 fps pacing thread, P = frame given by the renderer: the in-between one when 60 fps is
+        // interpolating). Used to check the in-between frames.
+        struct PresentDump
+        {
+            double atSeconds = -1;
+            int count = 0, written = 0;
+            LARGE_INTEGER start = {};
+            ComPtr<ID3D12Resource> buffer;
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp = {};
+            bool recorded = false;
+        } s_dump;
+
+        // Records a copy of s_frame (COPY_DEST) into the dump buffer, if a dump is due.
+        void DumpRecord()
+        {
+            static bool parsed = false;
+            if (!parsed)
+            {
+                parsed = true;
+                QueryPerformanceCounter(&s_dump.start);
+                if (const char* v = getenv("BAKUGAN_PRESENT_DUMP"))
+                    if (sscanf(v, "%lf:%d", &s_dump.atSeconds, &s_dump.count) != 2)
+                        s_dump.atSeconds = -1;
+            }
+            if (s_dump.atSeconds < 0 || s_dump.written >= s_dump.count)
+                return;
+            LARGE_INTEGER now, f;
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&f);
+            if (double(now.QuadPart - s_dump.start.QuadPart) / double(f.QuadPart) < s_dump.atSeconds)
+                return;
+            D3D12_RESOURCE_DESC desc = s_frame->GetDesc();
+            if (!s_dump.buffer)
+            {
+                UINT64 total = 0;
+                s_device->GetCopyableFootprints(&desc, 0, 1, 0, &s_dump.fp, nullptr, nullptr, &total);
+                D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_READBACK };
+                D3D12_RESOURCE_DESC bd = {};
+                bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                bd.Width = total;
+                bd.Height = 1;
+                bd.DepthOrArraySize = 1;
+                bd.MipLevels = 1;
+                bd.SampleDesc.Count = 1;
+                bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&s_dump.buffer))))
+                {
+                    s_dump.atSeconds = -1;
+                    return;
+                }
+                CreateDirectoryW(L"userdata/present_dump", nullptr);
+            }
+            Barrier(s_frame.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION dst = {};
+            dst.pResource = s_dump.buffer.Get();
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            dst.PlacedFootprint = s_dump.fp;
+            D3D12_TEXTURE_COPY_LOCATION src = {};
+            src.pResource = s_frame.Get();
+            src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            Barrier(s_frame.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            s_dump.recorded = true;
+        }
+
+        // After the submission: waits for the GPU and writes the recorded frame as a BMP.
+        void DumpWrite(char kind)
+        {
+            if (!s_dump.recorded)
+                return;
+            s_dump.recorded = false;
+            WaitPresented();
+            uint8_t* data = nullptr;
+            if (FAILED(s_dump.buffer->Map(0, nullptr, reinterpret_cast<void**>(&data))))
+                return;
+            uint32_t w = s_frameW, h = s_frameH, pitch = s_dump.fp.Footprint.RowPitch;
+            std::vector<uint8_t> bmp(54 + size_t(w) * h * 4);
+            auto put32 = [&](size_t o, uint32_t v) { memcpy(&bmp[o], &v, 4); };
+            bmp[0] = 'B'; bmp[1] = 'M';
+            put32(2, uint32_t(bmp.size())); put32(10, 54); put32(14, 40); put32(18, w); put32(22, uint32_t(-int32_t(h)));
+            bmp[26] = 1; bmp[28] = 32; put32(34, w * h * 4);
+            for (uint32_t y = 0; y < h; y++)
+                for (uint32_t x = 0; x < w; x++)
+                {
+                    const uint8_t* px = data + size_t(y) * pitch + x * 4;
+                    uint8_t* o = &bmp[54 + (size_t(y) * w + x) * 4];
+                    o[0] = px[2]; o[1] = px[1]; o[2] = px[0]; o[3] = 255;
+                }
+            s_dump.buffer->Unmap(0, nullptr);
+            LARGE_INTEGER now, f;
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&f);
+            char name[96];
+            snprintf(name, sizeof(name), "userdata/present_dump/%03d_%c_%07.0f.bmp", s_dump.written, kind,
+                     double(now.QuadPart - s_dump.start.QuadPart) * 1000.0 / double(f.QuadPart));
+            if (FILE* file = fopen(name, "wb"))
+            {
+                fwrite(bmp.data(), 1, bmp.size(), file);
+                fclose(file);
+            }
+            s_dump.written++;
+        }
+
+        // Presents the queued real frame (60 fps), if any. Called with s_presentMutex held.
+        void ShowPendingFrame()
+        {
+            if (!s_realPending)
+                return;
+            s_realPending = false;
+            ApplyResize();
+            BeginList();
+            Barrier(s_frameReal.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION dst = {};
+            dst.pResource = s_frame.Get();
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            D3D12_TEXTURE_COPY_LOCATION src = {};
+            src.pResource = s_frameReal.Get();
+            src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            D3D12_BOX box = { 0, 0, 0, s_realW, s_realH, 1 };
+            s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+            Barrier(s_frameReal.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            s_frameW = s_realW;
+            s_frameH = s_realH;
+            DumpRecord();
+            Compose(false);
+            SubmitAndPresent();
+            DumpWrite('R');
+        }
+
+        // Presents the real frame at its due time (high resolution timer: ~0.5 ms precision).
+        void PacingThread()
+        {
+            HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+            if (!timer)
+                timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+            for (;;)
+            {
+                LARGE_INTEGER due;
+                {
+                    std::unique_lock lock(s_presentMutex);
+                    s_pacingCv.wait(lock, [] { return s_realPending; });
+                    due = s_realDue;
+                }
+                LARGE_INTEGER now, freq;
+                QueryPerformanceCounter(&now);
+                QueryPerformanceFrequency(&freq);
+                int64_t wait100ns = (due.QuadPart - now.QuadPart) * 10000000 / freq.QuadPart;
+                if (wait100ns > 0 && timer)
+                {
+                    LARGE_INTEGER rel;
+                    rel.QuadPart = -wait100ns;
+                    if (SetWaitableTimer(timer, &rel, 0, nullptr, nullptr, FALSE))
+                        WaitForSingleObject(timer, 100);
+                }
+                std::lock_guard lock(s_presentMutex);
+                ShowPendingFrame(); // no-op if the next game frame already presented it
+            }
+        }
+    }
+
+    // 60 fps: texture the renderer copies the real frame into (COPY_DEST; presented later by
+    // PresenterQueueFrame). Shows a still pending real frame first, so it is free to overwrite.
+    ID3D12Resource* PresenterRealFrameTarget(uint32_t width, uint32_t height)
+    {
+        if (!s_swapChain)
+            return nullptr;
+        std::lock_guard lock(s_presentMutex);
+        ShowPendingFrame();
+        if (!s_frameReal)
+        {
+            D3D12_RESOURCE_DESC rd = s_frame->GetDesc();
+            D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
+            if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&s_frameReal))))
+                return nullptr;
+        }
+        s_realW = std::min(width, s_width);
+        s_realH = std::min(height, s_height);
+        return s_frameReal.Get();
+    }
+
+    void PresenterQueueFrame(double delayMs)
+    {
+        if (!s_swapChain || !s_frameReal)
+            return;
+        static std::once_flag started;
+        std::call_once(started, [] { std::thread(PacingThread).detach(); });
+        LARGE_INTEGER now, freq;
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&freq);
+        {
+            std::lock_guard lock(s_presentMutex);
+            s_realDue.QuadPart = now.QuadPart + int64_t(delayMs * double(freq.QuadPart) / 1000.0);
+            s_realPending = true;
+        }
+        s_pacingCv.notify_one();
+    }
+
+    void PresentTexture(ID3D12Resource* texture, uint32_t width, uint32_t height, bool wait)
     {
         if (!s_swapChain)
             return;
+        std::lock_guard presentLock(s_presentMutex);
+        ShowPendingFrame();
+        s_gameFrames++;
         bool openMenu = menu::ShouldOpen() && EnsureImGui();
         ApplyResize();
         BeginList();
@@ -801,8 +1121,10 @@ namespace rt::gpu::detail
         src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         D3D12_BOX box = { 0, 0, 0, s_frameW, s_frameH, 1 };
         s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+        DumpRecord();
         Compose(false);
-        SubmitAndPresent();
+        SubmitAndPresent(wait);
+        DumpWrite('P');
         if (openMenu)
             RunMenu();
     }
@@ -811,6 +1133,9 @@ namespace rt::gpu::detail
     {
         if (!s_swapChain)
             return;
+        std::lock_guard presentLock(s_presentMutex);
+        ShowPendingFrame();
+        s_gameFrames++;
         bool openMenu = menu::ShouldOpen() && EnsureImGui();
         ApplyResize();
         uint32_t w = std::min(width, s_width), h = std::min(height, s_height);

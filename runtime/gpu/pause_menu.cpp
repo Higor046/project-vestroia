@@ -30,6 +30,8 @@ namespace rt::gpu::detail
     void PresenterSetVsync(bool on);
     void PresenterSetScaler(int scaler, int sharpness);
     void RendererSetAnisotropy(int level);
+    void RendererSetFps60(bool on);
+    void PresenterSetFpsCounter(bool on);
     void PresenterSetFullscreen(bool on);
     bool PresenterFullscreen();
     HWND PresenterWindow();
@@ -310,6 +312,16 @@ namespace rt::gpu::menu
             if (ImGui::Checkbox(T("VSync (sincronia vertical)", "VSync"), &s_settings.vsync))
             {
                 detail::PresenterSetVsync(s_settings.vsync);
+                changed = true;
+            }
+            if (ImGui::Checkbox(T("60 fps (quadros intermediários)", "60 fps (in-between frames)"), &s_settings.fps60))
+            {
+                detail::RendererSetFps60(s_settings.fps60);
+                changed = true;
+            }
+            if (ImGui::Checkbox(T("Contador de FPS (F3)", "FPS counter (F3)"), &s_settings.fpsCounter))
+            {
+                detail::PresenterSetFpsCounter(s_settings.fpsCounter);
                 changed = true;
             }
             const char* scalerNames[] = { T("Bilinear (simples)", "Bilinear (plain)"), "AMD FSR 1" };

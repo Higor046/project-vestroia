@@ -763,6 +763,9 @@ namespace
             g_settings.windowScale = scales[scale];
             changed = true;
         }
+        changed |= ImGui::Checkbox(T("60 fps (o jogo roda a 30; os quadros do meio são redesenhados)", "60 fps (the game runs at 30; in-between frames are redrawn)"),
+                                   &g_settings.fps60);
+        changed |= ImGui::Checkbox(T("Mostrar contador de FPS no jogo (F3 liga/desliga)", "Show the FPS counter in game (F3 toggles)"), &g_settings.fpsCounter);
         const char* scalerNames[] = { T("Bilinear (simples)", "Bilinear (plain)"), T("AMD FSR 1 (mais nítido)", "AMD FSR 1 (sharper)") };
         ImGui::SetNextItemWidth(320 * g_dpi);
         changed |= ImGui::Combo(T("Escala da imagem para a tela", "Image scaling to the screen"), &g_settings.upscaler, scalerNames, 2);

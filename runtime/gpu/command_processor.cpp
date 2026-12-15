@@ -105,6 +105,8 @@ namespace rt::gpu
         HANDLE s_writeEvent = nullptr;
         std::atomic<uint32_t> s_interruptCallback{ 0 }, s_interruptData{ 0 };
         std::atomic<uint32_t> s_counter{ 0 }; // vblank counter (EVENT_WRITE_SHD "write counter")
+        std::atomic<uint64_t> s_idleTicks{ 0 }; // QPC ticks spent waiting for the game (detail::CommandProcessorIdleTicks)
+        int64_t QpcNow() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
         uint64_t s_binMask = ~0ull, s_binSelect = ~0ull;
         uint32_t s_fakeZpd = 0;
         // Statistics
@@ -359,6 +361,7 @@ namespace rt::gpu
                 uint32_t waitInfo = r.Next(), poll = r.Next(), ref = r.Next(), mask = r.Next(), wait = r.Next();
                 bool memory = (waitInfo & 0x10) != 0;
                 auto waitStart = std::chrono::steady_clock::now();
+                int64_t idleStart = QpcNow();
                 bool reported = false;
                 for (;;)
                 {
@@ -379,7 +382,10 @@ namespace rt::gpu
                         value = poll < kRegisterCount ? s_regs[poll] : 0;
                     }
                     if (MatchValueAndRef(value & mask, ref, waitInfo))
+                    {
+                        s_idleTicks += uint64_t(QpcNow() - idleStart);
                         break;
+                    }
                     if (wait >= 0x100)
                         Sleep(wait / 0x100);
                     else
@@ -587,7 +593,9 @@ namespace rt::gpu
                 uint32_t write = s_writeIndex.load();
                 if (write == 0xBAADF00D || write == s_readIndex)
                 {
+                    int64_t idleStart = QpcNow();
                     WaitForSingleObject(s_writeEvent, 2);
+                    s_idleTicks += uint64_t(QpcNow() - idleStart);
                     continue;
                 }
                 Reader r{ detail::Physical(s_ringBase), s_ringSizeDwords, s_readIndex, write };
@@ -679,4 +687,6 @@ namespace rt::gpu
         s_regs[REG_D1MODE_V_COUNTER] += 720;
         Interrupt(0, 2);
     }
+
+    uint64_t detail::CommandProcessorIdleTicks() { return s_idleTicks.load(); }
 }

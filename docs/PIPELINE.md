@@ -756,7 +756,8 @@ esses comandos, sem mexer no código do jogo (exceto 60 fps). Detalhes do render
 - **VSync / limite:** `Present(1/0)` da swap chain + controle de ritmo próprio (o jogo continua ditando
   30 fps; ver item 6).
 - **60 fps (item 6):** o renderizador grava a lista de draws + constantes do quadro; desenha o quadro
-  intermediário reexecutando-a com as matrizes interpoladas.
+  intermediário reexecutando-a com as matrizes interpoladas. *Feito em 2026-12-15 (ver "Feito: 60 fps
+  interpolado").*
 - **Ordem de implementação:** só depois da paridade com o Xenia (3D da batalha correto) — apresentação
   na GPU → escala → SMAA/FSR → anisotrópico/VSync → MSAA real → 60 fps.
 
@@ -795,6 +796,48 @@ esses comandos, sem mexer no código do jogo (exceto 60 fps). Detalhes do render
   blit segue o campo (amostra única, média de 2 ou de 4, regras do `SanitizeCopySampleSelect` do Xenia;
   profundidade nunca é média). É o anti-aliasing original do jogo: bordas do tabuleiro e linhas do chão
   menos serrilhadas. `BAKUGAN_RESOLVE_POINT=1` volta ao comportamento antigo (comparação).
+
+### Feito: 60 fps interpolado + contador de FPS + apresentação sem espera (2026-12-15)
+- **Opção** `[graphics] fps60` (padrão desligado; menu de pausa e launcher). A lógica, o áudio e os vídeos
+  continuam a 30 fps (`Host audio sync … speed 1.000`); só a tela ganha um quadro intermediário.
+- **Como funciona** (`renderer.cpp`, `InterpolatedFrame`):
+  - o quadro guarda todas as suas command lists (pool `s_listPool`) e, por draw, uma chave (hash VS/PS,
+    endereço do fetch, primitiva + contagem, VTE) e o ponteiro das constantes de VS no upload ring;
+  - depois do quadro real: espera a GPU, casa cada draw com o do quadro anterior pela chave e grava no
+    ring a média 50% das constantes de VS (registros que "saltam" mais de 75% do valor não misturam);
+  - corte de cena (sem quadro anterior, < 50% casados ou > 25% com salto) → só o quadro real;
+  - uma lista de restauração copia o quadro real para o presenter (`PresenterRealFrameTarget`) e volta
+    cada recurso ao estado do início do quadro (`s_frameStartStates`, gravado em `Transition`); depois as
+    mesmas listas são reexecutadas → quadro intermediário, apresentado na hora e **sem esperar a GPU**;
+  - o quadro real vai para a thread de ritmo do presenter (`PresenterQueueFrame`, timer de alta
+    resolução, meio intervalo depois, 8–25 ms).
+  - Validação: dump `BAKUGAN_PRESENT_DUMP=<s>:<n>` (quadros apresentados em `userdata/present_dump`,
+    R = real da thread de ritmo, P = dado pelo renderizador). Na batalha, entre dois reais o fundo andou
+    6 px e o intermediário ficou a 3 px de cada um; sem fantasmas, HUD estável.
+  - Limitação: animações de menu/UI que mudam os **vértices** (não as constantes) saem iguais ao quadro
+    real (nos menus: 99% casados, 0% misturados) — interpolar vertex buffers fica para depois.
+- **Proteção de velocidade** (os quadros extras nunca podem deixar o jogo lento):
+  - janelas de 1 s com a taxa do jogo, sem contar quadros > 100 ms (carregamento, save);
+  - janela < 27,5 fps com o 60 fps ativo → pausa (2 s, dobrando até 120 s);
+  - volta só com 3 janelas seguidas ≥ 29 fps **e** folga do command processor (tempo ocioso esperando o
+    jogo, `CommandProcessorIdleTicks`) ≥ custo medido do quadro extra + 4 ms; o custo medido relaxa
+    durante a pausa para ser medido de novo;
+  - `BAKUGAN_FPS60_FORCE=1` desliga a proteção (diagnóstico).
+- **Medições (Ryzen 5 2400G + GTX 1050 Ti):**
+  - menus e seleção de arena: 59,4–59,8 apresentações/s com o jogo a ~30; custo do quadro extra ≈ 0–2 ms;
+  - arena 3D e batalha: o jogo já fica a 25–28 fps **sem** o 60 fps (limite de CPU do jogo, o command
+    processor fica ~9 ms ocioso por quadro); com a interpolação forçada cai a 13–17 fps → a proteção
+    mantém desligado. Em CPU mais rápida a batalha deve ter folga.
+  - logs: `[gpu] 60 fps: X of Y frames interpolated …`, `[gpu] 60 fps timing per frame …`,
+    `[gpu] 60 fps paused/resumed …`, `[gpu] presents per second: … (game frames …)`.
+- **Apresentação sem espera** (vale com e sem 60 fps): o `Swap` não espera mais a GPU terminar o quadro;
+  o `BeginFrame` seguinte espera (`WaitReplayDone`) antes de reaproveitar listas, upload ring e recursos
+  aposentados, e o presenter espera em `BeginList`/`ApplyResize` (`WaitPresented`). A etapa de
+  apresentação no 3D caiu de ~9 ms para ~1 ms no thread da GPU. Os dumps de resolve ainda esperam.
+- **Swap chain com 3 buffers:** com 2, o quadro intermediário às vezes esperava um buffer ainda na tela
+  (até 16 ms).
+- **Contador de FPS** (`[graphics] fps_counter`, F3 no jogo, menu de pausa, launcher): canto superior
+  esquerdo, "Jogo NN fps" (quadros do jogo) e "Tela NN fps" (apresentações).
 
 ## Story mode (2026-11-11)
 - Travava no fundo vermelho após "Now Loading": o jogo pede o nome do jogador via `XamShowKeyboardUI`, mas o

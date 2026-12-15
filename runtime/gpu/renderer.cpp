@@ -82,6 +82,34 @@ namespace rt::gpu::render
         ComPtr<ID3D12CommandAllocator> s_allocator;
         ComPtr<ID3D12GraphicsCommandList> s_list;
         bool s_listOpen = false;
+        // Every command list of the frame is kept (closed) until the end-of-frame wait: with 60 fps on,
+        // Swap executes them a second time to draw the in-between frame (see "60 fps" below).
+        std::vector<ComPtr<ID3D12GraphicsCommandList>> s_listPool;
+        size_t s_listUsed = 0;
+        std::vector<ID3D12CommandList*> s_frameLists;
+        ComPtr<ID3D12GraphicsCommandList> NextList()
+        {
+            if (s_listUsed == s_listPool.size())
+            {
+                ComPtr<ID3D12GraphicsCommandList> list;
+                if (FAILED(s_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s_allocator.Get(), nullptr, IID_PPV_ARGS(&list))))
+                    return nullptr;
+                list->Close();
+                s_listPool.push_back(list);
+            }
+            return s_listPool[s_listUsed++];
+        }
+        // 60 fps by interpolation (video option): live switch, and the resource states at the start of the
+        // frame (first state seen by Transition) to put every resource back before the second execution.
+        std::atomic<bool> s_fps60{ false };
+        // GPU timestamps of the frame lists (0 = start, 1 = end), resolved after the real execution
+        // (readback 0-1) and after the in-between one (readback 2-3).
+        ComPtr<ID3D12QueryHeap> s_ipQueries;
+        ComPtr<ID3D12Resource> s_ipReadback;
+        std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES> s_frameStartStates;
+        // Per draw of the frame: match key and its vertex shader constants in the upload ring (4 KB).
+        struct DrawConstants { uint64_t key; float* vs; };
+        std::vector<DrawConstants> s_drawConstants;
         bool s_failed = false;
         ComPtr<ID3D12RootSignature> s_rootSignature;
         ComPtr<ID3D12DescriptorHeap> s_srvHeap, s_samplerHeap, s_rtvHeap, s_dsvHeap;
@@ -291,6 +319,7 @@ namespace rt::gpu::render
             D3D12_RESOURCE_STATES before = it == s_states.end() ? D3D12_RESOURCE_STATE_COMMON : it->second;
             if (before == state)
                 return;
+            s_frameStartStates.try_emplace(resource, before);
             D3D12_RESOURCE_BARRIER b = {};
             b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             b.Transition.pResource = resource;
@@ -397,10 +426,12 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                 return false;
             }
             PipelineLibraryInit();
-            bool ok = SUCCEEDED(s_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s_allocator))) &&
-                      SUCCEEDED(s_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s_allocator.Get(), nullptr, IID_PPV_ARGS(&s_list)));
+            bool ok = SUCCEEDED(s_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s_allocator)));
             if (ok)
-                s_list->Close();
+            {
+                s_list = NextList();
+                ok = s_list != nullptr;
+            }
             auto heap = [&](D3D12_DESCRIPTOR_HEAP_TYPE type, UINT count, bool visible, ComPtr<ID3D12DescriptorHeap>& out) {
                 D3D12_DESCRIPTOR_HEAP_DESC d = {};
                 d.Type = type;
@@ -481,6 +512,16 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             s_list->Close();
             ID3D12CommandList* lists[] = { s_list.Get() };
             s_queue->ExecuteCommandLists(1, lists);
+            s_frameLists.push_back(s_list.Get());
+            ComPtr<ID3D12GraphicsCommandList> next = NextList();
+            if (next)
+                s_list = next;
+            else
+            {
+                // Out of memory for a new list: reuse this one (the frame can no longer be re-executed).
+                s_frameLists.clear();
+                s_frameLists.push_back(nullptr);
+            }
             s_list->Reset(s_allocator.Get(), nullptr);
             ID3D12DescriptorHeap* heaps[] = { s_srvHeap.Get(), s_samplerHeap.Get() };
             s_list->SetDescriptorHeaps(2, heaps);
@@ -488,18 +529,29 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             s_drawsSinceFlush = 0;
         }
 
+        void WaitReplayDone(); // the last frame may still be on the GPU (presented without waiting; defined with InterpolatedFrame)
+
         void BeginFrame()
         {
             if (s_listOpen)
                 return;
-            s_retired.clear(); // the previous frame ended with a GPU wait
+            WaitReplayDone(); // its lists, constants and retired resources are reused below
+            s_retired.clear(); // the previous frame is done on the GPU (WaitReplayDone)
             s_allocator->Reset();
+            s_listUsed = 0;
+            s_frameLists.clear();
+            s_frameStartStates.clear();
+            s_drawConstants.clear();
+            if (ComPtr<ID3D12GraphicsCommandList> first = NextList())
+                s_list = first;
             s_list->Reset(s_allocator.Get(), nullptr);
             ID3D12DescriptorHeap* heaps[] = { s_srvHeap.Get(), s_samplerHeap.Get() };
             s_list->SetDescriptorHeaps(2, heaps);
             s_list->SetGraphicsRootSignature(s_rootSignature.Get());
             s_listOpen = true;
             detail::GpuTimestamp(s_list.Get(), 0); // GPU frame time: start of the title's frame
+            if (s_ipQueries && s_fps60.load(std::memory_order_relaxed))
+                s_list->EndQuery(s_ipQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
         }
 
         // ---- render targets ----
@@ -2411,6 +2463,14 @@ void main(triangle V v[3], inout TriangleStream<V> s)
         if (!UploadAlloc(4096, 256, vsc) || !UploadAlloc(4096, 256, psc) || !UploadAlloc(512, 256, shared))
             return;
         memcpy(vsc.cpu, &regs[REG_VS_CONST], 256 * 16);
+        if (s_fps60.load(std::memory_order_relaxed))
+        {
+            // Match key for the same draw in the previous frame: shaders, first vertex fetch address,
+            // primitive and count (repeats are matched in order).
+            uint64_t k[5] = { vsSource.container ? vsSource.containerHash : vsSource.codeHash, psSource.container ? psSource.containerHash : psSource.codeHash,
+                              uint64_t(regs[REG_FETCH] & ~3u), uint64_t(prim) | (uint64_t(count) << 8), uint64_t(regs[REG_PA_CL_VTE_CNTL]) };
+            s_drawConstants.push_back({ XXH3_64bits(k, sizeof(k)), reinterpret_cast<float*>(vsc.cpu) });
+        }
         memcpy(psc.cpu, &regs[REG_PS_CONST], 256 * 16);
         uint32_t* sc = reinterpret_cast<uint32_t*>(shared.cpu);
         memset(sc, 0, 512);
@@ -2760,12 +2820,336 @@ void main(triangle V v[3], inout TriangleStream<V> s)
         }
     }
 
+    namespace
+    {
+        // ---- 60 fps by interpolation ----
+        // The game keeps running at 30 fps. After the real frame N+1 is drawn, its command lists are
+        // executed again with every vertex shader constant (camera, object and bone matrices) halfway
+        // between frame N and N+1: the in-between frame is presented first, the real one half a frame
+        // later (presenter pacing thread). Draws are matched to the previous frame by key (shaders,
+        // vertex address, primitive/count, viewport mode; repeats in order); frames that look like a
+        // scene change / camera cut are not interpolated.
+        std::vector<uint64_t> s_prevKeys;
+        std::vector<float> s_prevConsts; // 1024 floats per draw
+        ComPtr<ID3D12CommandAllocator> s_restoreAllocator;
+        ComPtr<ID3D12GraphicsCommandList> s_restoreList;
+        ComPtr<ID3D12Fence> s_fence;
+        uint64_t s_fenceValue = 0;
+        HANDLE s_fenceEvent = nullptr;
+        double s_swapIntervalMs = 33.3;
+        LARGE_INTEGER s_lastSwap = {};
+        struct InterpolationStats { uint64_t frames = 0, interpolated = 0, cuts = 0, draws = 0, matched = 0, blended = 0, paused = 0, gpuSamples = 0;
+                                    double passMs = 0, waitMs = 0, captureMs = 0, blendMs = 0, realGpuMs = 0, replayGpuMs = 0, lateWaitMs = 0; };
+        ComPtr<ID3D12GraphicsCommandList> s_resolveReal, s_resolveReplay; // static lists: resolve the timestamps
+        ComPtr<ID3D12CommandAllocator> s_resolveAllocator;
+        uint64_t s_timestampFreq = 0;
+        // Speed guard: the in-between frames must never slow the game down. The game rate is measured
+        // over 1 s windows, leaving out frames over 100 ms (loading, saving: not caused by the in-between
+        // frames). A window under 27.5 fps with them on pauses them (back to plain 30 fps); they come back
+        // after the pause once a window is at 29 fps or more, waiting longer after each failure.
+        LARGE_INTEGER s_ipPausedUntil = {}, s_ipGoodSince = {};
+        double s_ipBackoffSec = 2.0;
+        // Resuming also needs room: the command processor's idle time per frame (it waits for the game)
+        // must cover the measured extra cost of an in-between frame, or it would slow the game again.
+        uint32_t s_winFrames = 0;
+        double s_winMs = 0, s_winFps = 30.0, s_winIdleMs = 33.0;
+        uint64_t s_winIdleStart = 0;
+        bool s_winDone = false;
+        int s_winGoodStreak = 0; // consecutive windows at >= 29 fps (resuming needs 3)
+        double s_presentPlainMs = 3.0, s_presentInterpMs = 8.0; // averages of the present step
+        double s_lateWaitAvgMs = 0.0; // average wait for the in-between frame at the start of the next frame
+        InterpolationStats s_ipStats;
+
+        bool s_replayInFlight = false; // the frame (and its in-between frame, if any) may still be on the GPU
+        bool s_replayTimed = false;    // ... and it was an in-between frame with GPU timestamps
+
+        // Waits until the GPU finished everything submitted so far.
+        void WaitGpu()
+        {
+            if (!s_fence)
+            {
+                // Created on first use (also needed with 60 fps off: frames are presented without waiting).
+                if (FAILED(s_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&s_fence))) ||
+                    !(s_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr)))
+                {
+                    LOGE("[gpu] could not create the frame fence");
+                    s_fence.Reset();
+                    Sleep(50); // nothing to wait on: give the GPU time (tried again on the next wait)
+                    return;
+                }
+            }
+            s_queue->Signal(s_fence.Get(), ++s_fenceValue);
+            if (s_fence->GetCompletedValue() < s_fenceValue)
+            {
+                s_fence->SetEventOnCompletion(s_fenceValue, s_fenceEvent);
+                WaitForSingleObject(s_fenceEvent, INFINITE);
+            }
+        }
+
+        void WaitReplayDone()
+        {
+            if (!s_replayInFlight)
+                return;
+            s_replayInFlight = false;
+            LARGE_INTEGER f, t0;
+            QueryPerformanceFrequency(&f);
+            QueryPerformanceCounter(&t0);
+            WaitGpu();
+            LARGE_INTEGER t1;
+            QueryPerformanceCounter(&t1);
+            if (!s_replayTimed)
+                return;
+            s_replayTimed = false;
+            double late = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
+            s_ipStats.lateWaitMs += late;
+            if (late < 100.0)
+                s_lateWaitAvgMs += (late - s_lateWaitAvgMs) * 0.05;
+            // GPU time of the in-between frame (its timestamps are resolved by now).
+            if (s_ipReadback && s_timestampFreq)
+            {
+                uint64_t* t = nullptr;
+                D3D12_RANGE range = { 0, 4 * sizeof(uint64_t) };
+                if (SUCCEEDED(s_ipReadback->Map(0, &range, reinterpret_cast<void**>(&t))))
+                {
+                    double tick = 1000.0 / double(s_timestampFreq);
+                    if (t[1] > t[0] && t[3] > t[2])
+                    {
+                        s_ipStats.realGpuMs += double(t[1] - t[0]) * tick;
+                        s_ipStats.replayGpuMs += double(t[3] - t[2]) * tick;
+                        s_ipStats.gpuSamples++;
+                    }
+                    D3D12_RANGE none = { 0, 0 };
+                    s_ipReadback->Unmap(0, &none);
+                }
+            }
+        }
+
+        // Returns false when the frame has to be presented the normal way (no in-between frame).
+        bool InterpolatedFrame(ID3D12Resource* front, uint32_t w, uint32_t h)
+        {
+            if (s_frameLists.empty() || !s_frameLists[0])
+            {
+                s_prevKeys.clear();
+                return false;
+            }
+            if (!s_restoreList)
+            {
+                if (FAILED(s_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s_restoreAllocator))) ||
+                    FAILED(s_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s_restoreAllocator.Get(), nullptr, IID_PPV_ARGS(&s_restoreList))))
+                {
+                    s_restoreList.Reset();
+                    s_fps60 = false;
+                    LOGE("[gpu] 60 fps: could not create the replay objects, turned off");
+                    return false;
+                }
+                s_restoreList->Close();
+                // GPU timing of the real and in-between executions (optional).
+                D3D12_QUERY_HEAP_DESC qd = { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0 };
+                D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_READBACK };
+                D3D12_RESOURCE_DESC bd = {};
+                bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                bd.Width = 4 * sizeof(uint64_t);
+                bd.Height = 1;
+                bd.DepthOrArraySize = 1;
+                bd.MipLevels = 1;
+                bd.SampleDesc.Count = 1;
+                bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                if (SUCCEEDED(s_device->CreateQueryHeap(&qd, IID_PPV_ARGS(&s_ipQueries))) &&
+                    SUCCEEDED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&s_ipReadback))) &&
+                    SUCCEEDED(s_queue->GetTimestampFrequency(&s_timestampFreq)) &&
+                    SUCCEEDED(s_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s_resolveAllocator))))
+                {
+                    auto make = [&](ComPtr<ID3D12GraphicsCommandList>& list, UINT64 offset) {
+                        if (FAILED(s_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s_resolveAllocator.Get(), nullptr, IID_PPV_ARGS(&list))))
+                            return;
+                        list->ResolveQueryData(s_ipQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, s_ipReadback.Get(), offset);
+                        list->Close();
+                    };
+                    make(s_resolveReal, 0);
+                    make(s_resolveReplay, 2 * sizeof(uint64_t));
+                }
+                else
+                    s_ipQueries.Reset();
+            }
+            LARGE_INTEGER f, t0, t1;
+            QueryPerformanceFrequency(&f);
+            QueryPerformanceCounter(&t0);
+            auto since = [&](const LARGE_INTEGER& a) { LARGE_INTEGER b; QueryPerformanceCounter(&b); return double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart); };
+            if (s_resolveReal)
+            {
+                ID3D12CommandList* resolve[] = { s_resolveReal.Get() };
+                s_queue->ExecuteCommandLists(1, resolve);
+            }
+            WaitGpu(); // the real frame is done: its constants in the upload ring can be rewritten
+            s_ipStats.waitMs += since(t0);
+            LARGE_INTEGER tc;
+            QueryPerformanceCounter(&tc);
+            ID3D12Resource* realCopy = detail::PresenterRealFrameTarget(w, h); // flushes the pending real frame first
+            s_ipStats.captureMs += since(tc);
+            if (!realCopy)
+                return false;
+            LARGE_INTEGER tb;
+            QueryPerformanceCounter(&tb);
+
+            // Match the draws with the previous frame and blend their vertex constants.
+            size_t n = s_drawConstants.size();
+            std::vector<uint64_t> keys(n);
+            std::vector<float> real(n * 1024);
+            for (size_t i = 0; i < n; i++)
+            {
+                keys[i] = s_drawConstants[i].key;
+                memcpy(&real[i * 1024], s_drawConstants[i].vs, 4096);
+            }
+            std::unordered_map<uint64_t, std::vector<uint32_t>> prevByKey;
+            prevByKey.reserve(s_prevKeys.size());
+            for (uint32_t j = 0; j < s_prevKeys.size(); j++)
+                prevByKey[s_prevKeys[j]].push_back(j);
+            std::unordered_map<uint64_t, uint32_t> used;
+            std::vector<int32_t> blend(n, -1);
+            size_t matched = 0, jumps = 0;
+            for (size_t i = 0; i < n; i++)
+            {
+                auto it = prevByKey.find(keys[i]);
+                if (it == prevByKey.end())
+                    continue;
+                uint32_t& u = used[keys[i]];
+                if (u >= it->second.size())
+                    continue;
+                uint32_t j = it->second[u++];
+                matched++;
+                const float* a = &s_prevConsts[size_t(j) * 1024];
+                const float* b = &real[i * 1024];
+                bool jump = false, changed = false;
+                for (uint32_t reg = 0; reg < 256 && !jump; reg++)
+                {
+                    float d = 0, m = 0;
+                    for (uint32_t c = 0; c < 4; c++)
+                    {
+                        float x = a[reg * 4 + c], y = b[reg * 4 + c];
+                        if (!std::isfinite(x) || !std::isfinite(y))
+                            continue;
+                        d = std::max(d, std::fabs(y - x));
+                        m = std::max(m, std::max(std::fabs(x), std::fabs(y)));
+                    }
+                    changed |= d > 0;
+                    jump |= m > 1e-6f && d > 0.75f * m; // a register that changes by most of its size: discontinuity
+                }
+                if (jump)
+                    jumps++;
+                else if (changed)
+                    blend[i] = int32_t(j);
+            }
+            bool cut = s_prevKeys.empty() || matched * 2 < n || jumps * 4 > matched;
+            s_ipStats.draws += n;
+            s_ipStats.matched += matched;
+            if (cut)
+            {
+                s_ipStats.cuts++;
+                s_prevKeys.swap(keys);
+                s_prevConsts.swap(real);
+                return false;
+            }
+            size_t blended = 0;
+            for (size_t i = 0; i < n; i++)
+            {
+                if (blend[i] < 0)
+                    continue;
+                const float* a = &s_prevConsts[size_t(blend[i]) * 1024];
+                const float* b = &real[i * 1024];
+                float* out = s_drawConstants[i].vs;
+                for (uint32_t k = 0; k < 1024; k++)
+                    out[k] = std::isfinite(a[k]) && std::isfinite(b[k]) ? a[k] + (b[k] - a[k]) * 0.5f : b[k];
+                blended++;
+            }
+            s_ipStats.blended += blended;
+            s_prevKeys.swap(keys);
+            s_prevConsts.swap(real);
+
+            s_ipStats.blendMs += since(tb);
+            // Second execution: every resource back to its state at the start of the frame, then the same lists.
+            s_restoreAllocator->Reset();
+            s_restoreList->Reset(s_restoreAllocator.Get(), nullptr);
+            {
+                // Keep the real picture (front is COPY_SOURCE at the end of the frame) for the presenter.
+                D3D12_TEXTURE_COPY_LOCATION dst = {};
+                dst.pResource = realCopy;
+                dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                D3D12_TEXTURE_COPY_LOCATION src = {};
+                src.pResource = front;
+                src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                D3D12_RESOURCE_DESC rd = realCopy->GetDesc(), fd = front->GetDesc();
+                D3D12_BOX box = { 0, 0, 0, std::min<UINT>({ w, UINT(rd.Width), UINT(fd.Width) }), std::min<UINT>({ h, rd.Height, fd.Height }), 1 };
+                s_restoreList->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+            }
+            std::vector<D3D12_RESOURCE_BARRIER> barriers;
+            for (auto& [resource, start] : s_frameStartStates)
+            {
+                auto now = s_states.find(resource);
+                if (now == s_states.end() || now->second == start)
+                    continue;
+                D3D12_RESOURCE_BARRIER b = {};
+                b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                b.Transition.pResource = resource;
+                b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                b.Transition.StateBefore = now->second;
+                b.Transition.StateAfter = start;
+                barriers.push_back(b);
+            }
+            if (!barriers.empty())
+                s_restoreList->ResourceBarrier(UINT(barriers.size()), barriers.data());
+            s_restoreList->Close();
+            std::vector<ID3D12CommandList*> lists;
+            lists.reserve(s_frameLists.size() + 2);
+            lists.push_back(s_restoreList.Get());
+            lists.insert(lists.end(), s_frameLists.begin(), s_frameLists.end());
+            if (s_resolveReplay)
+                lists.push_back(s_resolveReplay.Get());
+            s_queue->ExecuteCommandLists(UINT(lists.size()), lists.data());
+            // The in-between frame, without waiting for the GPU: the command processor goes on with the
+            // next frame of the game meanwhile; BeginFrame waits (WaitReplayDone) before reusing anything.
+            detail::PresentTexture(front, w, h, false);
+            s_replayInFlight = true;
+            s_replayTimed = true;
+            QueryPerformanceCounter(&t1);
+            s_ipStats.passMs += double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
+            s_ipStats.interpolated++;
+            detail::PresenterQueueFrame(std::clamp(s_swapIntervalMs * 0.5, 8.0, 25.0)); // the real frame, half a frame later
+            return true;
+        }
+    }
+
     bool Swap(uint32_t frontBuffer, uint32_t width, uint32_t height)
     {
         if (!Initialize())
             return false;
         BeginFrame();
         ScopedTimer swapTimer(5);
+        {
+            LARGE_INTEGER now, f;
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&f);
+            if (s_lastSwap.QuadPart)
+            {
+                double ms = double(now.QuadPart - s_lastSwap.QuadPart) * 1000.0 / double(f.QuadPart);
+                if (ms < 100.0)
+                {
+                    s_swapIntervalMs += (ms - s_swapIntervalMs) * 0.1;
+                    s_winFrames++;
+                    s_winMs += ms;
+                    if (s_winMs >= 1000.0)
+                    {
+                        uint64_t idle = detail::CommandProcessorIdleTicks();
+                        s_winIdleMs = double(idle - s_winIdleStart) * 1000.0 / double(f.QuadPart) / s_winFrames;
+                        s_winIdleStart = idle;
+                        s_winFps = s_winFrames * 1000.0 / s_winMs;
+                        s_winFrames = 0;
+                        s_winMs = 0;
+                        s_winDone = true;
+                    }
+                }
+            }
+            s_lastSwap = now;
+        }
         Resolved* front = nullptr;
         auto it = s_resolved.find(frontBuffer & 0x1FFFFFFF);
         DLOG("[draw] SWAP front=%08X %ux%u found=%d", frontBuffer, width, height, it != s_resolved.end());
@@ -2814,12 +3198,103 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                 dumps.push_back(std::move(d));
             }
         }
+        bool fps60 = s_fps60.load(std::memory_order_relaxed);
+        if (fps60 && s_ipQueries)
+            s_list->EndQuery(s_ipQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
         s_list->Close();
         s_listOpen = false;
         ID3D12CommandList* lists[] = { s_list.Get() };
         s_queue->ExecuteCommandLists(1, lists);
+        s_frameLists.push_back(s_list.Get());
+        if (!fps60)
+            s_prevKeys.clear();
         if (front)
-            detail::PresentTexture(front->resource.Get(), std::min(width, front->width), std::min(height, front->height)); // waits for the GPU
+        {
+            uint32_t w = std::min(width, front->width), h = std::min(height, front->height);
+            bool interpolate = fps60 && dumps.empty() && !s_logFrame;
+            if (fps60)
+                s_ipStats.frames++;
+            if (interpolate)
+            {
+                LARGE_INTEGER now, f;
+                QueryPerformanceCounter(&now);
+                QueryPerformanceFrequency(&f);
+                bool windowDone = s_winDone;
+                s_winDone = false;
+                if (windowDone)
+                    s_winGoodStreak = s_winFps >= 29.0 ? s_winGoodStreak + 1 : 0;
+                static const bool force = getenv("BAKUGAN_FPS60_FORCE") != nullptr; // diagnostics: no speed guard
+                if (windowDone && s_ipPausedUntil.QuadPart)
+                {
+                    // Paused: the cost measured last (often during loading) relaxes toward a typical value
+                    // (~10 s time constant), so the in-between frames get a new try and a new measurement.
+                    s_presentInterpMs += (s_presentPlainMs + 2.0 - s_presentInterpMs) * 0.1;
+                    s_lateWaitAvgMs *= 0.9;
+                }
+                double goodSec = s_ipGoodSince.QuadPart ? double(now.QuadPart - s_ipGoodSince.QuadPart) / double(f.QuadPart) : 0.0;
+                double extraMs = std::max(s_presentInterpMs - s_presentPlainMs, 0.0) + s_lateWaitAvgMs;
+                if (force)
+                    ;
+                else if (s_ipPausedUntil.QuadPart && !(now.QuadPart >= s_ipPausedUntil.QuadPart && windowDone && s_winGoodStreak >= 3 && s_winIdleMs >= extraMs + 4.0))
+                    interpolate = false, s_ipStats.paused++; // paused: resume only once the game is back at ~30 fps
+                else if (!s_ipPausedUntil.QuadPart && windowDone && s_winFps < 27.5 && goodSec > 1.2)
+                {
+                    // The game fell under 27.5 fps over a whole second with in-between frames on: pause them.
+                    s_ipPausedUntil.QuadPart = now.QuadPart + int64_t(s_ipBackoffSec * double(f.QuadPart));
+                    LOGI("[gpu] 60 fps paused for %.0f s or more: game at %.1f fps (idle %.1f ms per frame, in-between frame costs %.1f ms)",
+                         s_ipBackoffSec, s_winFps, s_winIdleMs, extraMs);
+                    s_ipBackoffSec = std::min(s_ipBackoffSec * 2.0, 120.0);
+                    s_ipGoodSince.QuadPart = 0;
+                    interpolate = false;
+                    s_ipStats.paused++;
+                }
+                else
+                {
+                    if (!s_ipGoodSince.QuadPart)
+                    {
+                        if (s_ipPausedUntil.QuadPart)
+                            LOGI("[gpu] 60 fps resumed (game at %.1f fps, idle %.1f ms per frame)", s_winFps, s_winIdleMs);
+                        s_ipPausedUntil.QuadPart = 0;
+                        s_ipGoodSince = now;
+                    }
+                    else if (double(now.QuadPart - s_ipGoodSince.QuadPart) / double(f.QuadPart) > 20.0)
+                        s_ipBackoffSec = 2.0; // 20 s at full speed: forget earlier failures
+                }
+            }
+            LARGE_INTEGER p0, p1, pf;
+            QueryPerformanceCounter(&p0);
+            bool interpolated = interpolate && InterpolatedFrame(front->resource.Get(), w, h);
+            if (!interpolated)
+            {
+                // Without waiting for the GPU (the next BeginFrame waits before reusing anything), except
+                // when resolve dumps are read below.
+                detail::PresentTexture(front->resource.Get(), w, h, !dumps.empty());
+                s_replayInFlight = dumps.empty();
+            }
+            QueryPerformanceCounter(&p1);
+            QueryPerformanceFrequency(&pf);
+            double presentMs = double(p1.QuadPart - p0.QuadPart) * 1000.0 / double(pf.QuadPart);
+            if (presentMs < 100.0)
+            {
+                double& avg = interpolated ? s_presentInterpMs : s_presentPlainMs;
+                avg += (presentMs - avg) * 0.05;
+            }
+            if (fps60 && (s_ipStats.frames % 300) == 299)
+            {
+                double perFrame = double(std::max<uint64_t>(s_ipStats.frames, 1));
+                double gpuSamples = double(std::max<uint64_t>(s_ipStats.gpuSamples, 1));
+                LOGI("[gpu] 60 fps timing per frame: real GPU tail %.1f ms, capture %.1f, blend %.1f, wait at next frame %.1f; GPU time real frame %.1f ms, in-between frame %.1f ms; paused frames %llu; present step %.1f ms plain, %.1f ms with in-between, idle %.1f ms per frame",
+                     s_ipStats.waitMs / perFrame, s_ipStats.captureMs / perFrame, s_ipStats.blendMs / perFrame, s_ipStats.lateWaitMs / perFrame, s_ipStats.realGpuMs / gpuSamples,
+                     s_ipStats.replayGpuMs / gpuSamples, (unsigned long long)s_ipStats.paused,
+                     s_presentPlainMs, s_presentInterpMs, s_winIdleMs);
+                LOGI("[gpu] 60 fps: %llu of %llu frames interpolated (%llu scene changes), draws matched %.0f%%, blended %.0f%%, replay + present %.1f ms",
+                     (unsigned long long)s_ipStats.interpolated, (unsigned long long)s_ipStats.frames, (unsigned long long)s_ipStats.cuts,
+                     s_ipStats.draws ? 100.0 * double(s_ipStats.matched) / double(s_ipStats.draws) : 0.0,
+                     s_ipStats.draws ? 100.0 * double(s_ipStats.blended) / double(s_ipStats.draws) : 0.0,
+                     s_ipStats.interpolated ? s_ipStats.passMs / double(s_ipStats.interpolated) : 0.0);
+                s_ipStats = {};
+            }
+        }
         else
         {
             // Nothing resolved to the front buffer: let the caller show memory, after waiting.
@@ -2957,6 +3432,11 @@ void main(triangle V v[3], inout TriangleStream<V> s)
 
 namespace rt::gpu::detail
 {
+    void RendererSetFps60(bool on)
+    {
+        render::s_fps60 = on;
+        LOGI("Video: 60 fps (interpolated) %s", on ? "on" : "off");
+    }
     void RendererSetAnisotropy(int level)
     {
         int l = level >= 16 ? 16 : level >= 8 ? 8 : level >= 4 ? 4 : level >= 2 ? 2 : 1;

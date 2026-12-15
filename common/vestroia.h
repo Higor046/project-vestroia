@@ -76,6 +76,7 @@ namespace vestroia
         int renderScale = 100;    // internal resolution in percent: 100, 150, 200, 300
         bool fps60 = false;       // 60 fps by interpolation (game logic stays at 30)
         int preset = 4;           // 0 low, 1 medium, 2 high, 3 ultra, 4 custom
+        bool fpsCounter = false;  // frame rate overlay (game / screen), F3 in game
     };
     fs::path SettingsPath();
     Settings LoadSettings();

@@ -154,6 +154,38 @@ namespace vestroia
         return s;
     }
 
+    void ApplyGraphicsPreset(Settings& s, int preset)
+    {
+        s.preset = std::clamp(preset, 0, 4);
+        struct P { int upscaler, sharpness, aa, anisotropy, renderScale; };
+        static const P kPresets[4] = {
+            { 0, 60, 0, 1, 100 },  // low: console picture, cheapest filters
+            { 1, 60, 1, 4, 100 },  // medium: FSR 1, FXAA, 4x anisotropic
+            { 1, 60, 2, 8, 150 },  // high: 1.5x internal (1080p), SMAA, 8x
+            { 1, 60, 2, 16, 200 }, // ultra: 2x internal (1440p), SMAA, 16x
+        };
+        if (s.preset == 4)
+            return;
+        const P& p = kPresets[s.preset];
+        s.upscaler = p.upscaler;
+        s.sharpness = p.sharpness;
+        s.aa = p.aa;
+        s.anisotropy = p.anisotropy;
+        s.renderScale = p.renderScale;
+    }
+
+    const char* GraphicsPresetName(int preset)
+    {
+        switch (preset)
+        {
+        case 0: return T("Baixo", "Low");
+        case 1: return T("Médio", "Medium");
+        case 2: return T("Alto", "High");
+        case 3: return T("Ultra", "Ultra");
+        default: return T("Personalizado", "Custom");
+        }
+    }
+
     void SaveSettings(const Settings& s)
     {
         std::wstring ini = SettingsPath().wstring();

@@ -766,13 +766,29 @@ namespace
         changed |= ImGui::Checkbox(T("60 fps (o jogo roda a 30; os quadros do meio são redesenhados)", "60 fps (the game runs at 30; in-between frames are redrawn)"),
                                    &g_settings.fps60);
         changed |= ImGui::Checkbox(T("Mostrar contador de FPS no jogo (F3 liga/desliga)", "Show the FPS counter in game (F3 toggles)"), &g_settings.fpsCounter);
+        {
+            // Quality presets: set resolution, scaling, anti-aliasing and filtering together; touching one of
+            // those options afterwards makes it "Custom".
+            const char* presetNames[] = { vestroia::GraphicsPresetName(0), vestroia::GraphicsPresetName(1), vestroia::GraphicsPresetName(2),
+                                          vestroia::GraphicsPresetName(3), vestroia::GraphicsPresetName(4) };
+            int item = std::clamp(g_settings.preset, 0, 4);
+            ImGui::SetNextItemWidth(320 * g_dpi);
+            if (ImGui::Combo(T("Qualidade gráfica", "Graphics quality"), &item, presetNames, 5))
+            {
+                vestroia::ApplyGraphicsPreset(g_settings, item);
+                changed = true;
+            }
+            ImGui::TextDisabled("%s", T("Baixo/Médio: como o console. Alto: 1080p interno. Ultra: 1440p interno (placa de vídeo forte).",
+                                        "Low/Medium: console resolution. High: 1080p inside. Ultra: 1440p inside (strong graphics card)."));
+        }
+        bool custom = false;
         const char* scalerNames[] = { T("Bilinear (simples)", "Bilinear (plain)"), T("AMD FSR 1 (mais nítido)", "AMD FSR 1 (sharper)") };
         ImGui::SetNextItemWidth(320 * g_dpi);
-        changed |= ImGui::Combo(T("Escala da imagem para a tela", "Image scaling to the screen"), &g_settings.upscaler, scalerNames, 2);
+        custom |= ImGui::Combo(T("Escala da imagem para a tela", "Image scaling to the screen"), &g_settings.upscaler, scalerNames, 2);
         if (g_settings.upscaler == 1)
         {
             ImGui::SetNextItemWidth(320 * g_dpi);
-            changed |= ImGui::SliderInt(T("Nitidez (FSR)", "Sharpness (FSR)"), &g_settings.sharpness, 0, 100, "%d%%");
+            custom |= ImGui::SliderInt(T("Nitidez (FSR)", "Sharpness (FSR)"), &g_settings.sharpness, 0, 100, "%d%%");
         }
         {
             const char* scaleNames[] = { T("1x (720p, como o console)", "1x (720p, as the console)"), "1,5x (1080p)", "2x (1440p)",
@@ -786,7 +802,7 @@ namespace
             if (ImGui::Combo(T("Resolução interna (o jogo desenhado em mais pixels)", "Internal resolution (the game drawn with more pixels)"), &item, scaleNames, 5))
             {
                 g_settings.renderScale = scalePercents[item];
-                changed = true;
+                custom = true;
             }
         }
         {
@@ -799,7 +815,7 @@ namespace
             if (ImGui::Combo(T("Filtro anisotrópico (texturas nítidas ao longe)", "Anisotropic filtering (sharp distant textures)"), &item, anisoNames, 5))
             {
                 g_settings.anisotropy = anisoLevels[item];
-                changed = true;
+                custom = true;
             }
         }
         {
@@ -809,8 +825,13 @@ namespace
             if (ImGui::Combo(T("Anti-aliasing da cena 3D (a interface continua nítida)", "3D scene anti-aliasing (the HUD stays sharp)"), &item, aaNames, 3))
             {
                 g_settings.aa = item;
-                changed = true;
+                custom = true;
             }
+        }
+        if (custom)
+        {
+            g_settings.preset = 4;
+            changed = true;
         }
         ImGui::Spacing();
         ImGui::PushFont(g_fontBold, 0.0f);

@@ -80,6 +80,11 @@ namespace vestroia
     };
     fs::path SettingsPath();
     Settings LoadSettings();
+    // Graphics quality presets (launcher and in-game menu): 0 low, 1 medium, 2 high, 3 ultra; 4 = custom
+    // (leaves the options alone). Sets image scaling, sharpness, anti-aliasing, anisotropy and internal
+    // resolution; 60 fps, VSync and fullscreen stay the player's choice.
+    void ApplyGraphicsPreset(Settings& s, int preset);
+    const char* GraphicsPresetName(int preset); // translated
     void SaveSettings(const Settings& s);
 
     // ---- bug report ----

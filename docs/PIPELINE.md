@@ -542,7 +542,7 @@ Só começar depois que o jogo estiver estável e jogável do início ao fim. Or
    (bloom, sombras, efeitos de tela, aliasing de EDRAM).
 2. **FSR 1 + presets gráficos** — *FSR 1 feito em 2026-12-15 (ver "Feito: saída na resolução da janela
    + FSR 1"); anisotrópico também; AA (FXAA/SMAA) feito em 2026-12-15 (ver "Feito: anti-aliasing da
-   cena 3D"); resolução interna também (item 1); faltam os presets.* FSR 1 (EASU + CAS) como pós-processo em D3D12 (o presenter do Xenia
+   cena 3D"); resolução interna também (item 1); presets também (ver "Feito: presets gráficos").* FSR 1 (EASU + CAS) como pós-processo em D3D12 (o presenter do Xenia
    já tem; levar para o renderizador nativo). Presets Baixo/Médio/Alto/Ultra = resolução interna +
    FSR/nitidez + anisotrópico + AA + VSync, salvos em `config/` (menu no jogo: item 5). 60 fps: item 6.
    - **Anti-aliasing** (opção "Anti-aliasing" na aba Gráficos):
@@ -892,6 +892,30 @@ esses comandos, sem mexer no código do jogo (exceto 60 fps). Detalhes do render
   - abertura em 2x: 0 erros.
 - **Custo na GTX 1050 Ti** (arena, janela 720p): 1x ~25 fps (limite de CPU), 2x ~21, 4x ~15. Em placa mais
   forte, 2x/3x devem ficar nos 30 do jogo.
+
+### Feito: presets gráficos + menu de pausa em páginas + ícones trocados ao vivo (2026-12-15)
+- **Presets** (`vestroia::ApplyGraphicsPreset`, `common.cpp`; `[graphics] preset`), no launcher ("Qualidade
+  gráfica") e no menu de pausa ("Qualidade"):
+
+  | Preset | Resolução interna | Escala | AA | Anisotrópico |
+  |---|---|---|---|---|
+  | Baixo | 1x | bilinear | desligado | desligado |
+  | Médio | 1x | FSR 1 | FXAA | 4x |
+  | Alto | 1,5x | FSR 1 | SMAA | 8x |
+  | Ultra | 2x | FSR 1 | SMAA | 16x |
+
+  Mexer à mão numa dessas opções muda para "Personalizado". 60 fps, VSync e tela cheia ficam fora dos
+  presets (escolha do jogador).
+- **Menu de pausa:** Continuar / Gráficos / Controles e som / Marcar problema / Sair.
+  - **Gráficos:** qualidade, resolução interna, AA, anisotrópico, escala, nitidez, 60 fps, contador,
+    tela cheia, VSync; tudo vale na hora.
+  - **Controles e som:** ícones dos botões, controles = jogador 1, volume, áudio acompanha o FPS.
+  - A janela tem altura máxima de 96% da tela, e páginas maiores rolam.
+- **Ícones ao vivo:** trocar "Ícones dos botões" (Automático / Xbox / PlayStation) muda na hora as dicas do
+  menu e os ícones nas texturas do jogo. As texturas de ícones são conferidas a cada quadro com
+  `icons::ModeSalt()` na chave, e `Save()` chama `icons::ReloadSettings()`.
+  - Verificado em batalha pelo teclado (Esc, setas, Enter): RT → R2 e R2 → RT na hora.
+  - Preset "Alto" escolhido no menu: 1,5x + SMAA no quadro seguinte. 0 erros.
 
 ## Story mode (2026-11-11)
 - Travava no fundo vermelho após "Now Loading": o jogo pede o nome do jogador via `XamShowKeyboardUI`, mas o

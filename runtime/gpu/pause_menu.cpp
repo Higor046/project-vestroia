@@ -49,7 +49,7 @@ namespace rt::gpu::menu
 
         std::atomic<bool> s_open{ false }, s_toggle{ false }, s_releaseWait{ false };
         std::atomic<uint64_t> s_closedAt{ 0 };
-        enum class Page { Main, Options, Quit };
+        enum class Page { Main, Graphics, Options, Quit };
         Page s_page = Page::Main;
         bool s_focusFirst = true;
         vestroia::Settings s_settings;
@@ -99,6 +99,15 @@ namespace rt::gpu::menu
         {
             s_status = text;
             s_statusAt = GetTickCount64();
+        }
+
+        // Every graphics option of s_settings to the renderer / presenter (after a preset).
+        void ApplyGraphics()
+        {
+            detail::PresenterSetScaler(s_settings.upscaler, s_settings.sharpness);
+            detail::RendererSetAntiAliasing(s_settings.aa);
+            detail::RendererSetAnisotropy(s_settings.anisotropy);
+            detail::RendererSetRenderScale(s_settings.renderScale);
         }
 
         void Save()
@@ -270,14 +279,17 @@ namespace rt::gpu::menu
         float width = std::min(io.DisplaySize.x * 0.9f, 600.0f * scale);
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(width, 0));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, io.DisplaySize.y * 0.96f)); // taller pages scroll (focus follows)
         ImGui::Begin("##vestroia_menu", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                                 ImGuiWindowFlags_AlwaysAutoResize);
         ImGui::PushFont(s_bold, 0.0f);
         ImGui::TextColored(kRed, "PROJECT VESTROIA");
         ImGui::PopFont();
         ImGui::PushFont(s_bold, ImGui::GetStyle().FontSizeBase * 1.45f);
-        ImGui::TextUnformatted(s_page == Page::Options ? T("Opções", "Options") : s_page == Page::Quit ? T("Sair do jogo?", "Quit the game?")
-                                                                                                    : T("Jogo pausado", "Game paused"));
+        ImGui::TextUnformatted(s_page == Page::Graphics  ? T("Gráficos", "Graphics")
+                               : s_page == Page::Options ? T("Controles e som", "Controls and sound")
+                               : s_page == Page::Quit    ? T("Sair do jogo?", "Quit the game?")
+                                                         : T("Jogo pausado", "Game paused"));
         ImGui::PopFont();
         ImGui::Spacing();
 
@@ -288,7 +300,9 @@ namespace rt::gpu::menu
             FocusFirst();
             if (BigButton(T("Continuar", "Resume"), true))
                 keep = false;
-            if (BigButton(T("Opções", "Options")))
+            if (BigButton(T("Gráficos", "Graphics")))
+                SetPage(Page::Graphics);
+            if (BigButton(T("Controles e som", "Controls and sound")))
                 SetPage(Page::Options);
             if (BigButton(T("Marcar um problema no log", "Mark a problem in the log")))
             {
@@ -302,58 +316,51 @@ namespace rt::gpu::menu
                 keep = false;
             break;
 
-        case Page::Options:
+        case Page::Graphics:
         {
-            bool changed = false;
+            // The longest page: a little tighter, so it fits a 720p window with the button hints.
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10, 8));
+            bool changed = false, custom = false;
             FocusFirst();
-            if (ImGui::Checkbox(T("Tela cheia", "Fullscreen"), &s_settings.fullscreen))
+            float comboW = ImGui::GetContentRegionAvail().x * 0.55f;
             {
-                detail::PresenterSetFullscreen(s_settings.fullscreen);
-                changed = true;
-            }
-            if (ImGui::Checkbox(T("VSync (sincronia vertical)", "VSync"), &s_settings.vsync))
-            {
-                detail::PresenterSetVsync(s_settings.vsync);
-                changed = true;
-            }
-            if (ImGui::Checkbox(T("60 fps (quadros intermediários)", "60 fps (in-between frames)"), &s_settings.fps60))
-            {
-                detail::RendererSetFps60(s_settings.fps60);
-                changed = true;
-            }
-            if (ImGui::Checkbox(T("Contador de FPS (F3)", "FPS counter (F3)"), &s_settings.fpsCounter))
-            {
-                detail::PresenterSetFpsCounter(s_settings.fpsCounter);
-                changed = true;
-            }
-            const char* scalerNames[] = { T("Bilinear (simples)", "Bilinear (plain)"), "AMD FSR 1" };
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
-            if (ImGui::Combo(T("Escala da imagem", "Image scaling"), &s_settings.upscaler, scalerNames, 2))
-            {
-                detail::PresenterSetScaler(s_settings.upscaler, s_settings.sharpness);
-                changed = true;
-            }
-            if (s_settings.upscaler == 1)
-            {
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
-                if (ImGui::SliderInt(T("Nitidez (FSR)", "Sharpness (FSR)"), &s_settings.sharpness, 0, 100, "%d%%"))
+                const char* presetNames[] = { vestroia::GraphicsPresetName(0), vestroia::GraphicsPresetName(1), vestroia::GraphicsPresetName(2),
+                                              vestroia::GraphicsPresetName(3), vestroia::GraphicsPresetName(4) };
+                int item = std::clamp(s_settings.preset, 0, 4);
+                ImGui::SetNextItemWidth(comboW);
+                if (ImGui::Combo(T("Qualidade", "Quality"), &item, presetNames, 5))
                 {
-                    detail::PresenterSetScaler(s_settings.upscaler, s_settings.sharpness);
+                    vestroia::ApplyGraphicsPreset(s_settings, item);
+                    ApplyGraphics();
                     changed = true;
                 }
             }
+            ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+            ImGui::TextWrapped("%s", T("Alto: 1080p interno. Ultra: 1440p (placa de vídeo forte).", "High: 1080p inside. Ultra: 1440p (strong graphics card)."));
+            ImGui::PopStyleColor();
             {
                 const char* scaleNames[] = { "1x (720p)", "1,5x (1080p)", "2x (1440p)", "3x (4K)", "4x (5K)" };
                 const int scalePercents[] = { 100, 150, 200, 300, 400 };
                 int item = 0;
                 while (item < 4 && scalePercents[item] < s_settings.renderScale)
                     item++;
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+                ImGui::SetNextItemWidth(comboW);
                 if (ImGui::Combo(T("Resolução interna", "Internal resolution"), &item, scaleNames, 5))
                 {
                     s_settings.renderScale = scalePercents[item];
                     detail::RendererSetRenderScale(s_settings.renderScale);
-                    changed = true;
+                    custom = true;
+                }
+            }
+            {
+                const char* aaNames[] = { T("Desligado", "Off"), "FXAA", "SMAA" };
+                int item = std::clamp(s_settings.aa, 0, 2);
+                ImGui::SetNextItemWidth(comboW);
+                if (ImGui::Combo(T("Anti-aliasing (cena 3D)", "Anti-aliasing (3D scene)"), &item, aaNames, 3))
+                {
+                    s_settings.aa = item;
+                    detail::RendererSetAntiAliasing(s_settings.aa);
+                    custom = true;
                 }
             }
             {
@@ -362,26 +369,83 @@ namespace rt::gpu::menu
                 int item = 0;
                 while (item < 4 && anisoLevels[item] < s_settings.anisotropy)
                     item++;
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+                ImGui::SetNextItemWidth(comboW);
                 if (ImGui::Combo(T("Filtro anisotrópico", "Anisotropic filtering"), &item, anisoNames, 5))
                 {
                     s_settings.anisotropy = anisoLevels[item];
                     detail::RendererSetAnisotropy(s_settings.anisotropy);
-                    changed = true;
+                    custom = true;
                 }
             }
+            const char* scalerNames[] = { T("Bilinear (simples)", "Bilinear (plain)"), "AMD FSR 1" };
+            ImGui::SetNextItemWidth(comboW);
+            if (ImGui::Combo(T("Escala para a tela", "Scaling to the screen"), &s_settings.upscaler, scalerNames, 2))
             {
-                const char* aaNames[] = { T("Desligado", "Off"), "FXAA", "SMAA" };
-                int item = std::clamp(s_settings.aa, 0, 2);
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
-                if (ImGui::Combo(T("Anti-aliasing da cena 3D", "3D scene anti-aliasing"), &item, aaNames, 3))
+                detail::PresenterSetScaler(s_settings.upscaler, s_settings.sharpness);
+                custom = true;
+            }
+            if (s_settings.upscaler == 1)
+            {
+                ImGui::SetNextItemWidth(comboW);
+                if (ImGui::SliderInt(T("Nitidez (FSR)", "Sharpness (FSR)"), &s_settings.sharpness, 0, 100, "%d%%"))
                 {
-                    s_settings.aa = item;
-                    detail::RendererSetAntiAliasing(s_settings.aa);
-                    changed = true;
+                    detail::PresenterSetScaler(s_settings.upscaler, s_settings.sharpness);
+                    custom = true;
                 }
             }
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+            if (ImGui::Checkbox(T("60 fps (quadros intermediários)", "60 fps (in-between frames)"), &s_settings.fps60))
+            {
+                detail::RendererSetFps60(s_settings.fps60);
+                changed = true;
+            }
+            ImGui::SameLine(0, 30 * ImGui::GetStyle().FontScaleMain);
+            if (ImGui::Checkbox(T("Contador de FPS (F3)", "FPS counter (F3)"), &s_settings.fpsCounter))
+            {
+                detail::PresenterSetFpsCounter(s_settings.fpsCounter);
+                changed = true;
+            }
+            if (ImGui::Checkbox(T("Tela cheia (F11)", "Fullscreen (F11)"), &s_settings.fullscreen))
+            {
+                detail::PresenterSetFullscreen(s_settings.fullscreen);
+                changed = true;
+            }
+            ImGui::SameLine(0, 30 * ImGui::GetStyle().FontScaleMain);
+            if (ImGui::Checkbox("VSync", &s_settings.vsync))
+            {
+                detail::PresenterSetVsync(s_settings.vsync);
+                changed = true;
+            }
+            if (custom)
+                s_settings.preset = 4; // a single option changed by hand: "Custom"
+            if (changed || custom)
+                Save();
+            if (BigButton(T("Voltar", "Back")) || (s_padBack && !ImGui::IsAnyItemActive()))
+                SetPage(Page::Main);
+            ImGui::PopStyleVar();
+            break;
+        }
+
+        case Page::Options:
+        {
+            bool changed = false;
+            FocusFirst();
+            float comboW = ImGui::GetContentRegionAvail().x * 0.55f;
+            const char* iconNames[] = { T("Automático (controle em uso)", "Automatic (controller in use)"), "Xbox", "PlayStation" };
+            ImGui::SetNextItemWidth(comboW);
+            if (ImGui::Combo(T("Ícones dos botões", "Button icons"), &s_settings.icons, iconNames, 3))
+            {
+                changed = true;
+                Status(T("Ícones trocados: o jogo já mostra os novos.", "Icons changed: the game shows the new ones now."));
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+            ImGui::TextWrapped("%s", T("Vale na hora, no jogo e neste menu.", "Takes effect at once, in the game and in this menu."));
+            ImGui::PopStyleColor();
+            if (ImGui::Checkbox(T("Todos os controles = jogador 1", "Every controller = player 1"), &s_settings.mergePads))
+            {
+                pad::Start(s_settings.mergePads);
+                changed = true;
+            }
+            ImGui::SetNextItemWidth(comboW);
             if (ImGui::SliderInt(T("Volume", "Volume"), &s_settings.volume, 0, 100, "%d%%"))
             {
                 HostAudioSetVolume(s_settings.volume);
@@ -390,14 +454,6 @@ namespace rt::gpu::menu
             if (ImGui::Checkbox(T("Áudio acompanha o FPS", "Audio follows the frame rate"), &s_settings.followFps))
             {
                 HostAudioSetFollowVideo(s_settings.followFps);
-                changed = true;
-            }
-            const char* iconNames[] = { T("Automático", "Automatic"), "Xbox", "PlayStation" };
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
-            changed |= ImGui::Combo(T("Ícones dos botões", "Button icons"), &s_settings.icons, iconNames, 3);
-            if (ImGui::Checkbox(T("Todos os controles = jogador 1", "Every controller = player 1"), &s_settings.mergePads))
-            {
-                pad::Start(s_settings.mergePads);
                 changed = true;
             }
             if (changed)

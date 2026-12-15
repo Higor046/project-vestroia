@@ -508,6 +508,8 @@ namespace
     }
 
     // ---- pages ----
+    void TempFolderWarning();
+
     void PageHome()
     {
         Heading(T("Bem-vindo, Brawler!", "Welcome, Brawler!"));
@@ -543,6 +545,8 @@ namespace
                                                "No controller connected (Xbox, PS4 and PS5 pads work over USB or Bluetooth)."));
         ImGui::EndChild();
         ImGui::Spacing();
+        if (InTempFolder(ExeDir()))
+            TempFolderWarning();
         bool installed = g_version == Version::Ok || g_version == Version::Mismatch;
         ImGui::PushFont(g_fontBold, 26.0f);
         if (Button(T("JOGAR", "PLAY"), ImVec2(260 * g_dpi, 64 * g_dpi), true, installed))
@@ -551,6 +555,21 @@ namespace
         ImGui::Spacing();
         Paragraph(T("Dentro do jogo: Esc, F1 ou o botão PS/Xbox = menu de pausa; Alt+Enter ou F11 = tela cheia; F12 = marcar um problema no log.",
                     "In game: Esc, F1 or the PS/Xbox button = pause menu; Alt+Enter or F11 = fullscreen; F12 = mark a problem in the log."), kMuted);
+    }
+
+    // The launcher was opened straight from the browser (or from inside a zip): that folder is temporary and
+    // gets emptied, taking game\ and the saves with it.
+    void TempFolderWarning()
+    {
+        Paragraph(T("Este launcher está rodando de uma pasta temporária (aberto direto pelo navegador ou de dentro do .zip). "
+                    "Essa pasta é apagada sozinha, junto com o jogo e os saves. Feche o launcher, mova o ProjectVestroia.exe "
+                    "para uma pasta fixa (ex.: C:\\Jogos\\ProjectVestroia) e abra de lá.",
+                    "This launcher is running from a temporary folder (opened straight from the browser or from inside the .zip). "
+                    "That folder is cleaned automatically, taking the game and your saves with it. Close the launcher, move "
+                    "ProjectVestroia.exe to a permanent folder (e.g. C:\\Games\\ProjectVestroia) and open it from there."),
+                  kRed);
+        ImGui::TextColored(kMuted, "%s", (std::string(T("Pasta atual: ", "Current folder: ")) + Narrow(ExeDir().wstring())).c_str());
+        ImGui::Spacing();
     }
 
     void PageInstall()
@@ -597,7 +616,10 @@ namespace
                 g_messageError = true;
             }
         }
-        if (Button(T("Escolher a ISO...", "Choose the ISO..."), ImVec2(260 * g_dpi, 52 * g_dpi), true))
+        bool temp = InTempFolder(InstallRoot());
+        if (temp)
+            TempFolderWarning();
+        if (Button(T("Escolher a ISO...", "Choose the ISO..."), ImVec2(260 * g_dpi, 52 * g_dpi), true, !temp))
         {
             fs::path iso;
             if (PickIso(iso))

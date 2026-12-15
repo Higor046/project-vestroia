@@ -2,6 +2,7 @@
 #include "vestroia.h"
 
 #include <algorithm>
+#include <cwctype>
 #include <vector>
 
 #define WIN32_LEAN_AND_MEAN
@@ -50,6 +51,32 @@ namespace vestroia
         wchar_t buf[MAX_PATH];
         DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
         return fs::path(std::wstring(buf, n)).parent_path();
+    }
+
+    bool InTempFolder(const fs::path& dir)
+    {
+        auto lower = [](std::wstring s) {
+            for (wchar_t& c : s)
+                c = wchar_t(towlower(c));
+            if (!s.empty() && s.back() != L'\\')
+                s += L'\\';
+            return s;
+        };
+        std::wstring path = lower(fs::path(dir).make_preferred().wstring());
+        if (path.find(L"\\scoped_dir") != std::wstring::npos || path.find(L"\\windows\\systemtemp\\") != std::wstring::npos ||
+            path.find(L"\\appdata\\local\\temp\\") != std::wstring::npos || path.find(L"\\inetcache\\") != std::wstring::npos)
+            return true;
+        wchar_t temp[MAX_PATH + 1];
+        DWORD n = GetTempPathW(MAX_PATH + 1, temp);
+        if (n > 0 && n <= MAX_PATH)
+        {
+            wchar_t longTemp[MAX_PATH];
+            DWORD m = GetLongPathNameW(temp, longTemp, MAX_PATH);
+            std::wstring t = lower(m > 0 && m < MAX_PATH ? std::wstring(longTemp, m) : std::wstring(temp, n));
+            if (path.rfind(t, 0) == 0)
+                return true;
+        }
+        return false;
     }
 
     fs::path FindGameRoot()

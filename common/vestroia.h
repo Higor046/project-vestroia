@@ -27,6 +27,10 @@ namespace vestroia
     fs::path FindGameRoot();
     // Where a fresh install goes (next to the executables).
     inline fs::path InstallRoot() { return ExeDir(); }
+    // True when `dir` is a temporary folder that something else cleans up (%TEMP%, Windows\SystemTemp,
+    // a browser's "scoped_dir" for downloads opened straight from the browser, a zip opened in Explorer).
+    // Installing there loses game\ and the saves when that folder is emptied.
+    bool InTempFolder(const fs::path& dir);
 
     // ---- version ----
     // SHA-256 of the default.xex this build was recompiled from (Bakugan: Battle Brawlers, USA).

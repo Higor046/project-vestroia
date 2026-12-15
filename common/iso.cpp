@@ -226,17 +226,47 @@ namespace vestroia
     bool InstallFromIso(const fs::path& iso, const fs::path& root, ExtractProgress* progress, std::string& error)
     {
         std::error_code ec;
-        fs::path partial = root / "game.partial", target = root / "game";
+        fs::path partial = root / "game.partial", target = root / "game", old = root / "game.old";
         fs::remove_all(partial, ec);
-        if (ExtractIso(iso, partial, progress, error))
+        fs::remove_all(old, ec);
+        if (!ExtractIso(iso, partial, progress, error))
         {
-            fs::remove_all(target, ec);
-            fs::rename(partial, target, ec);
-            if (!ec && fs::exists(target / "default.xex", ec))
-                return true;
-            error = "cannot rename game.partial to game: " + ec.message();
+            fs::remove_all(partial, ec);
+            return false;
         }
-        fs::remove_all(partial, ec);
-        return false;
+        if (progress)
+        {
+            std::lock_guard lock(progress->mutex);
+            progress->current = "...";
+        }
+        // Something else may have emptied the folder meanwhile (a browser cleaning its temp folder).
+        if (!fs::exists(partial / "default.xex", ec))
+        {
+            error = "the extracted files disappeared from " + root.string() + " (temporary folder cleaned?)";
+            return false;
+        }
+        // Keep the previous install until the new one is in place.
+        bool hadOld = fs::exists(target, ec);
+        if (hadOld)
+        {
+            fs::rename(target, old, ec);
+            if (ec)
+            {
+                error = "cannot replace the game folder (a file in it is open?): " + ec.message();
+                fs::remove_all(partial, ec);
+                return false;
+            }
+        }
+        fs::rename(partial, target, ec);
+        if (ec || !fs::exists(target / "default.xex", ec))
+        {
+            error = "cannot rename game.partial to game: " + ec.message();
+            if (hadOld)
+                fs::rename(old, target, ec);
+            return false;
+        }
+        if (hadOld)
+            fs::remove_all(old, ec);
+        return true;
     }
 }

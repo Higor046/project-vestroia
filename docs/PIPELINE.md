@@ -519,6 +519,11 @@ Pedido do usuário: controles de PS4/PS5 nativos + ícones do PlayStation no lau
   o exe em uso para `.old`, põe o novo no lugar e reabre (`--wait-pid`); o `.old` é apagado ao abrir.
   Push de arquivos em `.github/workflows` exige o escopo `workflow` no login do gh
   (`gh auth refresh -h github.com -s workflow`).
+- Pasta temporária: aberto direto pelo navegador (Opera/Chrome usam `C:\Windows\SystemTemp\scoped_dir...`)
+  ou de dentro do .zip, o launcher roda numa pasta que é esvaziada sozinha — o `game\` e o `userdata\` somem e
+  a instalação travou em 100% (thread do instalador presa no fim). `InTempFolder()` detecta isso: Início e
+  Instalar mostram o aviso e o botão da ISO fica desligado. `InstallFromIso` confere se `game.partial` ainda
+  existe no fim e só tira o `game` antigo (renomeado para `game.old`) depois do novo estar no lugar.
 
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:

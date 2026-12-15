@@ -21,7 +21,7 @@ namespace vestroia::rebuild
 
         // Bootstrap: Git (winget), clone or fetch <dir>\source, check out the launcher's commit (falls
         // back to origin/main), then that commit's setup.ps1. Written to %TEMP% at every start.
-        constexpr const char* kBootstrap = R"PS(param([string]$Dir, [string]$Repo, [string]$Commit)
+        constexpr const char* kBootstrap = R"PS(param([string]$Dir, [string]$Repo, [string]$Commit, [string]$GameDir)
 $ErrorActionPreference = "Continue"
 $ProgressPreference = "SilentlyContinue"
 try { $Host.UI.RawUI.WindowTitle = "Project Vestroia - recompilando o jogo" } catch {}
@@ -56,11 +56,18 @@ if ($Commit) {
 }
 git -C $src -c advice.detachedHead=false checkout --force $target
 if ($LASTEXITCODE -ne 0) { Fail "git checkout $target falhou." }
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $src "tools\scripts\setup.ps1") -GameDir (Join-Path $Dir "game") -Deploy $Dir -InstallPrereqs -ResetSubmodules -NoPause
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $src "tools\scripts\setup.ps1") -GameDir $(if ($GameDir) { $GameDir } else { Join-Path $Dir "game" }) -Deploy $Dir -InstallPrereqs -ResetSubmodules -NoPause
 $code = $LASTEXITCODE
 if ($code -ne 0) { Read-Host "Aperte Enter para fechar" | Out-Null }
 exit $code
 )PS";
+
+        // game\ the launcher found (next to it, its parent or the working folder; see FindGameRoot).
+        fs::path GameFiles()
+        {
+            fs::path root = FindGameRoot();
+            return (root.empty() ? ExeDir() : root) / "game";
+        }
 
         fs::path GameDir()
         {
@@ -134,7 +141,7 @@ exit $code
             }
             std::wstring dir = ExeDir().wstring();
             cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + script.wstring() + L"\" -Dir \"" + dir + L"\" -Repo \"" +
-                  Widen(std::string(kRepoUrl) + ".git") + L"\" -Commit \"" + Widen(BuildCommit()) + L"\"";
+                  Widen(std::string(kRepoUrl) + ".git") + L"\" -Commit \"" + Widen(BuildCommit()) + L"\" -GameDir \"" + GameFiles().wstring() + L"\"";
         }
         STARTUPINFOW si = { sizeof(si) };
         PROCESS_INFORMATION pi = {};

@@ -31,6 +31,7 @@ namespace rt::gpu::detail
     void PresenterSetScaler(int scaler, int sharpness);
     void RendererSetAnisotropy(int level);
     void RendererSetAntiAliasing(int mode);
+    void RendererSetRenderScale(int percent);
     void RendererSetFps60(bool on);
     void PresenterSetFpsCounter(bool on);
     void PresenterSetFullscreen(bool on);
@@ -338,6 +339,20 @@ namespace rt::gpu::menu
                 if (ImGui::SliderInt(T("Nitidez (FSR)", "Sharpness (FSR)"), &s_settings.sharpness, 0, 100, "%d%%"))
                 {
                     detail::PresenterSetScaler(s_settings.upscaler, s_settings.sharpness);
+                    changed = true;
+                }
+            }
+            {
+                const char* scaleNames[] = { "1x (720p)", "1,5x (1080p)", "2x (1440p)", "3x (4K)", "4x (5K)" };
+                const int scalePercents[] = { 100, 150, 200, 300, 400 };
+                int item = 0;
+                while (item < 4 && scalePercents[item] < s_settings.renderScale)
+                    item++;
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+                if (ImGui::Combo(T("Resolução interna", "Internal resolution"), &item, scaleNames, 5))
+                {
+                    s_settings.renderScale = scalePercents[item];
+                    detail::RendererSetRenderScale(s_settings.renderScale);
                     changed = true;
                 }
             }

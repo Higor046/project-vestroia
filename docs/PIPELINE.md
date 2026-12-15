@@ -535,14 +535,14 @@ Pedido do usuário: controles de PS4/PS5 nativos + ícones do PlayStation no lau
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
 
-1. **Resolução (1080p / 1440p / 4K)** — o jogo renderiza a 1280x720 ou menos (cena a 560/1120 px com
+1. **Resolução (1080p / 1440p / 4K)** — *feito em 2026-12-15 (ver "Feito: resolução interna 1x a 4x").* O jogo renderiza a 1280x720 ou menos (cena a 560/1120 px com
    MSAA, ver seção acima). Opções: escala interna inteira (2x = 1440p, 3x = 4K) e saída para 1080p por
    downscale (2x → 1080p) ou upscale (720p + FSR). Como o código é nativo, dá para mudar direto no
    código do jogo o tamanho dos render targets/resolves e corrigir efeitos que dependem de pixel fixo
    (bloom, sombras, efeitos de tela, aliasing de EDRAM).
 2. **FSR 1 + presets gráficos** — *FSR 1 feito em 2026-12-15 (ver "Feito: saída na resolução da janela
    + FSR 1"); anisotrópico também; AA (FXAA/SMAA) feito em 2026-12-15 (ver "Feito: anti-aliasing da
-   cena 3D"); faltam presets e resolução interna.* FSR 1 (EASU + CAS) como pós-processo em D3D12 (o presenter do Xenia
+   cena 3D"); resolução interna também (item 1); faltam os presets.* FSR 1 (EASU + CAS) como pós-processo em D3D12 (o presenter do Xenia
    já tem; levar para o renderizador nativo). Presets Baixo/Médio/Alto/Ultra = resolução interna +
    FSR/nitidez + anisotrópico + AA + VSync, salvos em `config/` (menu no jogo: item 5). 60 fps: item 6.
    - **Anti-aliasing** (opção "Anti-aliasing" na aba Gráficos):
@@ -861,6 +861,37 @@ esses comandos, sem mexer no código do jogo (exceto 60 fps). Detalhes do render
   ali o filtro não muda nada.
 - `tools/cmake/embed_text.cmake` agora escreve literais `'\xNN'` (o SMAA.hlsl tem bytes UTF-8 em
   comentários, que estouravam o `char`).
+
+### Feito: resolução interna 1x a 4x (2026-12-15)
+- **Opção** `[graphics] render_scale` em %: 100 (padrão), 150, 200, 300, 400 → quadro do jogo 1280x720,
+  1920x1080, 2560x1440, 3840x2160, 5120x2880. Menu de pausa (vale no quadro seguinte) e launcher.
+- **Como** (`renderer.cpp`, fator S em quartos: `s_scale4` 4/6/8/12/16): os alvos de EDRAM já eram texturas na
+  grade de amostras (MSAA 2x = altura dobrada); a escala multiplica essa grade por S. Viewport (`g_NdcScale`),
+  scissor, resolves (tamanho; a média das amostras continua 2:1 sobre a grade maior) e o front buffer seguem S.
+  Os pixels por amostra não mudam o desenho, então nenhum shader do jogo precisa de exceção.
+- **Texturas vindas de resolve** guardam a escala com que foram feitas (`Resolved::scale4`); o índice do
+  descritor leva a escala nos bits 20+ e o shader (`shader_compiler.cpp`, função injetada `TexDims`) tira esses
+  bits e devolve o tamanho do console. Assim offsets em texels do `tfetch`, pesos bilineares (`getWeights2D`)
+  e bicúbico continuam em texels do console (bloom/desfoque com o mesmo raio). Posição de pixel (param gen /
+  VPOS) anda em passos de 1/S dentro do pixel do console (`g_PixelScale.zw`).
+- **Memória:** em 1x os alvos ocupam a altura toda da EDRAM como antes; com escala começam com 256 linhas e
+  crescem (`EnsureRows`, cópia do conteúdo; profundidade recomeça limpa) até a área usada pelo scissor/resolve.
+  4x na arena: ~1 GB de alvos (a altura toda seria ~2,5 GB). Log: `[gpu] render target ... grows`.
+- **Troca ao vivo:** no início do quadro todos os alvos são descartados e recriados no novo tamanho (o jogo
+  limpa e redesenha tudo a cada quadro; views RTV/DSV/SRV reaproveitadas). Teste:
+  `BAKUGAN_RENDER_SCALE_AT=<s>:<%>[,...]` (segundos desde o 1º quadro).
+- **Saída:** o presenter aumenta o `s_frame` para o tamanho do quadro. Quadro maior que a janela = supersampling:
+  passe `PASS_DOWNSAMPLE` (`postfx.hlsl`, média da área de cada pixel de saída); menor = FSR 1/bilinear.
+- **Verificado:**
+  - 1x sem mudança;
+  - arena r1 em 1,5x/2x/3x/4x: sequência de telas igual à de 1x (capturas a cada 1 s), contorno, bloom,
+    desfoque de fundo, água e HUD certos, 0 erros;
+  - trocas ao vivo 1,5x→3x→1x→2x: 0 erros;
+  - 2x com 60 fps forçado: 0 erros;
+  - batalha em 1,5x + SMAA: SMAA na cena de 1680x876, 0 erros, áudio normal;
+  - abertura em 2x: 0 erros.
+- **Custo na GTX 1050 Ti** (arena, janela 720p): 1x ~25 fps (limite de CPU), 2x ~21, 4x ~15. Em placa mais
+  forte, 2x/3x devem ficar nos 30 do jogo.
 
 ## Story mode (2026-11-11)
 - Travava no fundo vermelho após "Now Loading": o jogo pede o nome do jogador via `XamShowKeyboardUI`, mas o

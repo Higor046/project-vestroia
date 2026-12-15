@@ -538,12 +538,15 @@ void main(triangle V v[3], inout TriangleStream<V> s)
 
         void WaitReplayDone(); // the last frame may still be on the GPU (presented without waiting; defined with InterpolatedFrame)
 
+        void ApplyRenderScale();
+
         void BeginFrame()
         {
             if (s_listOpen)
                 return;
             WaitReplayDone(); // its lists, constants and retired resources are reused below
             s_retired.clear(); // the previous frame is done on the GPU (WaitReplayDone)
+            ApplyRenderScale();
             s_allocator->Reset();
             s_listUsed = 0;
             s_frameLists.clear();
@@ -565,13 +568,27 @@ void main(triangle V v[3], inout TriangleStream<V> s)
         struct RenderTarget
         {
             ComPtr<ID3D12Resource> resource;
-            uint32_t width = 0, height = 0;
+            uint32_t width = 0, height = 0;           // host texture (guest size x internal scale)
+            uint32_t guestWidth = 0, guestRows = 0;   // EDRAM sample grid: pitch and rows the surface can span
+            uint32_t allocatedRows = 0;               // guest rows backed by the texture (scaled: grown on demand)
+            uint32_t scale4 = 4;
             DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
             uint32_t view = 0;     // RTV or DSV index
             uint32_t depthSrv = 0; // SRV used by resolve blits (depth plane for depth targets; 0 = not created)
             bool depth = false;
             uint64_t lastUse = 0;
         };
+
+        // ---- internal resolution ([graphics] render_scale) ----
+        // Every EDRAM render target, viewport, scissor and resolve is S times the console's size (x4 units:
+        // 4 = 1x, 6 = 1.5x, 8 = 2x, 12 = 3x, 16 = 4x). Resolved textures keep their scale and hand it to the
+        // shaders in the descriptor index (bits 20+), so texel offsets stay in console texels. A new scale takes
+        // effect at the next frame start (render targets are recreated).
+        std::atomic<uint32_t> s_scaleRequest{ 4 };
+        uint32_t s_scale4 = 4;
+        constexpr uint32_t kMaxTextureSize = 16384; // D3D12 limit
+        uint32_t Scaled(uint32_t v, uint32_t scale4) { return (v * scale4 + 2) / 4; }
+        LONG ScaledEdge(LONG v, uint32_t scale4) { return LONG((int64_t(v) * scale4 + 2) / 4); }
         std::map<uint64_t, std::unique_ptr<RenderTarget>> s_targets; // (base, pitch, format, depth)
         // Most recent target written per EDRAM base (resolves pick it regardless of format/pitch).
         std::unordered_map<uint32_t, RenderTarget*> s_lastByBase;
@@ -590,6 +607,9 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             }
         }
 
+        bool AllocateTarget(RenderTarget& rt, uint32_t rows);
+        std::vector<uint32_t> s_freeRtv, s_freeDsv, s_freeSrv; // views of render targets dropped by a scale change
+
         RenderTarget* GetTarget(uint32_t base, uint32_t pitch, DXGI_FORMAT format, bool depth)
         {
             if (!pitch)
@@ -601,52 +621,151 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                 return it->second.get();
             auto rt = std::make_unique<RenderTarget>();
             uint32_t tilesPerRow = (pitch + 79) / 80;
-            rt->width = pitch;
-            rt->height = std::min<uint32_t>(4096, (2048 / std::max<uint32_t>(tilesPerRow, 1)) * 16);
+            rt->guestWidth = pitch;
+            rt->guestRows = std::min<uint32_t>(4096, (2048 / std::max<uint32_t>(tilesPerRow, 1)) * 16);
+            rt->scale4 = s_scale4;
             rt->format = format;
             rt->depth = depth;
-            D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
-            D3D12_RESOURCE_DESC rd = {};
-            rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            rd.Width = rt->width;
-            rd.Height = rt->height;
-            rd.DepthOrArraySize = 1;
-            rd.MipLevels = 1;
-            rd.Format = depth ? DXGI_FORMAT_R32G8X24_TYPELESS : format; // depth: also sampled by depth resolves
-            rd.SampleDesc.Count = 1;
-            rd.Flags = depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-            D3D12_CLEAR_VALUE clear = {};
-            clear.Format = format;
-            if (depth)
-                clear.DepthStencil.Depth = 1.0f;
-            D3D12_RESOURCE_STATES initial = depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET;
-            if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, initial, &clear, IID_PPV_ARGS(&rt->resource))))
+            std::vector<uint32_t>& freeViews = depth ? s_freeDsv : s_freeRtv;
+            if (!freeViews.empty())
+            {
+                rt->view = freeViews.back();
+                freeViews.pop_back();
+            }
+            else if (depth ? s_dsvNext >= kDsvHeapSize : s_rtvNext >= kRtvHeapSize)
                 return nullptr;
-            s_states[rt->resource.Get()] = initial;
-            if (depth)
-            {
-                if (s_dsvNext >= kDsvHeapSize)
-                    return nullptr;
-                rt->view = s_dsvNext++;
-                D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc = {};
-                dsvDesc.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
-                dsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-                s_device->CreateDepthStencilView(rt->resource.Get(), &dsvDesc, CpuHandle(s_dsvHeap.Get(), s_dsvIncrement, rt->view));
-            }
             else
+                rt->view = depth ? s_dsvNext++ : s_rtvNext++;
+            if (!s_freeSrv.empty())
             {
-                if (s_rtvNext >= kRtvHeapSize)
-                    return nullptr;
-                rt->view = s_rtvNext++;
-                s_device->CreateRenderTargetView(rt->resource.Get(), nullptr, CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, rt->view));
-                // New color targets start black (EDRAM contents are undefined anyway).
-                float black[4] = { 0, 0, 0, 0 };
-                s_list->ClearRenderTargetView(CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, rt->view), black, 0, nullptr);
+                rt->depthSrv = s_freeSrv.back(); // written by AllocateTarget
+                s_freeSrv.pop_back();
             }
+            // 1x: the whole EDRAM span at once (as always). Scaled: only the rows in use, grown on demand
+            // (EnsureRows), since the full span at 4x would take gigabytes.
+            if (!AllocateTarget(*rt, s_scale4 == 4 ? rt->guestRows : std::min<uint32_t>(rt->guestRows, 256)))
+                return nullptr;
             LOGI("[gpu] render target %s base=%u pitch=%u %ux%u format=%u", depth ? "depth" : "color", base, pitch, rt->width, rt->height, uint32_t(format));
             RenderTarget* result = rt.get();
             s_targets[key] = std::move(rt);
             return result;
+        }
+
+        // (Re)creates the texture of `rt` for `rows` guest rows; the old texture's contents are copied over
+        // (color; depth starts cleared: D3D12 copies depth only as whole subresources).
+        bool AllocateTarget(RenderTarget& rt, uint32_t rows)
+        {
+            uint32_t width = std::min(Scaled(rt.guestWidth, rt.scale4), kMaxTextureSize);
+            uint32_t height = std::min(Scaled(rows, rt.scale4), kMaxTextureSize);
+            D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
+            D3D12_RESOURCE_DESC rd = {};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            rd.Width = width;
+            rd.Height = height;
+            rd.DepthOrArraySize = 1;
+            rd.MipLevels = 1;
+            rd.Format = rt.depth ? DXGI_FORMAT_R32G8X24_TYPELESS : rt.format; // depth: also sampled by depth resolves
+            rd.SampleDesc.Count = 1;
+            rd.Flags = rt.depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            D3D12_CLEAR_VALUE clear = {};
+            clear.Format = rt.format;
+            if (rt.depth)
+                clear.DepthStencil.Depth = 1.0f;
+            D3D12_RESOURCE_STATES initial = rt.depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET;
+            ComPtr<ID3D12Resource> resource;
+            if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, initial, &clear, IID_PPV_ARGS(&resource))))
+            {
+                LOGE("[gpu] render target %ux%u could not be created (video memory?)", width, height);
+                return false;
+            }
+            s_states[resource.Get()] = initial;
+            if (rt.depth)
+            {
+                D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc = {};
+                dsvDesc.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+                dsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+                s_device->CreateDepthStencilView(resource.Get(), &dsvDesc, CpuHandle(s_dsvHeap.Get(), s_dsvIncrement, rt.view));
+                if (rt.resource) // grown
+                    s_list->ClearDepthStencilView(CpuHandle(s_dsvHeap.Get(), s_dsvIncrement, rt.view), D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, nullptr);
+            }
+            else
+            {
+                s_device->CreateRenderTargetView(resource.Get(), nullptr, CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, rt.view));
+                // New color targets start black (EDRAM contents are undefined anyway).
+                float black[4] = { 0, 0, 0, 0 };
+                s_list->ClearRenderTargetView(CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, rt.view), black, 0, nullptr);
+                if (rt.resource)
+                {
+                    Transition(rt.resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    Transition(resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST);
+                    D3D12_TEXTURE_COPY_LOCATION dst = {};
+                    dst.pResource = resource.Get();
+                    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    D3D12_TEXTURE_COPY_LOCATION src = {};
+                    src.pResource = rt.resource.Get();
+                    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    D3D12_BOX box = { 0, 0, 0, std::min(rt.width, width), std::min(rt.height, height), 1 };
+                    s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+                }
+            }
+            if (rt.resource)
+            {
+                s_retired.push_back(rt.resource);
+                // Grown: shader-visible descriptors are read when the GPU executes, so commands already recorded
+                // this frame keep the old SRV (old texture) and later ones get a new one.
+                if (rt.depthSrv)
+                    rt.depthSrv = s_srvNext < kSrvHeapSize ? s_srvNext++ : 0;
+            }
+            rt.resource = resource;
+            rt.width = width;
+            rt.height = height;
+            rt.allocatedRows = rows;
+            if (rt.depthSrv)
+            {
+                D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
+                sd.Format = rt.depth ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS : rt.format;
+                sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                sd.Texture2D.MipLevels = 1;
+                s_device->CreateShaderResourceView(resource.Get(), &sd, CpuHandle(s_srvHeap.Get(), s_srvIncrement, rt.depthSrv));
+            }
+            return true;
+        }
+
+        // At the start of a frame: a new internal resolution drops every render target (recreated at the new
+        // size by the next draws; the title clears and redraws its surfaces every frame). Resolved textures keep
+        // their own scale until resolved again.
+        void ApplyRenderScale()
+        {
+            uint32_t want = s_scaleRequest.load(std::memory_order_relaxed);
+            if (want == s_scale4)
+                return;
+            LOGI("[gpu] internal resolution %.1fx -> %.1fx", s_scale4 / 4.0, want / 4.0);
+            s_scale4 = want;
+            for (auto& [key, rt] : s_targets)
+            {
+                s_retired.push_back(rt->resource);
+                s_states.erase(rt->resource.Get());
+                (rt->depth ? s_freeDsv : s_freeRtv).push_back(rt->view);
+                if (rt->depthSrv)
+                    s_freeSrv.push_back(rt->depthSrv);
+            }
+            s_targets.clear();
+            s_lastByBase.clear();
+        }
+
+        // Scaled targets: makes sure the texture backs guest rows [0, rows) (grown in steps of 256 rows).
+        void EnsureRows(RenderTarget* rt, uint32_t rows)
+        {
+            if (!rt)
+                return;
+            rows = std::min(rows, rt->guestRows);
+            if (rows <= rt->allocatedRows)
+                return;
+            uint32_t grown = std::min(rt->guestRows, (rows + 255) & ~255u);
+            uint32_t oldW = rt->width, oldH = rt->height;
+            if (AllocateTarget(*rt, grown))
+                LOGI("[gpu] render target %s pitch=%u grows %ux%u -> %ux%u", rt->depth ? "depth" : "color", rt->guestWidth, oldW, oldH, rt->width, rt->height);
         }
 
         // ---- resolve blit: destination pixel (x, y) <- source sample (x * sx, y * sy) ----
@@ -1080,7 +1199,7 @@ float4 main(float4 p : SV_Position) : SV_Target
             ID3D12PipelineState* pso = BlitPso(s_fxaaPso, s_fxaaPs, format);
             if (!pso)
                 return fail("pipeline state");
-            if (!s_aaTemp.resource || s_aaTemp.width < w || s_aaTemp.height < h || s_aaTemp.format != format)
+            if (!s_aaTemp.resource || s_aaTemp.width != w || s_aaTemp.height != h || s_aaTemp.format != format) // exact: edge taps clamp at the scene border
             {
                 if (s_aaTemp.resource)
                     s_retired.push_back(s_aaTemp.resource);
@@ -1090,7 +1209,7 @@ float4 main(float4 p : SV_Position) : SV_Target
                         return false;
                     s_aaTemp.srv = s_srvNext++;
                 }
-                uint32_t tw = std::max(w, s_aaTemp.width), th = std::max(h, s_aaTemp.height);
+                uint32_t tw = w, th = h;
                 s_aaTemp.resource = CreateTexture(tw, th, format, false, D3D12_RESOURCE_STATE_COPY_DEST);
                 if (!s_aaTemp.resource)
                 {
@@ -1201,7 +1320,9 @@ float4 main(float4 p : SV_Position) : SV_Target
         struct Resolved
         {
             ComPtr<ID3D12Resource> resource;
-            uint32_t width = 0, height = 0;
+            uint32_t width = 0, height = 0;           // host texture
+            uint32_t guestWidth = 0, guestHeight = 0; // console size of the copy
+            uint32_t scale4 = 4;                      // internal resolution it was rendered at (x4)
             DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
             std::unordered_map<uint32_t, uint32_t> descriptors; // swizzle -> SRV index
             uint32_t rtv = UINT32_MAX; // depth resolves are rendered into the texture
@@ -1448,7 +1569,7 @@ float4 main(float4 p : SV_Position) : SV_Target
             {
                 Resolved& r = *resolved->second;
                 r.checkedFrame = s_frame;
-                if (ResolvedMemoryHash(base & 0x1FFFFFFF, r.width, r.height) != r.memHash)
+                if (ResolvedMemoryHash(base & 0x1FFFFFFF, r.guestWidth, r.guestHeight) != r.memHash)
                 {
                     static uint32_t dropped = 0;
                     if (dropped++ < 16)
@@ -1466,7 +1587,9 @@ float4 main(float4 p : SV_Position) : SV_Target
             if (resolved != s_resolved.end())
             {
                 Transition(resolved->second->resource.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                return ResolvedDescriptor(*resolved->second, swizzle);
+                uint32_t index = ResolvedDescriptor(*resolved->second, swizzle);
+                // Scaled copies: the scale rides in bits 20+ of the index (shader_compiler.cpp TexDims).
+                return index && resolved->second->scale4 != 4 ? index | (resolved->second->scale4 << 20) : index;
             }
 
             FormatInfo fi;
@@ -2986,7 +3109,6 @@ float4 main(float4 p : SV_Position) : SV_Target
         memcpy(&sc[68], &alphaThreshold, 4);                                         // g_AlphaThreshold
         // Viewport transform (see shader_compiler.cpp: oPos.xyz = oPos.xyz * g_NdcScale + g_NdcOffset * oPos.w).
         RenderTarget* target = color ? color : depth;
-        float W = float(target->width), H = float(target->height);
         uint32_t vte = regs[REG_PA_CL_VTE_CNTL];
         float xs = (vte & 1) ? F(regs, REG_PA_CL_VPORT_XSCALE) : 1.0f;
         float xo = (vte & 2) ? F(regs, REG_PA_CL_VPORT_XOFFSET) : 0.0f;
@@ -3007,10 +3129,35 @@ float4 main(float4 p : SV_Position) : SV_Target
             xo += 0.5f;
             yo += 0.5f;
         }
-        xs *= float(sampleScaleX);
-        xo *= float(sampleScaleX);
-        ys *= float(sampleScaleY);
-        yo *= float(sampleScaleY);
+        // Scissor in guest samples (window offset applies to it too, unless disabled).
+        uint32_t tl = regs[REG_PA_SC_WINDOW_SCISSOR_TL], br = regs[REG_PA_SC_WINDOW_SCISSOR_BR];
+        D3D12_RECT scissor = { LONG(tl & 0x3FFF), LONG((tl >> 16) & 0x3FFF), LONG(br & 0x3FFF), LONG((br >> 16) & 0x3FFF) };
+        if (!(tl >> 31))
+        {
+            scissor.left += wox; scissor.right += wox; scissor.top += woy; scissor.bottom += woy;
+        }
+        scissor.left *= LONG(sampleScaleX);
+        scissor.right *= LONG(sampleScaleX);
+        scissor.top *= LONG(sampleScaleY);
+        scissor.bottom *= LONG(sampleScaleY);
+        // Internal resolution: everything in host pixels = guest samples x scale; scaled targets grow to
+        // the rows this draw can touch.
+        const uint32_t scale4 = target->scale4;
+        const float scale = float(scale4) / 4.0f;
+        if (scale4 != 4 && scissor.bottom > 0)
+        {
+            EnsureRows(color, uint32_t(scissor.bottom));
+            EnsureRows(depth, uint32_t(scissor.bottom));
+            scissor.left = ScaledEdge(scissor.left, scale4);
+            scissor.right = ScaledEdge(scissor.right, scale4);
+            scissor.top = ScaledEdge(scissor.top, scale4);
+            scissor.bottom = ScaledEdge(scissor.bottom, scale4);
+        }
+        float W = float(target->width), H = float(target->height);
+        xs *= float(sampleScaleX) * scale;
+        xo *= float(sampleScaleX) * scale;
+        ys *= float(sampleScaleY) * scale;
+        yo *= float(sampleScaleY) * scale;
         DLOG("[draw]   target %ux%u vport xs=%g xo=%g ys=%g yo=%g zs=%g zo=%g c0=(%g %g %g %g) inputs=%zu",
              target->width, target->height, xs, xo, ys, yo, zs, zo, F(regs, REG_VS_CONST), F(regs, REG_VS_CONST + 1), F(regs, REG_VS_CONST + 2), F(regs, REG_VS_CONST + 3), inputs.size());
         DLOG("[draw]   ps c254=(%g %g %g %g) c255=(%g %g %g %g) b=%08X", F(regs, REG_VS_CONST + 1024 + 1016), F(regs, REG_VS_CONST + 1024 + 1017), F(regs, REG_VS_CONST + 1024 + 1018), F(regs, REG_VS_CONST + 1024 + 1019),
@@ -3023,7 +3170,8 @@ float4 main(float4 p : SV_Position) : SV_Target
         memcpy(&sc[72], ndc, sizeof(ndc));
         // g_PixelScale (c20): host targets use the EDRAM sample grid; pixel positions handed to
         // the shader (param gen) are in guest pixels.
-        float pixelScale[4] = { 1.0f / float(sampleScaleX), 1.0f / float(sampleScaleY), 0.0f, 0.0f };
+        // zw: internal scale (VPOS keeps 1/scale steps inside a guest pixel, see shader_compiler.cpp).
+        float pixelScale[4] = { 1.0f / (float(sampleScaleX) * scale), 1.0f / (float(sampleScaleY) * scale), scale, scale };
         memcpy(&sc[80], pixelScale, sizeof(pixelScale));
 
         // Bind and draw.
@@ -3041,20 +3189,15 @@ float4 main(float4 p : SV_Position) : SV_Target
         s_list->OMSetRenderTargets(color ? 1 : 0, color ? &rtv : nullptr, FALSE, depth ? &dsv : nullptr);
         D3D12_VIEWPORT viewport = { 0, 0, W, H, 0.0f, 1.0f };
         s_list->RSSetViewports(1, &viewport);
-        uint32_t tl = regs[REG_PA_SC_WINDOW_SCISSOR_TL], br = regs[REG_PA_SC_WINDOW_SCISSOR_BR];
-        D3D12_RECT scissor = { LONG(tl & 0x3FFF), LONG((tl >> 16) & 0x3FFF), LONG(br & 0x3FFF), LONG((br >> 16) & 0x3FFF) };
-        if (!(tl >> 31)) // window offset applies to the scissor too
-        {
-            scissor.left += wox; scissor.right += wox; scissor.top += woy; scissor.bottom += woy;
-        }
-        scissor.left *= LONG(sampleScaleX);
-        scissor.right *= LONG(sampleScaleX);
-        scissor.top *= LONG(sampleScaleY);
-        scissor.bottom *= LONG(sampleScaleY);
         scissor.left = std::max<LONG>(scissor.left, 0);
         scissor.top = std::max<LONG>(scissor.top, 0);
         scissor.right = std::min<LONG>(scissor.right, LONG(W));
         scissor.bottom = std::min<LONG>(scissor.bottom, LONG(H));
+        if (scale4 != 4 && color && depth)
+        {
+            scissor.right = std::min<LONG>(scissor.right, LONG(depth->width));
+            scissor.bottom = std::min<LONG>(scissor.bottom, LONG(depth->height));
+        }
         if (scissor.right <= scissor.left || scissor.bottom <= scissor.top)
             return;
         s_list->RSSetScissorRects(1, &scissor);
@@ -3120,7 +3263,7 @@ float4 main(float4 p : SV_Position) : SV_Target
             uint32_t base = ci & 0x7FF;
             // Prefer the target last drawn at this base (format/pitch reinterpretation).
             auto last = s_lastByBase.find(base);
-            if (last != s_lastByBase.end() && last->second->width == std::min<uint32_t>(pitch, 4096))
+            if (last != s_lastByBase.end() && last->second->guestWidth == std::min<uint32_t>(pitch, 4096))
                 color = last->second;
             else
                 color = GetTarget(base, pitch, ColorTargetFormat((ci >> 16) & 0xF), false);
@@ -3140,10 +3283,15 @@ float4 main(float4 p : SV_Position) : SV_Target
         {
             bool depthSource = sourceTarget->depth;
             DXGI_FORMAT destFormat = depthSource ? DXGI_FORMAT_R32_FLOAT : sourceTarget->format;
-            uint32_t w = std::min(destPitch, sourceTarget->width / sx), h = std::min(destHeight, sourceTarget->height / sy);
+            // Guest size of the copy, then host size at the source's internal scale.
+            uint32_t gw = std::min(destPitch, sourceTarget->guestWidth / sx), gh = std::min(destHeight, sourceTarget->guestRows / sy);
+            const uint32_t scale4 = sourceTarget->scale4;
+            if (scale4 != 4)
+                EnsureRows(sourceTarget, gh * sy);
+            uint32_t w = std::min(Scaled(gw, scale4), sourceTarget->width / sx), h = std::min(Scaled(gh, scale4), sourceTarget->height / sy);
             bool blit = depthSource || sx != 1 || sy != 1;
             auto& slot = s_resolved[destBase];
-            if (!slot || slot->width != w || slot->height != h || slot->format != destFormat)
+            if (!slot || slot->width != w || slot->height != h || slot->format != destFormat || slot->scale4 != scale4)
             {
                 if (slot)
                     s_retired.push_back(slot->resource);
@@ -3167,12 +3315,15 @@ float4 main(float4 p : SV_Position) : SV_Target
                 s_states[slot->resource.Get()] = D3D12_RESOURCE_STATE_COPY_DEST;
                 slot->width = w;
                 slot->height = h;
+                slot->scale4 = scale4;
                 slot->format = destFormat;
                 slot->rtv = s_rtvNext++;
                 s_device->CreateRenderTargetView(slot->resource.Get(), nullptr, CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, slot->rtv));
             }
             slot->swapRB = !depthSource && ((regs[REG_RB_COPY_DEST_INFO] >> 24) & 1);
-            slot->memHash = ResolvedMemoryHash(destBase, w, h);
+            slot->guestWidth = gw;
+            slot->guestHeight = gh;
+            slot->memHash = ResolvedMemoryHash(destBase, gw, gh);
             slot->checkedFrame = s_frame; // memory checked from the next frame on
             static const char* depthConst = getenv("BAKUGAN_NATIVE_DEPTH_CONST"); // diagnostics
             if (depthSource && depthConst)
@@ -3263,7 +3414,7 @@ float4 main(float4 p : SV_Position) : SV_Target
                     s_stats.resolves++;
                     // The 3D scene: the frame's first large color resolve out of an MSAA surface (the HUD
                     // is drawn afterwards on a plain surface, so it is never filtered).
-                    if (s_aaMode.load(std::memory_order_relaxed) && !depthSource && msaa >= 1 && w >= 640 && h >= 360 && s_aaFrame != s_frame)
+                    if (s_aaMode.load(std::memory_order_relaxed) && !depthSource && msaa >= 1 && gw >= 640 && gh >= 360 && s_aaFrame != s_frame)
                     {
                         s_aaFrame = s_frame;
                         DLOG("[draw]   anti-aliasing the 3D scene (%ux%u)", w, h);
@@ -3608,6 +3759,31 @@ float4 main(float4 p : SV_Position) : SV_Target
     {
         if (!Initialize())
             return false;
+        {
+            // Diagnostics: BAKUGAN_RENDER_SCALE_AT=<seconds>:<percent>[,<seconds>:<percent>...] changes the internal
+            // resolution while the game runs (as the pause menu does), for tests.
+            static std::vector<std::pair<double, int>> changes = [] {
+                std::vector<std::pair<double, int>> v;
+                if (const char* e = getenv("BAKUGAN_RENDER_SCALE_AT"))
+                    for (const char* p = e; *p;)
+                    {
+                        double t = atof(p);
+                        const char* colon = strchr(p, ':');
+                        if (!colon)
+                            break;
+                        v.push_back({ t, atoi(colon + 1) });
+                        const char* comma = strchr(colon, ',');
+                        p = comma ? comma + 1 : colon + strlen(colon);
+                    }
+                return v;
+            }();
+            static const ULONGLONG start = GetTickCount64();
+            while (!changes.empty() && double(GetTickCount64() - start) / 1000.0 >= changes.front().first)
+            {
+                detail::RendererSetRenderScale(changes.front().second);
+                changes.erase(changes.begin());
+            }
+        }
         BeginFrame();
         ScopedTimer swapTimer(5);
         {
@@ -3696,7 +3872,7 @@ float4 main(float4 p : SV_Position) : SV_Target
             s_prevKeys.clear();
         if (front)
         {
-            uint32_t w = std::min(width, front->width), h = std::min(height, front->height);
+            uint32_t w = std::min(Scaled(width, front->scale4), front->width), h = std::min(Scaled(height, front->scale4), front->height);
             bool interpolate = fps60 && dumps.empty() && !s_logFrame;
             if (fps60)
                 s_ipStats.frames++;
@@ -3927,6 +4103,13 @@ namespace rt::gpu::detail
     {
         render::s_aaMode = mode < 0 ? 0 : mode > 2 ? 2 : mode;
         LOGI("Video: 3D scene anti-aliasing %s", render::s_aaMode == 2 ? "SMAA" : render::s_aaMode == 1 ? "FXAA" : "off");
+    }
+    void RendererSetRenderScale(int percent)
+    {
+        // 100, 150, 200, 300, 400 % (x4 units: 4, 6, 8, 12, 16); applied at the next frame start.
+        uint32_t s4 = percent >= 400 ? 16 : percent >= 300 ? 12 : percent >= 200 ? 8 : percent >= 150 ? 6 : 4;
+        render::s_scaleRequest = s4;
+        LOGI("Video: internal resolution %u%%", s4 * 25);
     }
     void RendererSetAnisotropy(int level)
     {

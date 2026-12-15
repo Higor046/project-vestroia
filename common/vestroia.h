@@ -73,7 +73,7 @@ namespace vestroia
         int sharpness = 60;       // FSR 1 sharpening, 0..100
         int aa = 0;               // 3D scene anti-aliasing: 0 off, 1 FXAA, 2 SMAA
         int anisotropy = 8;       // texture filtering: 1 (off), 2, 4, 8, 16
-        int renderScale = 100;    // internal resolution in percent: 100, 150, 200, 300
+        int renderScale = 100;    // internal resolution in percent: 100, 150, 200, 300, 400
         bool fps60 = false;       // 60 fps by interpolation (game logic stays at 30)
         int preset = 4;           // 0 low, 1 medium, 2 high, 3 ultra, 4 custom
         bool fpsCounter = false;  // frame rate overlay (game / screen), F3 in game

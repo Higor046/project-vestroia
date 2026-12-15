@@ -37,6 +37,24 @@ float4 main(VsOut i) : SV_Target
 }
 #endif
 
+#ifdef PASS_DOWNSAMPLE
+// Supersampling: the frame (internal resolution above the output) is larger than the destination. Each output
+// pixel averages the source area under it (box filter; bilinear taps no more than one texel apart).
+// c0.xy = used source size, c0.zw = texture size.
+float4 main(VsOut i) : SV_Target
+{
+    float2 ratio = float2(c0.xy) / float2(rect.zw);
+    uint2 n = min((uint2)ceil(ratio - 0.001), 8u);
+    float2 origin = (floor(i.pos.xy) - float2(rect.xy)) * ratio;
+    float2 step = ratio / float2(n);
+    float3 sum = 0;
+    for (uint y = 0; y < n.y; y++)
+        for (uint x = 0; x < n.x; x++)
+            sum += Src.SampleLevel(Linear, (origin + (float2(x, y) + 0.5) * step) / float2(c0.zw), 0).rgb;
+    return float4(sum / float(n.x * n.y), 1);
+}
+#endif
+
 #ifdef PASS_EASU
 // FSR 1 upscale (edge adaptive spatial upsampling): source frame -> destination size.
 #define FSR_EASU_F 1

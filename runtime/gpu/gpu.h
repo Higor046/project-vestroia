@@ -49,6 +49,8 @@ namespace rt::gpu
         void RendererSetAnisotropy(int level);
         // Post-process anti-aliasing of the 3D scene (before the HUD): 0 off, 1 FXAA, 2 SMAA.
         void RendererSetAntiAliasing(int mode);
+        // Internal resolution in percent (100, 150, 200, 300, 400): EDRAM surfaces rendered that much larger.
+        void RendererSetRenderScale(int percent);
         // 60 fps by interpolation (renderer.cpp InterpolatedFrame / presenter pacing thread).
         void RendererSetFps60(bool on);
         void PresenterSetFpsCounter(bool on);

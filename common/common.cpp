@@ -146,7 +146,7 @@ namespace vestroia
         s.sharpness = std::clamp(get(L"graphics", L"sharpness", s.sharpness), 0, 100);
         s.aa = std::clamp(get(L"graphics", L"aa", s.aa), 0, 2);
         s.anisotropy = std::clamp(get(L"graphics", L"anisotropy", s.anisotropy), 1, 16);
-        s.renderScale = std::clamp(get(L"graphics", L"render_scale", s.renderScale), 100, 300);
+        s.renderScale = std::clamp(get(L"graphics", L"render_scale", s.renderScale), 100, 400);
         s.fps60 = get(L"graphics", L"fps60", s.fps60) != 0;
         s.preset = std::clamp(get(L"graphics", L"preset", s.preset), 0, 4);
         s.fpsCounter = get(L"graphics", L"fps_counter", s.fpsCounter) != 0;

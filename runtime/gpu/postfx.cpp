@@ -40,7 +40,7 @@ namespace rt::gpu::postfx
         ID3D12Device* s_device = nullptr;
         bool s_ready = false;
         ComPtr<ID3D12RootSignature> s_root;
-        ComPtr<ID3D12PipelineState> s_bilinear, s_easu, s_rcas;
+        ComPtr<ID3D12PipelineState> s_bilinear, s_easu, s_rcas, s_downsample;
         ComPtr<ID3D12DescriptorHeap> s_srvHeap, s_rtvHeap;
         UINT s_srvIncrement = 0;
         // EASU output at the destination size (read by RCAS); PIXEL_SHADER_RESOURCE between frames.
@@ -227,6 +227,7 @@ namespace rt::gpu::postfx
         s_bilinear = CreatePipeline(*vs, "PASS_BILINEAR");
         s_easu = CreatePipeline(*vs, "PASS_EASU");
         s_rcas = CreatePipeline(*vs, "PASS_RCAS");
+        s_downsample = CreatePipeline(*vs, "PASS_DOWNSAMPLE");
         s_ready = s_bilinear != nullptr;
         LOGI("[postfx] ready: bilinear %s, FSR 1 %s", s_bilinear ? "ok" : "failed", s_easu && s_rcas ? "ok" : "failed");
         return s_ready;
@@ -247,6 +248,20 @@ namespace rt::gpu::postfx
         WriteSrv(src, 0);
         D3D12_RESOURCE_DESC desc = src->GetDesc();
         Constants c = {};
+        // Frame larger than the output (internal resolution above it): area average, neither filter upscales.
+        if (s_downsample && srcW >= uint32_t(w) && srcH >= uint32_t(h) && (srcW > uint32_t(w) || srcH > uint32_t(h)))
+        {
+            c.c0[0] = srcW;
+            c.c0[1] = srcH;
+            c.c0[2] = uint32_t(desc.Width);
+            c.c0[3] = desc.Height;
+            c.rect[0] = x;
+            c.rect[1] = y;
+            c.rect[2] = w;
+            c.rect[3] = h;
+            Draw(list, s_downsample.Get(), c, 0, rtv, x, y, w, h);
+            return;
+        }
         bool fsr = scaler == Scaler::Fsr1 && s_easu && s_rcas && EnsureEasuTarget(uint32_t(w), uint32_t(h));
         if (!fsr)
         {

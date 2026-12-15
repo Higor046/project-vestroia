@@ -31,7 +31,7 @@ namespace rt::gpu
 
         // Bump when the translator (xenos/raw_translate) or the compile options change: the disk
         // cache directory name includes it (and a hash of shader_common.h), so stale DXIL is never used.
-        constexpr uint32_t kDiskCacheVersion = 1;
+        constexpr uint32_t kDiskCacheVersion = 2; // 2: internal resolution patches (shader_compiler.cpp)
         constexpr uint32_t kDiskMagic = 0x53524B42; // "BKRS"
 
         const std::string& Include()

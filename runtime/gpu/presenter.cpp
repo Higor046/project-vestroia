@@ -52,6 +52,7 @@ namespace rt::gpu::detail
         // The game's frame (s_width x s_height): COPY_DEST between frames, kept for the pause menu.
         ComPtr<ID3D12Resource> s_frame;
         uint32_t s_frameW = 1280, s_frameH = 720;  // part of s_frame holding the current picture
+        uint32_t s_frameCapW = 1280, s_frameCapH = 720; // size of s_frame (larger with internal resolution > 1x)
         std::atomic<int> s_scaler{ 1 }, s_sharpness{ 60 };
         // 60 fps (renderer.cpp InterpolatedFrame): the real frame is kept in s_frameReal and presented by the
         // pacing thread half a frame after the in-between one. s_presentMutex serializes the presenter's
@@ -338,6 +339,33 @@ namespace rt::gpu::detail
             }
         }
 
+        // Internal resolution above 1x: the game's frame is larger than s_width x s_height. s_frame (and
+        // s_frameReal, recreated on demand) follow the frame size. Called with s_presentMutex held, no list open.
+        void EnsureFrameSize(uint32_t width, uint32_t height)
+        {
+            uint32_t w = std::max(width, s_width), h = std::max(height, s_height);
+            if (!s_frame || (w == s_frameCapW && h == s_frameCapH))
+                return;
+            // Work queued so far (renderer copies, earlier presents) may still use the old textures.
+            s_queue->Signal(s_fence.Get(), ++s_fenceValue);
+            WaitPresented();
+            D3D12_RESOURCE_DESC rd = s_frame->GetDesc();
+            rd.Width = w;
+            rd.Height = h;
+            D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
+            ComPtr<ID3D12Resource> frame;
+            if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&frame))))
+            {
+                LOGE("[gpu] game frame %ux%u could not be created", w, h);
+                return;
+            }
+            s_frame = frame;
+            s_frameReal.Reset();
+            s_frameCapW = w;
+            s_frameCapH = h;
+            LOGI("[gpu] game frame now %ux%u", w, h);
+        }
+
         // GPU thread, between frames (after WaitPresented nothing uses the back buffers): follow the
         // window size. Without the post-processing pipelines the swap chain keeps the frame size (plain
         // copy, stretched by DXGI).
@@ -513,6 +541,7 @@ namespace rt::gpu::detail
             s_sharpness = settings.sharpness;
             RendererSetAnisotropy(settings.anisotropy);
             RendererSetAntiAliasing(settings.aa);
+            RendererSetRenderScale(settings.renderScale);
             RendererSetFps60(settings.fps60);
             s_showFps = settings.fpsCounter;
             if (ok && !postfx::Init(s_device.Get()))
@@ -675,7 +704,8 @@ namespace rt::gpu::detail
                 if (samples >= 60)
                 {
                     LOGI("[gpu] gpu ms per frame: frame %.2f (recording start to presented, incl. CPU waits), scale %.3f (%s, %ux%u -> %ux%u)",
-                         frameSamples ? frameSum / frameSamples : 0.0, scaleSum / samples, s_scaler == 1 && postfx::FsrAvailable() ? "FSR 1" : "bilinear", s_frameW, s_frameH, s_outW,
+                         frameSamples ? frameSum / frameSamples : 0.0, scaleSum / samples,
+                         s_frameW > s_outW || s_frameH > s_outH ? "supersampling" : s_scaler == 1 && postfx::FsrAvailable() ? "FSR 1" : "bilinear", s_frameW, s_frameH, s_outW,
                          s_outH);
                     frameSum = scaleSum = 0;
                     samples = frameSamples = 0;
@@ -1073,6 +1103,7 @@ namespace rt::gpu::detail
             return nullptr;
         std::lock_guard lock(s_presentMutex);
         ShowPendingFrame();
+        EnsureFrameSize(width, height);
         if (!s_frameReal)
         {
             D3D12_RESOURCE_DESC rd = s_frame->GetDesc();
@@ -1080,8 +1111,8 @@ namespace rt::gpu::detail
             if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&s_frameReal))))
                 return nullptr;
         }
-        s_realW = std::min(width, s_width);
-        s_realH = std::min(height, s_height);
+        s_realW = std::min(width, s_frameCapW);
+        s_realH = std::min(height, s_frameCapH);
         return s_frameReal.Get();
     }
 
@@ -1111,9 +1142,10 @@ namespace rt::gpu::detail
         s_gameFrames++;
         bool openMenu = menu::ShouldOpen() && EnsureImGui();
         ApplyResize();
+        EnsureFrameSize(width, height);
         BeginList();
-        s_frameW = std::min(width, s_width);
-        s_frameH = std::min(height, s_height);
+        s_frameW = std::min(width, s_frameCapW);
+        s_frameH = std::min(height, s_frameCapH);
         D3D12_TEXTURE_COPY_LOCATION dst = {};
         dst.pResource = s_frame.Get();
         dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;

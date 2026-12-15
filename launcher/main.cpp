@@ -775,6 +775,21 @@ namespace
             changed |= ImGui::SliderInt(T("Nitidez (FSR)", "Sharpness (FSR)"), &g_settings.sharpness, 0, 100, "%d%%");
         }
         {
+            const char* scaleNames[] = { T("1x (720p, como o console)", "1x (720p, as the console)"), "1,5x (1080p)", "2x (1440p)",
+                                         T("3x (4K, placa de vídeo forte)", "3x (4K, strong graphics card)"),
+                                         T("4x (5K, placa de vídeo muito forte)", "4x (5K, very strong graphics card)") };
+            const int scalePercents[] = { 100, 150, 200, 300, 400 };
+            int item = 0;
+            while (item < 4 && scalePercents[item] < g_settings.renderScale)
+                item++;
+            ImGui::SetNextItemWidth(320 * g_dpi);
+            if (ImGui::Combo(T("Resolução interna (o jogo desenhado em mais pixels)", "Internal resolution (the game drawn with more pixels)"), &item, scaleNames, 5))
+            {
+                g_settings.renderScale = scalePercents[item];
+                changed = true;
+            }
+        }
+        {
             const char* anisoNames[] = { T("Desligado", "Off"), "2x", "4x", "8x", "16x" };
             const int anisoLevels[] = { 1, 2, 4, 8, 16 };
             int item = 0;

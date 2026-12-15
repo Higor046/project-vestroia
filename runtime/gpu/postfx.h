@@ -1,6 +1,7 @@
 // Presenter post-processing (D3D12, pixel shaders on a fullscreen triangle): scales the game's 1280x720
 // frame to the window / monitor size with bilinear filtering or AMD FidelityFX FSR 1 (EASU upscale +
-// RCAS sharpening). Shaders: runtime/gpu/shaders/postfx.hlsl, embedded and compiled at startup.
+// RCAS sharpening); a frame larger than the output (internal resolution) is averaged down instead (supersampling).
+// Shaders: runtime/gpu/shaders/postfx.hlsl, embedded and compiled at startup.
 #pragma once
 #include <cstdint>
 

@@ -25,7 +25,7 @@ namespace fs = std::filesystem;
 namespace rt::gpu
 {
     // Bump when the source injection below changes (invalidates build/cache/shaders).
-    constexpr uint64_t kInjectionVersion = 0x1000000000000003ull;
+    constexpr uint64_t kInjectionVersion = 0x1000000000000004ull;
 
     namespace
     {
@@ -112,10 +112,33 @@ namespace rt::gpu
                 const std::string pos = "oPos.xy += g_HalfPixelOffset * oPos.w;";
                 for (size_t p = source.find(pos); p != std::string::npos; p = source.find(pos, p))
                     source.replace(p, pos.size(), "oPos.xyz = oPos.xyz * g_NdcScale.xyz + g_NdcOffset.xyz * oPos.w;");
-                // Pixel shader param gen: position in guest pixels (host targets are sample grids).
+                // Pixel shader param gen: position in guest pixels (host targets are sample grids). At an
+                // internal scale S (g_PixelScale.zw) the position moves in 1/S steps, centred in each guest
+                // pixel (S = 1: floor, as the console).
                 const std::string vpos = "float4((iPos.xy - 0.5) * float2(";
-                for (size_t p = source.find(vpos); p != std::string::npos; p = source.find(vpos, p + 1))
-                    source.replace(p, vpos.size(), "float4(floor(iPos.xy * g_PixelScale.xy) * float2(");
+                const std::string scaledPos = "float4(((floor(iPos.xy * g_PixelScale.xy * g_PixelScale.zw) + 0.5) / g_PixelScale.zw - 0.5) * float2(";
+                for (size_t p = source.find(vpos); p != std::string::npos; p = source.find(vpos, p + scaledPos.size()))
+                    source.replace(p, vpos.size(), scaledPos);
+            }
+            // Internal resolution: textures resolved at a scale carry it in bits 20+ of the descriptor index
+            // (x4 units, renderer.cpp GetTexture). Strip it for the heap and report console-size dimensions, so
+            // texel offsets, bilinear weights and bicubic taps stay in console texels.
+            {
+                auto replaceAll = [&](const std::string& from, const std::string& to) {
+                    for (size_t p = source.find(from); p != std::string::npos; p = source.find(from, p + to.size()))
+                        source.replace(p, from.size(), to);
+                };
+                const std::string anchor = "uint2 getTexture2DDimensions(Texture2D<float4> texture)";
+                size_t at = source.find(anchor);
+                if (at != std::string::npos)
+                {
+                    source.insert(at, "float2 TexDims(Texture2D<float4> t, uint i) { uint2 d; t.GetDimensions(d.x, d.y); uint s = i >> 20;"
+                                      " return s ? float2(d) * 4.0 / float(s) : float2(d); }\n");
+                    replaceAll("g_Texture2DDescriptorHeap[resourceDescriptorIndex]", "g_Texture2DDescriptorHeap[resourceDescriptorIndex & 0xFFFFFu]");
+                    replaceAll("getTexture2DDimensions(g_Texture2DDescriptorHeap[resourceDescriptorIndex & 0xFFFFFu])",
+                               "TexDims(g_Texture2DDescriptorHeap[resourceDescriptorIndex & 0xFFFFFu], resourceDescriptorIndex)");
+                    replaceAll("getTexture2DDimensions(texture)", "TexDims(texture, resourceDescriptorIndex)");
+                }
             }
             // Control-flow loop guard: XenosRecomp emits Xenos jumps as `while (true) { switch (pc) ... }`,
             // and a loop such as "for each light" only ends when a game constant says so (e.g. the light

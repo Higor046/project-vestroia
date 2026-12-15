@@ -3,11 +3,17 @@
 #include "update.h"
 #include "vestroia.h"
 
+#include <atomic>
 #include <fstream>
 #include <mutex>
+#include <thread>
 
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 
 namespace vestroia::rebuild
@@ -28,9 +34,15 @@ try { $Host.UI.RawUI.WindowTitle = "Project Vestroia - recompilando o jogo" } ca
 function Fail($t) { Write-Host ""; Write-Host "##FAIL $t" -ForegroundColor Red; Read-Host "Aperte Enter para fechar" | Out-Null; exit 1 }
 function RefreshPath { $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") }
 Write-Host "Project Vestroia - recompilar o jogo a partir dos SEUS arquivos (pasta game)" -ForegroundColor Yellow
-Write-Host "Na primeira vez as ferramentas de compilacao sao instaladas (Visual Studio Build Tools C++, LLVM, CMake,"
-Write-Host "Ninja, Python e Git: ~8 GB no disco C:) e o Windows pode pedir permissao de administrador."
-Write-Host "A recompilacao leva de 15 a 40 minutos; as proximas atualizacoes sao bem mais rapidas."
+$src = Join-Path $Dir "source"
+if (Test-Path (Join-Path $src "build\build.ninja")) {
+    Write-Host "Atualizacao: o que ja esta compilado e reaproveitado; so as partes que mudaram sao refeitas"
+    Write-Host "(normalmente poucos minutos)."
+} else {
+    Write-Host "Na primeira vez as ferramentas de compilacao sao instaladas (Visual Studio Build Tools C++, LLVM, CMake,"
+    Write-Host "Ninja, Python e Git: ~8 GB no disco C:) e o Windows pode pedir permissao de administrador."
+    Write-Host "A recompilacao leva de 15 a 40 minutos; as proximas atualizacoes sao bem mais rapidas."
+}
 Write-Host "Pode minimizar esta janela, mas nao feche."
 RefreshPath
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
@@ -40,7 +52,6 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     RefreshPath
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "nao foi possivel instalar o Git." }
 }
-$src = Join-Path $Dir "source"
 Write-Host ""; Write-Host "Baixando o codigo-fonte do Project Vestroia..." -ForegroundColor Cyan
 if (-not (Test-Path (Join-Path $src ".git"))) {
     git clone --filter=blob:none $Repo $src
@@ -74,6 +85,165 @@ exit $code
             fs::path repo = update::RepoRoot();
             return repo.empty() ? ExeDir() : repo / "build";
         }
+
+        fs::path BuildInfoFile() { return ExeDir() / "game_build.txt"; }
+
+        // "<key>: value" line of game_build.txt.
+        std::string BuildInfo(const char* key)
+        {
+            std::ifstream f(BuildInfoFile());
+            std::string line, prefix = std::string(key) + ": ";
+            while (std::getline(f, line))
+                if (line.rfind(prefix, 0) == 0)
+                {
+                    std::string v = line.substr(prefix.size());
+                    while (!v.empty() && (v.back() == '\r' || v.back() == ' '))
+                        v.pop_back();
+                    return v;
+                }
+            return {};
+        }
+
+        // ---- update plan ----
+        std::mutex g_planMutex;
+        Plan g_plan;
+        std::atomic<bool> g_analyzing{ false };
+
+        enum class Part { Other, Engine, Code, Shaders };
+
+        bool StartsWith(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
+
+        // What a changed path (git diff --name-only, '/' separators) makes the build redo.
+        Part Classify(const std::string& path)
+        {
+            // Inputs of XenonRecomp (setup.ps1 step 6 stamp) and of XenosRecomp (step 7).
+            if (path == "config/bakugan.toml" || path == "config/switch_tables.toml" || path == "patches/xenonrecomp.patch" ||
+                StartsWith(path, "tools/XenonRecomp"))
+                return Part::Code;
+            if (path == "patches/xenosrecomp.patch" || StartsWith(path, "tools/XenosRecomp") || StartsWith(path, "tools/xexdump"))
+                return Part::Shaders;
+            // Not part of Bakugan.exe: the launcher, documentation, repository and test tooling. The build
+            // scripts only matter when something is rebuilt anyway; gen_*.py run inside the game's build.
+            if (StartsWith(path, "launcher/") || StartsWith(path, "docs/") || StartsWith(path, ".github/") || StartsWith(path, ".claude/") ||
+                path == "assets/logo.png" || path == "LICENSE" || path == ".gitignore" || path == ".gitattributes" || path == "build_xenia.cmd")
+                return Part::Other;
+            if (StartsWith(path, "tools/scripts/") && !StartsWith(path, "tools/scripts/gen_") && path != "tools/scripts/vsenv.cmd")
+                return Part::Other;
+            if (path.size() > 3 && path.compare(path.size() - 3, 3, ".md") == 0)
+                return Part::Other;
+            return Part::Engine;
+        }
+
+        void Analyze(bool allowFetch)
+        {
+            Plan p;
+            p.status = Plan::Status::Failed;
+            p.from = GameCommit();
+            p.to = BuildCommit();
+            fs::path src = ExeDir() / "source";
+            std::string out;
+            auto has = [&](const std::string& c) { return update::Git(src, L"cat-file -e " + Widen(c) + L"^{commit}", out, 15000) == 0; };
+            std::error_code ec;
+            if (p.from.size() < 7 || p.to.size() < 7)
+                p.error = "commit desconhecido";
+            else if (!fs::exists(src / ".git", ec))
+                p.error = "sem o codigo-fonte (source)";
+            else
+            {
+                bool present = has(p.from) && has(p.to);
+                if (!present && allowFetch)
+                {
+                    update::Git(src, L"fetch --quiet --no-tags origin", out, 180000);
+                    present = has(p.from) && has(p.to);
+                }
+                std::wstring range = Widen(p.from) + L".." + Widen(p.to);
+                if (!present)
+                    p.error = allowFetch ? "commit nao encontrado no GitHub" : "versao nova ainda nao baixada";
+                else if (update::Git(src, L"diff --name-only --no-renames " + Widen(p.from) + L" " + Widen(p.to), out, 60000) != 0)
+                    p.error = "git diff falhou";
+                else
+                {
+                    for (const std::string& path : update::SplitLines(out))
+                        switch (Classify(path))
+                        {
+                        case Part::Code: p.code = true; break;
+                        case Part::Shaders: p.shaders = true; break;
+                        case Part::Engine: p.engineFiles++; break;
+                        case Part::Other: p.otherFiles++; break;
+                        }
+                    if (update::Git(src, L"rev-list --count " + range, out, 15000) == 0)
+                        p.commits = atoi(out.c_str());
+                    if (update::Git(src, L"log --no-merges -n 8 --format=%s " + range, out, 15000) == 0)
+                        p.titles = update::SplitLines(out);
+                    p.status = Plan::Status::Ready;
+                }
+            }
+            std::lock_guard lock(g_planMutex);
+            g_plan = p;
+        }
+    }
+
+    std::string GameBuilt() { return BuildInfo("built"); }
+
+    void AnalyzeAsync(bool allowFetch)
+    {
+        if (g_analyzing.exchange(true))
+            return;
+        {
+            std::lock_guard lock(g_planMutex);
+            g_plan.status = Plan::Status::Checking;
+        }
+        std::thread([allowFetch] {
+            Analyze(allowFetch);
+            g_analyzing = false;
+        }).detach();
+    }
+
+    Plan GetPlan()
+    {
+        std::lock_guard lock(g_planMutex);
+        return g_plan;
+    }
+
+    bool MarkCurrent(std::string& error)
+    {
+        Plan p = GetPlan();
+        if (p.status != Plan::Status::Ready || p.NeedsBuild() || p.from != GameCommit() || p.to != BuildCommit())
+        {
+            error = "plan out of date";
+            return false;
+        }
+        // Keeps the date of the real compilation and the commit its code comes from.
+        std::string built = BuildInfo("built"), code = BuildInfo("code");
+        if (code.empty())
+            code = p.from;
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        char now[32];
+        snprintf(now, sizeof(now), "%04d-%02d-%02d %02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+        fs::path file = BuildInfoFile(), temp = file;
+        temp += ".tmp";
+        {
+            std::ofstream f(temp, std::ios::binary | std::ios::trunc);
+            f << "commit: " << p.to << "\r\n";
+            if (!built.empty())
+                f << "built: " << built << "\r\n";
+            f << "code: " << code << "\r\n";
+            f << "updated: " << now << " (sem recompilar: a atualizacao nao muda o jogo)\r\n";
+            if (!f)
+            {
+                error = "cannot write " + Narrow(temp.wstring());
+                return false;
+            }
+        }
+        if (!MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING))
+        {
+            error = "cannot replace game_build.txt (" + std::to_string(GetLastError()) + ")";
+            return false;
+        }
+        std::lock_guard lock(g_planMutex);
+        g_plan = Plan{};
+        return true;
     }
 
     bool GamePresent()
@@ -86,20 +256,7 @@ exit $code
         return fs::exists((root.empty() ? dir : root) / "shaders_pc" / "shader_common.h", ec);
     }
 
-    std::string GameCommit()
-    {
-        std::ifstream f(ExeDir() / "game_build.txt");
-        std::string line;
-        while (std::getline(f, line))
-            if (line.rfind("commit: ", 0) == 0)
-            {
-                std::string c = line.substr(8);
-                while (!c.empty() && (c.back() == '\r' || c.back() == ' '))
-                    c.pop_back();
-                return c;
-            }
-        return {};
-    }
+    std::string GameCommit() { return BuildInfo("commit"); }
 
     bool HasSource()
     {

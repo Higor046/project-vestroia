@@ -547,6 +547,132 @@ namespace
         }
     }
 
+    // ---- what an update changes in the game compiled here (rebuild::Plan) ----
+    bool PlanCurrent(const rebuild::Plan& p) { return p.from == g_gameCommit && p.to == BuildCommit(); }
+
+    // The plan is known (or could not be made): the automatic rebuild may start.
+    bool PlanSettled()
+    {
+        rebuild::Plan p = rebuild::GetPlan();
+        return PlanCurrent(p) && ((p.status == rebuild::Plan::Status::Ready && p.NeedsBuild()) || p.status == rebuild::Plan::Status::Failed);
+    }
+
+    // Compiled here -> new version, the parts that are redone and the new commits.
+    void PlanDetails(const rebuild::Plan& p)
+    {
+        ImGui::TextColored(kMuted, T("Compilado aqui: %s  ->  nova versão: %s (%d %s)", "Compiled here: %s  ->  new version: %s (%d %s)"),
+                           p.from.substr(0, 7).c_str(), p.to.substr(0, 7).c_str(), std::max(p.commits, 0),
+                           p.commits == 1 ? T("mudança", "change") : T("mudanças", "changes"));
+        auto item = [](const char* text, bool redo) {
+            ImGui::Bullet();
+            ImGui::SameLine();
+            if (redo)
+                ImGui::TextWrapped("%s", text);
+            else
+                ImGui::TextColored(kOk, "%s", text);
+        };
+        if (p.engineFiles > 0)
+        {
+            char line[256];
+            snprintf(line, sizeof(line),
+                     T("Motor do jogo: %d arquivo(s) alterado(s) - só esses são recompilados (poucos minutos).",
+                       "Game engine: %d file(s) changed - only those are recompiled (a few minutes)."),
+                     p.engineFiles);
+            item(line, true);
+        }
+        else
+            item(T("Motor do jogo: sem mudanças.", "Game engine: no changes."), false);
+        if (p.code)
+            item(T("Código recompilado do jogo (XenonRecomp): gerado de novo; só os trechos diferentes voltam a compilar (5 a 20 minutos).",
+                   "Recompiled game code (XenonRecomp): generated again; only the parts that differ compile again (5 to 20 minutes)."),
+                 true);
+        else
+            item(T("Código recompilado do jogo: sem mudanças (reaproveitado).", "Recompiled game code: no changes (reused)."), false);
+        if (p.shaders)
+            item(T("Shaders: traduzidos de novo (1 a 2 minutos).", "Shaders: translated again (1 to 2 minutes)."), true);
+        else
+            item(T("Shaders: sem mudanças (reaproveitados).", "Shaders: no changes (reused)."), false);
+        if (p.otherFiles > 0)
+            ImGui::TextColored(kMuted, T("+ %d arquivo(s) do launcher/documentação, que não entram no jogo.", "+ %d launcher/documentation file(s), not part of the game."),
+                               p.otherFiles);
+        size_t shown = std::min<size_t>(p.titles.size(), 5);
+        for (size_t i = 0; i < shown; ++i)
+            ImGui::TextColored(kMuted, "  - %s", p.titles[i].c_str());
+        if (p.commits > int(shown) && shown > 0)
+            ImGui::TextColored(kMuted, T("  ... e mais %d", "  ... and %d more"), p.commits - int(shown));
+    }
+
+    // Keeps the plan current while the game is outdated; an update that does not touch the game only moves
+    // game_build.txt to the new commit.
+    void TickPlan()
+    {
+        if (!GameOutdated() || Building())
+            return;
+        rebuild::Plan p = rebuild::GetPlan();
+        if (p.status == rebuild::Plan::Status::Checking)
+            return;
+        if (!PlanCurrent(p))
+        {
+            rebuild::AnalyzeAsync(g_settings.checkUpdates);
+            return;
+        }
+        static std::string markFailed; // commit MarkCurrent already failed for (no retry loop)
+        if (p.status == rebuild::Plan::Status::Ready && !p.NeedsBuild() && markFailed != p.to)
+        {
+            std::string error;
+            if (rebuild::MarkCurrent(error))
+            {
+                g_rebuildAt = 0;
+                CheckInstall();
+                g_message = T("Atualização instalada: ela não muda o jogo, então nada precisou ser recompilado.",
+                              "Update installed: it does not change the game, so nothing had to be rebuilt.");
+                g_messageError = false;
+            }
+            else
+            {
+                markFailed = p.to;
+                g_message = std::string(T("Não foi possível marcar o jogo como atualizado: ", "Could not mark the game as updated: ")) + error;
+                g_messageError = true;
+            }
+        }
+    }
+
+    // Options: the game compiled on this PC and what the launcher's version would change in it.
+    void GameBuildStatus()
+    {
+        ImGui::Spacing();
+        ImGui::PushFont(g_fontBold, 0.0f);
+        ImGui::TextUnformatted(T("Jogo compilado neste PC", "Game compiled on this PC"));
+        ImGui::PopFont();
+        if (!g_gamePresent)
+        {
+            ImGui::TextColored(kMuted, "%s", T("Ainda não compilado (veja o Início).", "Not compiled yet (see Home)."));
+            return;
+        }
+        std::string built = rebuild::GameBuilt();
+        if (g_gameCommit.size() >= 7)
+            ImGui::TextColored(kMuted, T("Versão do jogo: %s%s%s", "Game version: %s%s%s"), g_gameCommit.substr(0, 7).c_str(),
+                               built.empty() ? "" : T(" - compilado em ", " - compiled on "), built.c_str());
+        else if (!update::RepoRoot().empty())
+            ImGui::TextColored(kMuted, "%s", T("Compilado na pasta de desenvolvimento (build.cmd).", "Compiled in the development folder (build.cmd)."));
+        if (Building())
+            ImGui::TextColored(kRed, "%s", T("Recompilando agora...", "Building now..."));
+        else if (!GameOutdated())
+            ImGui::TextColored(kOk, "%s", T("Em dia com o launcher: nada para recompilar.", "Up to date with the launcher: nothing to rebuild."));
+        else
+        {
+            rebuild::Plan p = rebuild::GetPlan();
+            if (PlanCurrent(p) && p.status == rebuild::Plan::Status::Ready)
+                PlanDetails(p);
+            else if (PlanCurrent(p) && p.status == rebuild::Plan::Status::Failed)
+                ImGui::TextColored(kMuted, "%s%s", T("Não deu para comparar as versões: ", "Could not compare the versions: "), p.error.c_str());
+            else
+                ImGui::TextColored(kMuted, "%s", T("Vendo o que mudou...", "Checking what changed..."));
+            if (Button(T("Atualizar o jogo agora", "Update the game now"), ImVec2(230 * g_dpi, 0), false, PlanSettled()))
+                StartRebuild();
+        }
+    }
+
     // Home, above PLAY: build the game (first time), its progress, or the rebuild after an update.
     // Returns false when PLAY must not be shown (the game is not built yet).
     bool RebuildPanel(bool installed)
@@ -582,11 +708,25 @@ namespace
         }
         if (GameOutdated())
         {
+            rebuild::Plan plan = rebuild::GetPlan();
+            bool ready = PlanCurrent(plan) && plan.status == rebuild::Plan::Status::Ready;
             ImGui::PushStyleColor(ImGuiCol_ChildBg, kNewsBg);
             ImGui::BeginChild("rebuild", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
             ImGui::PushFont(g_fontBold, 0.0f);
-            ImGui::TextUnformatted(T("O jogo tem atualização: falta recompilar (alguns minutos).", "The game has an update: it needs a rebuild (a few minutes)."));
+            if (!PlanCurrent(plan) || plan.status == rebuild::Plan::Status::Checking)
+                ImGui::TextUnformatted(T("O jogo tem atualização: vendo o que mudou desde a versão compilada aqui...",
+                                         "The game has an update: checking what changed since the version compiled here..."));
+            else if (ready && !plan.NeedsBuild())
+                ImGui::TextUnformatted(T("Esta atualização não muda o jogo: nada para recompilar.", "This update does not change the game: nothing to rebuild."));
+            else if (ready)
+                ImGui::TextUnformatted(T("O jogo tem atualização: só o que mudou é recompilado.", "The game has an update: only what changed is rebuilt."));
+            else
+                ImGui::TextUnformatted(T("O jogo tem atualização: falta recompilar (alguns minutos).", "The game has an update: it needs a rebuild (a few minutes)."));
             ImGui::PopFont();
+            if (ready)
+                PlanDetails(plan);
+            else if (PlanCurrent(plan) && plan.status == rebuild::Plan::Status::Failed)
+                ImGui::TextColored(kMuted, "%s%s", T("Não deu para comparar as versões: ", "Could not compare the versions: "), plan.error.c_str());
             if (g_rebuildAt)
             {
                 uint64_t now = GetTickCount64();
@@ -886,6 +1026,7 @@ namespace
         changed |= ImGui::Checkbox(T("Instalar atualizações sozinho (com o jogo fechado)", "Install updates by itself (while the game is closed)"),
                                    &g_settings.autoUpdate);
         UpdateStatus();
+        GameBuildStatus();
         if (changed)
             SaveSettings(g_settings);
         ImGui::Spacing();
@@ -1189,6 +1330,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                 }
             }
         }
+        TickPlan();
         if (g_settings.checkUpdates)
         {
             update::Status u = update::Get();
@@ -1210,7 +1352,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                             (!update::RepoRoot().empty() || !u.sha256.empty()) && !Building();
             // The launcher updated itself: rebuild the game for that commit (after the launcher is current).
             bool wantRebuild = g_settings.autoUpdate && !wantAuto && u.state != update::State::Available && u.state != update::State::Installing &&
-                               u.state != update::State::Installed && GameOutdated() && BuildCommit() != g_rebuildSkipped && !Building();
+                               u.state != update::State::Installed && GameOutdated() && PlanSettled() && BuildCommit() != g_rebuildSkipped &&
+                               !Building();
             static uint64_t lastGameCheck = 0;
             static bool gameRunning = false;
             if ((wantAuto || wantRebuild) && GetTickCount64() - lastGameCheck > 2000)

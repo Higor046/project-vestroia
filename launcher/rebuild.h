@@ -5,8 +5,15 @@
 // The first run installs the build tools with winget (Visual Studio Build Tools C++, LLVM, CMake, Ninja,
 // Python, Git). Everything runs in a visible PowerShell window so the player sees the progress.
 // Source checkout (launcher in <repo>\build*\): setup.ps1 of that checkout, no copy.
+// Update of a game already compiled here: Analyze compares the commit the game was compiled from
+// (game_build.txt) with the launcher's commit in <launcher>\source (git diff, after a fetch when needed)
+// and sorts the changed files by what they rebuild. An update that does not touch the game (launcher,
+// documentation, test scripts) rebuilds nothing: MarkCurrent moves game_build.txt to the new commit.
+// Otherwise setup.ps1 redoes only the parts whose inputs changed (ppc\ and shaders_pc\ stamps; Ninja
+// recompiles only the changed files, and unchanged ppc\ files keep their date).
 #pragma once
 #include <string>
+#include <vector>
 
 namespace vestroia::rebuild
 {
@@ -21,4 +28,27 @@ namespace vestroia::rebuild
     // Starts the build window; false + error if it could not start.
     bool Start(std::string& error);
     State Poll(int* exitCode = nullptr);
+
+    // "built:" line of game_build.txt (date and time of the last compilation here), "" if unknown.
+    std::string GameBuilt();
+
+    struct Plan
+    {
+        enum class Status { Idle, Checking, Ready, Failed } status = Status::Idle;
+        std::string from, to;             // commit compiled here, launcher's commit
+        int commits = -1;                 // commits between them (-1: unknown)
+        std::vector<std::string> titles;  // their titles, newest first (up to 8)
+        int engineFiles = 0;              // runtime, app, common, CMake...: Bakugan.exe recompiles only these
+        bool code = false;                // config / XenonRecomp: ppc\ regenerated (only changed files recompile)
+        bool shaders = false;             // XenosRecomp / xexdump: shaders_pc\ translated again
+        int otherFiles = 0;               // launcher, docs, scripts: nothing to rebuild
+        std::string error;                // Status::Failed
+        bool NeedsBuild() const { return code || shaders || engineFiles > 0; }
+    };
+    // Starts the comparison on a background thread (no-op while one runs). allowFetch = false: only the
+    // commits already in <launcher>\source are used (update checks turned off).
+    void AnalyzeAsync(bool allowFetch);
+    Plan GetPlan();
+    // The update does not touch the game: game_build.txt gets the launcher's commit, no build.
+    bool MarkCurrent(std::string& error);
 }

@@ -30,6 +30,10 @@ namespace vestroia::update
         std::string sha256;               // package: SHA-256 of the new ProjectVestroia.exe (uppercase hex)
     };
 
+    // git with no window and no password prompt (stdout + stderr in `out`); also used by rebuild.cpp.
+    int Git(const std::filesystem::path& cwd, const std::wstring& args, std::string& out, unsigned long timeoutMs);
+    // Non-empty trimmed lines of a git output.
+    std::vector<std::string> SplitLines(const std::string& s);
     // Source checkout this launcher was built in, empty for a package.
     std::filesystem::path RepoRoot();
     // Starts a check on a background thread (no-op while one is running).

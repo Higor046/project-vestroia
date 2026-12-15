@@ -12,7 +12,7 @@ código gerado (`ppc/`) **não** devem ser versionados nem distribuídos.
 **Tudo num comando:** `tools\scripts\setup.ps1 [-GameDir <pasta com default.xex>] [-Deploy <pasta>] [-InstallPrereqs] [-Force]`
 (ferramentas via winget, submódulos + `patches\*.patch`, FFmpeg n8.1 do BtbN, XenonRecomp/XenosRecomp/xexdump,
 `ppc\`, `shaders_pc\`, `build.cmd Bakugan`; `ppc\` e `shaders_pc\` têm `.vestroia_stamp` e só são refeitos
-quando toml/switch tables/patch/xex mudam). O launcher usa isso no botão "Recompilar o jogo" (`launcher/rebuild.cpp`:
+quando toml/switch tables/patch/xex ou o commit do recompilador mudam; ver "Atualização incremental do jogo"). O launcher usa isso no botão "Recompilar o jogo" (`launcher/rebuild.cpp`:
 clona o repositório em `<launcher>\source`, `-GameDir <launcher>\game -Deploy <launcher>`). `build.cmd`/`configure.cmd`
 acham o Visual Studio pelo `vswhere` (`tools\scripts\vsenv.cmd`). Passos à mão, para referência:
 
@@ -531,6 +531,40 @@ Pedido do usuário: controles de PS4/PS5 nativos + ícones do PlayStation no lau
   a instalação travou em 100% (thread do instalador presa no fim). `InTempFolder()` detecta isso: Início e
   Instalar mostram o aviso e o botão da ISO fica desligado. `InstallFromIso` confere se `game.partial` ainda
   existe no fim e só tira o `game` antigo (renomeado para `game.old`) depois do novo estar no lugar.
+
+## Atualização incremental do jogo compilado no PC do jogador (2026-12-15)
+O launcher do pacote recompila o jogo quando ele mesmo se atualiza (`game_build.txt` com commit diferente do
+`BuildCommit()`). Antes, qualquer commit novo disparava a recompilação, e regenerar `ppc\` recompilava os 284
+arquivos do código do jogo. Agora só o que mudou é refeito:
+- **O que está compilado × o que chegou** (`launcher/rebuild.cpp`, `rebuild::Plan`): `git diff --name-only
+  <commit do game_build.txt> <commit do launcher>` no `<launcher>\source` (com `git fetch` antes, se faltar
+  um dos commits e as atualizações automáticas estiverem ligadas). Cada arquivo vai para uma parte:
+  - código recompilado (`ppc\`): `config/bakugan.toml`, `config/switch_tables.toml`, `patches/xenonrecomp.patch`,
+    `tools/XenonRecomp`;
+  - shaders: `patches/xenosrecomp.patch`, `tools/XenosRecomp`, `tools/xexdump`;
+  - fora do jogo: `launcher/`, `docs/`, `.github/`, `.claude/`, `*.md`, `assets/logo.png`, `tools/scripts/`
+    (menos `gen_*.py` e `vsenv.cmd`, que entram no build do jogo);
+  - motor (`Bakugan.exe`): todo o resto (conservador: arquivo desconhecido recompila).
+- **Nada do jogo mudou** → sem compilação: `MarkCurrent` regrava o `game_build.txt` com o commit novo
+  (`code:` guarda o commit de onde o código veio, `updated:` a data) e o launcher avisa "nada precisou ser
+  recompilado".
+- **Algo mudou** → o Início (e Opções → "Jogo compilado neste PC") mostra o commit compilado → o novo, as
+  partes refeitas e as reaproveitadas, e os títulos dos commits. A recompilação automática só começa depois
+  dessa análise (`PlanSettled`); se ela falhar (sem internet), segue o fluxo antigo.
+- **`setup.ps1`**:
+  - os stamps têm uma 2ª linha com o commit do XenonRecomp/XenosRecomp (antes uma mudança nos recompiladores
+    não regenerava nada); stamp antigo sem essa linha é aceito e completado;
+  - `ppc\` é gerado ao lado do anterior (`ppc.prev`) e os arquivos que saem idênticos voltam com a data antiga,
+    então o Ninja recompila só os que mudaram de verdade;
+  - `-ResetSubmodules` só faz `reset --hard` no submódulo que não está em "commit gravado + nosso patch" (o reset
+    regravava os arquivos do patch e o Ninja recompilava os recompiladores a cada atualização);
+  - os shaders vão para o launcher com `robocopy /MIR` (só os novos/alterados);
+  - no fim, um resumo do que foi refeito ou reaproveitado.
+- Medido no checkout de teste já compilado: atualização sem mudanças no jogo 35 s (antes recompilava os
+  recompiladores); `-Force` (regera `ppc\` + shaders inteiros) 136 s, com 0 de 284 arquivos do `ppc\` mudados e
+  o Ninja sem recompilar nenhum deles.
+- Teste do launcher sem publicar nada: uma pasta com `ProjectVestroia.exe`, `source\` (clone do repositório),
+  `game_build.txt` com um commit antigo e `settings.ini` com `auto_update=0`.
 
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:

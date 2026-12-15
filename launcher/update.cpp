@@ -325,6 +325,16 @@ namespace vestroia::update
         }
     }
 
+    int Git(const fs::path& cwd, const std::wstring& args, std::string& out, unsigned long timeoutMs)
+    {
+        return RunGit(cwd, args, out, timeoutMs);
+    }
+
+    std::vector<std::string> SplitLines(const std::string& s)
+    {
+        return Lines(s);
+    }
+
     fs::path RepoRoot()
     {
         fs::path dir = ExeDir();

@@ -102,7 +102,19 @@ Write-Host "OK: Visual Studio em $(FindVs); Python $python"
 Step 2 "Baixando as bibliotecas (submódulos) e aplicando os patches"
 if (Test-Path (Join-Path $root ".git")) {
     if ($ResetSubmodules) {
-        foreach ($d in @("tools\XenonRecomp", "tools\XenosRecomp")) { if (Test-Path (Join-Path $d ".git")) { git -C $d reset --hard -q } }
+        # Only when the tool is not exactly "recorded commit + our patch": a reset rewrites the patched files,
+        # and their new dates would make Ninja rebuild the recompiler on every update.
+        foreach ($p in @(@{ Dir = "tools\XenonRecomp"; Patch = "patches\xenonrecomp.patch" }, @{ Dir = "tools\XenosRecomp"; Patch = "patches\xenosrecomp.patch" })) {
+            if (-not (Test-Path (Join-Path $p.Dir ".git"))) { continue }
+            $want = (git ls-tree HEAD $p.Dir.Replace('\', '/') 2>$null) -replace '^\S+\s+\S+\s+(\S+).*$', '$1'
+            $have = git -C $p.Dir rev-parse HEAD 2>$null
+            git -C $p.Dir apply --reverse --check --whitespace=nowarn (Join-Path $root $p.Patch) 2>$null
+            $patched = $LASTEXITCODE -eq 0
+            $extra = @(git -C $p.Dir status --porcelain --untracked-files=no 2>$null).Count
+            $patchFiles = @(git -C $p.Dir apply --numstat (Join-Path $root $p.Patch) 2>$null).Count
+            if ($want -and $want -eq $have -and $patched -and $extra -le $patchFiles) { Write-Host "$($p.Dir): já na versão certa"; continue }
+            git -C $p.Dir reset --hard -q
+        }
     }
     git -c advice.detachedHead=false submodule update --init --recursive
     Check "git submodule update"
@@ -173,25 +185,57 @@ Write-Host "default.xex OK (versão americana)"
 
 # ---------------------------------------------------------------- 6. recompiled code
 Step 6 "Recompilando o código do jogo (XenonRecomp)"
+# Stamp: line 1 = hash of the inputs, line 2 = commit of the recompiler. A stamp from before line 2
+# existed is taken as made by the current recompiler (and completed).
+function StampOk($file, $hash, $rev) {
+    if ($Force -or -not (Test-Path $file)) { return $false }
+    $lines = @(Get-Content $file | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($lines.Count -lt 1 -or $lines[0] -ne $hash) { return $false }
+    if ($lines.Count -lt 2) { Set-Content $file @($hash, $rev) -Encoding ASCII; return $true }
+    return $lines[1] -eq $rev
+}
+$summary = @()
 $ppcStamp = Join-Path $root "ppc\.vestroia_stamp"
 $ppcWant = HashOf @("config\bakugan.toml", "config\switch_tables.toml", "patches\xenonrecomp.patch", $xex)
-if (-not $Force -and (Test-Path $ppcStamp) -and (Get-Content $ppcStamp -Raw).Trim() -eq $ppcWant) {
+$xenonRev = "$(git -C tools\XenonRecomp rev-parse HEAD 2>$null)".Trim()
+if (StampOk $ppcStamp $ppcWant $xenonRev) {
     Write-Host "ppc\ já está atualizado"
+    $summary += "codigo do jogo (ppc): sem mudancas, reaproveitado"
 } else {
-    if (Test-Path "ppc") { Remove-Item "ppc" -Recurse -Force }
+    # Generated next to the previous output; files that come out identical keep their old date, so Ninja
+    # recompiles only the ones that really changed.
+    $prev = Join-Path $root "ppc.prev"
+    if (Test-Path $prev) { Remove-Item $prev -Recurse -Force }
+    if (Test-Path "ppc") { Rename-Item "ppc" "ppc.prev" }
     New-Item -ItemType Directory "ppc" | Out-Null
     & $xenonRecomp "config\bakugan.toml" "tools\XenonRecomp\XenonUtils\ppc_context.h" | Select-String -Pattern "Unrecognized|outside function|error" -SimpleMatch:$false | Select-Object -First 20 | ForEach-Object { Write-Host $_.Line -ForegroundColor Yellow }
     if (-not (Test-Path "ppc\ppc_func_mapping.cpp")) { Fail "XenonRecomp não gerou ppc\ppc_func_mapping.cpp." }
-    Set-Content $ppcStamp $ppcWant -Encoding ASCII
-    Write-Host ("ppc\: {0} arquivos" -f (Get-ChildItem "ppc" -File).Count)
+    $files = @(Get-ChildItem "ppc" -File)
+    $same = 0
+    if (Test-Path $prev) {
+        foreach ($f in $files) {
+            $old = Get-Item (Join-Path $prev $f.Name) -ErrorAction SilentlyContinue
+            if ($old -and $old.Length -eq $f.Length -and (Get-FileHash $old.FullName).Hash -eq (Get-FileHash $f.FullName).Hash) {
+                $f.LastWriteTimeUtc = $old.LastWriteTimeUtc
+                $same++
+            }
+        }
+        Remove-Item $prev -Recurse -Force
+    }
+    Set-Content $ppcStamp @($ppcWant, $xenonRev) -Encoding ASCII
+    $changed = $files.Count - $same
+    Write-Host ("ppc\: {0} arquivos, {1} mudaram" -f $files.Count, $changed)
+    $summary += "codigo do jogo (ppc): gerado de novo, $changed de $($files.Count) arquivos mudaram"
 }
 
 # ---------------------------------------------------------------- 7. shaders
 Step 7 "Traduzindo os shaders (XenosRecomp)"
 $shStamp = Join-Path $root "shaders_pc\.vestroia_stamp"
 $shWant = HashOf @("patches\xenosrecomp.patch", $xex)
-if (-not $Force -and (Test-Path $shStamp) -and (Get-Content $shStamp -Raw).Trim() -eq $shWant -and (Test-Path "shaders_pc\hlsl")) {
+$xenosRev = "$(git -C tools\XenosRecomp rev-parse HEAD 2>$null)".Trim()
+if ((Test-Path "shaders_pc\hlsl") -and (StampOk $shStamp $shWant $xenosRev)) {
     Write-Host "shaders_pc\ já está atualizado"
+    $summary += "shaders: sem mudancas, reaproveitados"
 } else {
     & $xexdump $xex "config\image.bin" | Out-Null
     if (-not (Test-Path "config\image.bin")) { Fail "xexdump não gerou config\image.bin." }
@@ -210,8 +254,9 @@ if (-not $Force -and (Test-Path $shStamp) -and (Get-Content $shStamp -Raw).Trim(
     Copy-Item $common "shaders_pc\shader_common.h"
     $count = (Get-ChildItem "shaders_pc\hlsl" -File -Filter "*.hlsl").Count
     if ($count -lt 1000) { Fail "XenosRecomp gerou só $count shaders (esperado ~1900)." }
-    Set-Content $shStamp $shWant -Encoding ASCII
+    Set-Content $shStamp @($shWant, $xenosRev) -Encoding ASCII
     Write-Host "shaders_pc\hlsl: $count shaders"
+    $summary += "shaders: traduzidos de novo ($count)"
 }
 
 # ---------------------------------------------------------------- 8. build + deploy
@@ -226,15 +271,18 @@ if ($Deploy) {
     $files += (Get-ChildItem $bin -Filter "avutil-*.dll").Name
     $files += (Get-ChildItem $bin -Filter "swresample-*.dll").Name
     foreach ($f in $files) { Copy-Item (Join-Path $bin $f) $Deploy -Force }
+    # Mirror: only new or changed shaders are copied, removed ones are deleted.
     $sh = Join-Path $Deploy "shaders_pc"
-    if (Test-Path $sh) { Remove-Item $sh -Recurse -Force }
     New-Item -ItemType Directory -Force $sh | Out-Null
-    Copy-Item "shaders_pc\shader_common.h" $sh
-    Copy-Item "shaders_pc\hlsl" (Join-Path $sh "hlsl") -Recurse
+    Copy-Item "shaders_pc\shader_common.h" $sh -Force
+    robocopy (Join-Path $root "shaders_pc\hlsl") (Join-Path $sh "hlsl") /MIR /NJH /NJS /NFL /NDL /NP /R:2 /W:1 | Out-Null
+    if ($LASTEXITCODE -ge 8) { Fail "copiar os shaders para $sh falhou (robocopy $LASTEXITCODE)." }
+    $global:LASTEXITCODE = 0
     @("commit: $(git rev-parse HEAD 2>$null)", "built: $(Get-Date -Format 'yyyy-MM-dd HH:mm')") | Set-Content (Join-Path $Deploy "game_build.txt") -Encoding ASCII
 }
 $mins = [int]((Get-Date) - $started).TotalMinutes
 Write-Host ""
+foreach ($line in $summary) { Write-Host "  $line" }
 Write-Host "##DONE Jogo compilado em $mins min." -ForegroundColor Green
 if (-not $NoPause) { Start-Sleep -Seconds 3 }
 exit 0

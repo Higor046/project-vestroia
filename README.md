@@ -22,14 +22,24 @@ Jogável e estável nos menus, Battle Arena e no início do modo história. Em t
 - Visual Studio 2022+ (ou Build Tools) com MSVC x64, LLVM/Clang (`clang-cl`), CMake, Ninja, Python 3.12, Git
 - Sua ISO de *Bakugan: Battle Brawlers* (Xbox 360, USA)
 
-## Compilar
+## Jogar (pelo launcher)
+1. Baixe o `ProjectVestroia.exe` da release
+   [launcher-latest](https://github.com/Higor046/project-vestroia/releases/tag/launcher-latest) e coloque numa
+   pasta fixa (ex.: `C:\Jogos\ProjectVestroia`) — não abra direto do navegador.
+2. **Instalar jogo** → escolha a sua ISO (os arquivos vão para `game\`).
+3. **Recompilar o jogo** → o launcher baixa este código-fonte (`source\`), instala as ferramentas de
+   compilação na primeira vez (winget: VS Build Tools C++, LLVM, CMake, Ninja, Python, Git; ~8 GB) e gera o
+   `Bakugan.exe` a partir da **sua** pasta `game\` (15–40 min na primeira vez).
+4. **Jogar.** O launcher se atualiza sozinho e recompila o jogo quando chega versão nova.
+
+## Compilar à mão
 ```
 git clone --recursive <url do repositório> ProjectVestroia
 cd ProjectVestroia
+powershell -ExecutionPolicy Bypass -File tools\scripts\setup.ps1 -GameDir <pasta com default.xex> [-InstallPrereqs]
 ```
-Depois siga `docs/PIPELINE.md` ("Passos"): extrair a ISO para `game\`, aplicar `patches\*.patch` em
-`tools\XenonRecomp` / `tools\XenosRecomp`, recompilar (`ppc\`), traduzir os shaders (`shaders_pc\`) e
-`build.cmd`. Um script de um comando só (`setup.ps1 -Iso <arquivo>`) está planejado.
+O `setup.ps1` aplica `patches\*.patch`, baixa o FFmpeg, compila os recompiladores, gera `ppc\` e
+`shaders_pc\` a partir do seu `default.xex` e compila o `build\Bakugan.exe`. Detalhes: `docs/PIPELINE.md`.
 
 ## Estrutura
 | Pasta | Conteúdo |
@@ -66,8 +76,12 @@ copy of the game; recompiled code and shaders are generated locally from your IS
 - PowerPC → C++ with [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) (+ `patches/`), shaders with
   [XenosRecomp](https://github.com/hedge-dev/XenosRecomp); `runtime/` provides the kernel/XAM, XMA audio
   (FFmpeg) and a native D3D12 renderer for the Xenos command stream.
-- Build: Windows 10 1803+, VS 2022+ MSVC x64, LLVM `clang-cl`, CMake, Ninja, Python 3.12; then follow
-  `docs/PIPELINE.md`. A one-command `setup.ps1 -Iso <file>` is planned.
+- Play: get `ProjectVestroia.exe` from the
+  [launcher-latest](https://github.com/Higor046/project-vestroia/releases/tag/launcher-latest) release, put it in
+  a permanent folder, **Install game** (your ISO), then **Build the game**: the launcher clones this source,
+  installs the build tools once (winget) and compiles `Bakugan.exe` from your own game files.
+- Build by hand: Windows 10 1803+, VS 2022+ MSVC x64, LLVM `clang-cl`, CMake, Ninja, Python 3.12, Git;
+  `tools\scripts\setup.ps1 -GameDir <folder with default.xex> [-InstallPrereqs]` (see `docs/PIPELINE.md`).
 - Status: playable and stable in menus, Battle Arena and early story mode; under testing.
 
 License: the project's own code is [MIT](LICENSE). It does **not** cover the game, its files or anything

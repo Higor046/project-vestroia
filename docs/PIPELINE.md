@@ -9,6 +9,13 @@ código gerado (`ppc/`) **não** devem ser versionados nem distribuídos.
 - venv com capstone: `tools\venv` (`python -m venv tools\venv; tools\venv\Scripts\pip install capstone`)
 
 ## Passos
+**Tudo num comando:** `tools\scripts\setup.ps1 [-GameDir <pasta com default.xex>] [-Deploy <pasta>] [-InstallPrereqs] [-Force]`
+(ferramentas via winget, submódulos + `patches\*.patch`, FFmpeg n8.1 do BtbN, XenonRecomp/XenosRecomp/xexdump,
+`ppc\`, `shaders_pc\`, `build.cmd Bakugan`; `ppc\` e `shaders_pc\` têm `.vestroia_stamp` e só são refeitos
+quando toml/switch tables/patch/xex mudam). O launcher usa isso no botão "Recompilar o jogo" (`launcher/rebuild.cpp`:
+clona o repositório em `<launcher>\source`, `-GameDir <launcher>\game -Deploy <launcher>`). `build.cmd`/`configure.cmd`
+acham o Visual Studio pelo `vswhere` (`tools\scripts\vsenv.cmd`). Passos à mão, para referência:
+
 1. **Extrair a ISO** → `game\`
    `tools\extract-xiso\artifacts\extract-xiso.exe -x "<iso>" -d E:\BAKUGAN` e renomear a pasta para `game`.
 2. **Imagem descriptografada** (usada pelos scripts):

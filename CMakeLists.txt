@@ -60,7 +60,7 @@ target_include_directories(ImGui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 target_compile_definitions(ImGui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_OBSOLETE_FUNCTIONS PRIVATE UNICODE _UNICODE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
 
 enable_language(RC)
-add_executable(ProjectVestroia WIN32 ${CMAKE_CURRENT_SOURCE_DIR}/launcher/main.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/update.cpp
+add_executable(ProjectVestroia WIN32 ${CMAKE_CURRENT_SOURCE_DIR}/launcher/main.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/update.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/rebuild.cpp
                ${CMAKE_CURRENT_SOURCE_DIR}/launcher/launcher.rc)
 target_link_libraries(ProjectVestroia PRIVATE VestroiaCommon ImGui d3d11 dxgi d3dcompiler comdlg32 shell32 ole32 winhttp)
 target_compile_definitions(ProjectVestroia PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)

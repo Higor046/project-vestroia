@@ -9,6 +9,7 @@
 // the launcher window has the focus.
 #include "gamepad.h"
 #include "pad_glyphs.h"
+#include "rebuild.h"
 #include "update.h"
 #include "vestroia.h"
 #include "resource.h"
@@ -213,8 +214,14 @@ namespace
     bool g_messageError = false;
     HWND g_hwnd = nullptr;
 
+    // Game executable compiled on this PC (rebuild.h); refreshed with CheckInstall.
+    bool g_gamePresent = false;
+    std::string g_gameCommit;
+
     void CheckInstall()
     {
+        g_gamePresent = rebuild::GamePresent();
+        g_gameCommit = rebuild::GameCommit();
         g_root = FindGameRoot();
         if (g_root.empty())
         {
@@ -236,19 +243,16 @@ namespace
     void Play()
     {
         fs::path exe = ExeDir() / "Bakugan.exe";
-        std::error_code ec;
-        if (!fs::exists(exe, ec) || !fs::exists(ExeDir() / "dxcompiler.dll", ec) || !fs::exists(ExeDir() / "shaders_pc", ec))
+        if (!rebuild::GamePresent())
         {
-            // The launcher from GitHub comes alone; the game executable, its DLLs and shaders_pc\ come in the package.
-            g_message = T("Faltam os arquivos do jogo nesta pasta (Bakugan.exe, as DLLs e a pasta shaders_pc). "
-                          "O launcher baixado do GitHub vem sozinho: extraia aqui o pacote ProjectVestroia_<data>.zip inteiro "
-                          "(a pasta game e os saves continuam).",
-                          "The game files are missing from this folder (Bakugan.exe, the DLLs and the shaders_pc folder). "
-                          "The launcher from GitHub comes alone: extract the whole ProjectVestroia_<date>.zip package here "
-                          "(the game folder and your saves are kept).");
+            // The launcher from GitHub comes alone: Bakugan.exe is compiled here from the player's own game files.
+            g_message = T("O jogo ainda não foi compilado neste PC: clique em \"RECOMPILAR O JOGO\" no Início.",
+                          "The game has not been compiled on this PC yet: press \"BUILD THE GAME\" on Home.");
             g_messageError = true;
             return;
         }
+        if (rebuild::Poll() == rebuild::State::Running)
+            return;
         std::wstring cmd = L"\"" + exe.wstring() + L"\"";
         STARTUPINFOW si = { sizeof(si) };
         PROCESS_INFORMATION pi = {};
@@ -513,6 +517,96 @@ namespace
             update::CheckAsync();
     }
 
+    // ---- game build (rebuild.h) ----
+    uint64_t g_rebuildAt = 0;        // tick when the automatic rebuild countdown ends (0 = none)
+    std::string g_rebuildSkipped;    // launcher commit the player said "not now" to (or that already ran)
+
+    bool Building() { return rebuild::Poll() == rebuild::State::Running; }
+
+    // The launcher updated itself to a commit the game here was not compiled from.
+    bool GameOutdated()
+    {
+        std::string mine = BuildCommit();
+        return g_gamePresent && rebuild::HasSource() && !g_gameCommit.empty() && mine.size() >= 7 && g_gameCommit != mine;
+    }
+
+    void StartRebuild()
+    {
+        g_rebuildAt = 0;
+        g_rebuildSkipped = BuildCommit(); // one automatic attempt per launcher version
+        std::string error;
+        if (rebuild::Start(error))
+        {
+            g_message = T("Recompilando o jogo: acompanhe na janela do PowerShell que abriu.", "Building the game: follow it in the PowerShell window that opened.");
+            g_messageError = false;
+        }
+        else
+        {
+            g_message = std::string(T("Não foi possível iniciar a recompilação: ", "Could not start the build: ")) + error;
+            g_messageError = true;
+        }
+    }
+
+    // Home, above PLAY: build the game (first time), its progress, or the rebuild after an update.
+    // Returns false when PLAY must not be shown (the game is not built yet).
+    bool RebuildPanel(bool installed)
+    {
+        if (Building())
+        {
+            Paragraph(T("Recompilando o jogo... acompanhe na janela do PowerShell (na primeira vez leva de 15 a 40 minutos). "
+                        "O JOGAR volta quando terminar.",
+                        "Building the game... follow it in the PowerShell window (15 to 40 minutes the first time). "
+                        "PLAY comes back when it is done."),
+                      kRed);
+            ImGui::Spacing();
+            return true;
+        }
+        if (installed && !g_gamePresent)
+        {
+            Paragraph(T("Falta compilar o jogo neste PC. O Project Vestroia não distribui o jogo: o código dele é recompilado aqui, "
+                        "a partir da SUA pasta game. Na primeira vez são instaladas as ferramentas de compilação (Visual Studio Build "
+                        "Tools, LLVM, CMake, Ninja, Python e Git: ~8 GB no disco C:; o Windows pode pedir permissão de administrador) "
+                        "e leva de 15 a 40 minutos. Depois, as atualizações recompilam sozinhas, bem mais rápido.",
+                        "The game is not compiled on this PC yet. Project Vestroia does not distribute the game: its code is recompiled "
+                        "here from YOUR game folder. The first time installs the build tools (Visual Studio Build Tools, LLVM, CMake, "
+                        "Ninja, Python and Git: ~8 GB on drive C:; Windows may ask for administrator permission) and takes 15 to 40 "
+                        "minutes. After that, updates rebuild by themselves, much faster."),
+                      kMuted);
+            ImGui::Spacing();
+            ImGui::PushFont(g_fontBold, 24.0f);
+            if (Button(T("RECOMPILAR O JOGO", "BUILD THE GAME"), ImVec2(320 * g_dpi, 64 * g_dpi), true, !InTempFolder(ExeDir())))
+                StartRebuild();
+            ImGui::PopFont();
+            ImGui::Spacing();
+            return false;
+        }
+        if (GameOutdated())
+        {
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, kNewsBg);
+            ImGui::BeginChild("rebuild", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+            ImGui::PushFont(g_fontBold, 0.0f);
+            ImGui::TextUnformatted(T("O jogo tem atualização: falta recompilar (alguns minutos).", "The game has an update: it needs a rebuild (a few minutes)."));
+            ImGui::PopFont();
+            if (g_rebuildAt)
+            {
+                uint64_t now = GetTickCount64();
+                int left = g_rebuildAt > now ? int((g_rebuildAt - now + 999) / 1000) : 0;
+                ImGui::TextColored(kRed, T("Recompilando automaticamente em %d s...", "Rebuilding automatically in %d s..."), left);
+            }
+            if (Button(T("Recompilar agora", "Rebuild now"), ImVec2(230 * g_dpi, 44 * g_dpi), true))
+                StartRebuild();
+            if (g_rebuildAt && Button(T("Agora não", "Not now"), ImVec2(230 * g_dpi, 0), false))
+            {
+                g_rebuildAt = 0;
+                g_rebuildSkipped = BuildCommit();
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleColor();
+            ImGui::Spacing();
+        }
+        return true;
+    }
+
     // ---- pages ----
     void TempFolderWarning();
 
@@ -554,10 +648,13 @@ namespace
         if (InTempFolder(ExeDir()))
             TempFolderWarning();
         bool installed = g_version == Version::Ok || g_version == Version::Mismatch;
-        ImGui::PushFont(g_fontBold, 26.0f);
-        if (Button(T("JOGAR", "PLAY"), ImVec2(260 * g_dpi, 64 * g_dpi), true, installed))
-            Play();
-        ImGui::PopFont();
+        if (RebuildPanel(installed))
+        {
+            ImGui::PushFont(g_fontBold, 26.0f);
+            if (Button(T("JOGAR", "PLAY"), ImVec2(260 * g_dpi, 64 * g_dpi), true, installed && g_gamePresent && !Building()))
+                Play();
+            ImGui::PopFont();
+        }
         ImGui::Spacing();
         Paragraph(T("Dentro do jogo: Esc, F1 ou o botão PS/Xbox = menu de pausa; Alt+Enter ou F11 = tela cheia; F12 = marcar um problema no log.",
                     "In game: Esc, F1 or the PS/Xbox button = pause menu; Alt+Enter or F11 = fullscreen; F12 = mark a problem in the log."), kMuted);
@@ -607,7 +704,9 @@ namespace
         {
             g_install.reset();
             CheckInstall();
-            g_message = T("Jogo instalado! Volte ao início e clique em JOGAR.", "Game installed! Go back home and press PLAY.");
+            g_message = g_gamePresent ? T("Jogo instalado! Volte ao início e clique em JOGAR.", "Game installed! Go back home and press PLAY.")
+                                      : T("Arquivos do jogo instalados! Agora clique em \"RECOMPILAR O JOGO\".",
+                                          "Game files installed! Now press \"BUILD THE GAME\".");
             g_messageError = false;
             g_page = Page::Home;
             return;
@@ -823,7 +922,7 @@ namespace
             ImGui::PopStyleColor();
         }
         // Controller: button hints at the bottom; circle/B goes back home, START/OPTIONS plays.
-        bool installed2 = g_version == Version::Ok || g_version == Version::Mismatch;
+        bool installed2 = (g_version == Version::Ok || g_version == Version::Mismatch) && g_gamePresent && !Building();
         if (g_padConnected)
         {
             float r = 12 * g_dpi;
@@ -1038,10 +1137,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             }
             // Automatic install: source checkout (pull + build) or package (download the new launcher).
             bool wantAuto = g_settings.autoUpdate && u.state == update::State::Available && u.remote != g_autoUpdateSkipped &&
-                            (!update::RepoRoot().empty() || !u.sha256.empty());
+                            (!update::RepoRoot().empty() || !u.sha256.empty()) && !Building();
+            // The launcher updated itself: rebuild the game for that commit (after the launcher is current).
+            bool wantRebuild = g_settings.autoUpdate && !wantAuto && u.state != update::State::Available && u.state != update::State::Installing &&
+                               u.state != update::State::Installed && GameOutdated() && BuildCommit() != g_rebuildSkipped && !Building();
             static uint64_t lastGameCheck = 0;
             static bool gameRunning = false;
-            if (wantAuto && GetTickCount64() - lastGameCheck > 2000)
+            if ((wantAuto || wantRebuild) && GetTickCount64() - lastGameCheck > 2000)
             {
                 lastGameCheck = GetTickCount64();
                 gameRunning = GameRunning();
@@ -1059,6 +1161,39 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                 g_autoUpdateSkipped = u.remote; // if it fails to start, do not loop
                 DoUpdate();
             }
+            if (!wantRebuild || gameRunning)
+                g_rebuildAt = 0;
+            else if (!g_rebuildAt)
+            {
+                g_rebuildAt = GetTickCount64() + kAutoUpdateDelayMs;
+                g_page = Page::Home;
+            }
+            else if (GetTickCount64() >= g_rebuildAt)
+                StartRebuild();
+        }
+        // Game build finished (rebuild.h): pick up the new Bakugan.exe.
+        {
+            static rebuild::State last = rebuild::State::Idle;
+            int code = 0;
+            rebuild::State now = rebuild::Poll(&code);
+            if (last == rebuild::State::Running && now != last)
+            {
+                CheckInstall();
+                if (now == rebuild::State::Done)
+                {
+                    g_message = T("Jogo recompilado! Clique em JOGAR.", "Game built! Press PLAY.");
+                    g_messageError = false;
+                }
+                else
+                {
+                    g_message = std::string(T("A recompilação falhou (código ", "The build failed (code ")) + std::to_string(code) +
+                                T("). Veja a mensagem na janela do PowerShell; \"Relatar problema\" ajuda a enviar os detalhes.",
+                                  "). See the message in the PowerShell window; \"Report a problem\" helps send the details.");
+                    g_messageError = true;
+                }
+                g_page = Page::Home;
+            }
+            last = now;
         }
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();

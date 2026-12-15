@@ -30,6 +30,7 @@ namespace rt::gpu::detail
     void PresenterSetVsync(bool on);
     void PresenterSetScaler(int scaler, int sharpness);
     void RendererSetAnisotropy(int level);
+    void RendererSetAntiAliasing(int mode);
     void RendererSetFps60(bool on);
     void PresenterSetFpsCounter(bool on);
     void PresenterSetFullscreen(bool on);
@@ -351,6 +352,17 @@ namespace rt::gpu::menu
                 {
                     s_settings.anisotropy = anisoLevels[item];
                     detail::RendererSetAnisotropy(s_settings.anisotropy);
+                    changed = true;
+                }
+            }
+            {
+                const char* aaNames[] = { T("Desligado", "Off"), "FXAA", "SMAA" };
+                int item = std::clamp(s_settings.aa, 0, 2);
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+                if (ImGui::Combo(T("Anti-aliasing da cena 3D", "3D scene anti-aliasing"), &item, aaNames, 3))
+                {
+                    s_settings.aa = item;
+                    detail::RendererSetAntiAliasing(s_settings.aa);
                     changed = true;
                 }
             }

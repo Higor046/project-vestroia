@@ -51,7 +51,8 @@ $sections = @(
     @{ Title = "Dear ImGui (launcher and in-game menu UI)"; File = "third_party\imgui\LICENSE.txt" },
     @{ Title = "miniz (bug report zip)"; File = "third_party\miniz\LICENSE" },
     @{ Title = "SDL3 (controllers: Xbox, DualShock 4, DualSense...)"; File = "third_party\SDL\LICENSE.txt" },
-    @{ Title = "AMD FidelityFX Super Resolution 1 (image scaling)"; File = "third_party\fsr1\LICENSE.txt" }
+    @{ Title = "AMD FidelityFX Super Resolution 1 (image scaling)"; File = "third_party\fsr1\LICENSE.txt" },
+    @{ Title = "SMAA: Enhanced Subpixel Morphological Antialiasing (3D scene anti-aliasing)"; File = "third_party\smaa\LICENSE.txt" }
 )
 $text = @"
 THIRD-PARTY NOTICES - Project Vestroia (Bakugan: Battle Brawlers PC recompilation)

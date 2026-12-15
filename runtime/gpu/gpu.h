@@ -47,6 +47,8 @@ namespace rt::gpu
         void PresenterSetScaler(int scaler, int sharpness);
         // Anisotropic filtering of the game's linear samplers: 1 (off), 2, 4, 8, 16.
         void RendererSetAnisotropy(int level);
+        // Post-process anti-aliasing of the 3D scene (before the HUD): 0 off, 1 FXAA, 2 SMAA.
+        void RendererSetAntiAliasing(int mode);
         // 60 fps by interpolation (renderer.cpp InterpolatedFrame / presenter pacing thread).
         void RendererSetFps60(bool on);
         void PresenterSetFpsCounter(bool on);

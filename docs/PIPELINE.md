@@ -541,7 +541,8 @@ Só começar depois que o jogo estiver estável e jogável do início ao fim. Or
    código do jogo o tamanho dos render targets/resolves e corrigir efeitos que dependem de pixel fixo
    (bloom, sombras, efeitos de tela, aliasing de EDRAM).
 2. **FSR 1 + presets gráficos** — *FSR 1 feito em 2026-12-15 (ver "Feito: saída na resolução da janela
-   + FSR 1"); faltam presets, anisotrópico, AA.* FSR 1 (EASU + CAS) como pós-processo em D3D12 (o presenter do Xenia
+   + FSR 1"); anisotrópico também; AA (FXAA/SMAA) feito em 2026-12-15 (ver "Feito: anti-aliasing da
+   cena 3D"); faltam presets e resolução interna.* FSR 1 (EASU + CAS) como pós-processo em D3D12 (o presenter do Xenia
    já tem; levar para o renderizador nativo). Presets Baixo/Médio/Alto/Ultra = resolução interna +
    FSR/nitidez + anisotrópico + AA + VSync, salvos em `config/` (menu no jogo: item 5). 60 fps: item 6.
    - **Anti-aliasing** (opção "Anti-aliasing" na aba Gráficos):
@@ -838,6 +839,28 @@ esses comandos, sem mexer no código do jogo (exceto 60 fps). Detalhes do render
   (até 16 ms).
 - **Contador de FPS** (`[graphics] fps_counter`, F3 no jogo, menu de pausa, launcher): canto superior
   esquerdo, "Jogo NN fps" (quadros do jogo) e "Tela NN fps" (apresentações).
+
+### Feito: anti-aliasing da cena 3D (FXAA / SMAA) (2026-12-15)
+- **Opção** `[graphics] aa`: 0 desligado (padrão), 1 FXAA, 2 SMAA. Menu de pausa (vale na hora) e launcher.
+- **Onde:** no `render::Resolve`, logo depois do resolve da cena 3D — o primeiro resolve de cor do quadro
+  vindo de superfície MSAA com pelo menos 640x360 (no jogo: 1120x584 a partir da superfície 2x,
+  `copyctl=00100040`; menus e batalha). A interface é desenhada depois, em outra superfície, então
+  texto e HUD não passam pelo filtro (medido: diferença 0 nos pixels do HUD).
+- **Como:** a cena é copiada para uma textura temporária e o filtro escreve de volta no resolve:
+  - FXAA: implementação própria (bordas por luminância, busca ao longo da borda, termo sub-pixel), com
+    limiares conservadores (0,166 / 0,0833) porque as texturas do jogo têm muito ruído;
+  - SMAA 1x preset High: `third_party/smaa` (MIT, iryoku/smaa 71c806a), `SMAA.hlsl` embutido como texto e
+    compilado com `SMAA_CUSTOM_SL` (o caminho HLSL 4 declara samplers com sintaxe do Effects, que o DXC
+    não aceita); tabelas `AreaTex.h`/`SearchTex.h` enviadas uma vez; 3 passes (bordas → pesos → mistura);
+  - se o SMAA falhar (compilação/pipeline), cai para FXAA.
+- **Diagnóstico:** `BAKUGAN_AA_DEBUG=1` pinta de magenta os pixels em que o FXAA atua (SMAA: mostra os
+  pesos). Comparação: dump de resolves (`BAKUGAN_NATIVE_LOG_AT` + `BAKUGAN_NATIVE_DUMP_RESOLVES`) da
+  arena 3D aos 108 s com cada modo, recortes ampliados — SMAA tira os degraus das diagonais do
+  tabuleiro sem borrar pedra/água; FXAA suaviza menos.
+- Observação: na tela de seleção de arena o resolve da cena está preto (a prévia é imagem pronta), então
+  ali o filtro não muda nada.
+- `tools/cmake/embed_text.cmake` agora escreve literais `'\xNN'` (o SMAA.hlsl tem bytes UTF-8 em
+  comentários, que estouravam o `char`).
 
 ## Story mode (2026-11-11)
 - Travava no fundo vermelho após "Now Loading": o jogo pede o nome do jogador via `XamShowKeyboardUI`, mas o

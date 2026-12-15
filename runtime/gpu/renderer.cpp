@@ -39,6 +39,13 @@
 
 #define XXH_INLINE_ALL
 #include "../../tools/XenosRecomp/thirdparty/xxHash/xxhash.h"
+#include "../../third_party/smaa/AreaTex.h"   // SMAA lookup tables (MIT)
+#include "../../third_party/smaa/SearchTex.h"
+
+namespace rt::gpu::embedded
+{
+    extern const char smaa_hlsl[]; // third_party/smaa/SMAA.hlsl (CMake embed step)
+}
 
 #pragma comment(lib, "d3d12.lib")
 
@@ -656,6 +663,9 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                               "for (uint y = 0; y < n.y; y++) for (uint x = 0; x < n.x; x++) c += t.Load(int3(b + int2(x, y), 0));"
                               "return c / float(n.x * n.y); }";
 
+        ID3D12PipelineState* BlitPso(std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>>& cache,
+                                     const std::shared_ptr<const std::vector<uint8_t>>& ps, DXGI_FORMAT format);
+
         ID3D12PipelineState* GetBlitPso(DXGI_FORMAT format)
         {
             auto it = s_blitPso.find(uint32_t(format));
@@ -674,9 +684,16 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                 params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
                 params[1].Constants.Num32BitValues = 6;
                 params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+                D3D12_STATIC_SAMPLER_DESC linear = {};
+                linear.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR; // s0: anti-aliasing pass
+                linear.AddressU = linear.AddressV = linear.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+                linear.MaxLOD = D3D12_FLOAT32_MAX;
+                linear.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
                 D3D12_ROOT_SIGNATURE_DESC desc = {};
                 desc.NumParameters = 2;
                 desc.pParameters = params;
+                desc.NumStaticSamplers = 1;
+                desc.pStaticSamplers = &linear;
                 ComPtr<ID3DBlob> blob, error;
                 if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
                     FAILED(s_device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&s_blitRoot))))
@@ -684,12 +701,22 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                 s_blitVs = CompileHlslProfile(kBlitVs, L"vs_6_0");
                 s_blitPs = CompileHlslProfile(kBlitPs, L"ps_6_0");
             }
-            if (!s_blitVs || !s_blitPs)
+            return BlitPso(s_blitPso, s_blitPs, format);
+        }
+
+        // Builds (once per RTV format) a fullscreen-triangle PSO with the blit root signature.
+        ID3D12PipelineState* BlitPso(std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>>& cache,
+                                     const std::shared_ptr<const std::vector<uint8_t>>& ps, DXGI_FORMAT format)
+        {
+            auto it = cache.find(uint32_t(format));
+            if (it != cache.end())
+                return it->second.Get();
+            if (!s_blitRoot || !s_blitVs || !ps)
                 return nullptr;
             D3D12_GRAPHICS_PIPELINE_STATE_DESC d = {};
             d.pRootSignature = s_blitRoot.Get();
             d.VS = { s_blitVs->data(), s_blitVs->size() };
-            d.PS = { s_blitPs->data(), s_blitPs->size() };
+            d.PS = { ps->data(), ps->size() };
             d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
             d.SampleMask = UINT_MAX;
             d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -701,8 +728,459 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             ComPtr<ID3D12PipelineState> pso;
             if (FAILED(s_device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso))))
                 return nullptr;
-            s_blitPso[uint32_t(format)] = pso;
+            cache[uint32_t(format)] = pso;
             return pso.Get();
+        }
+
+        // ---- 3D scene anti-aliasing ([graphics] aa = 1: FXAA, 2: SMAA) ----
+        // Post-process on the resolved 3D scene, before the title draws its HUD on top (text stays sharp).
+        // Edge-directed filter: luma edges, search along the edge for its ends, blend across it by the
+        // pixel's position on the edge, plus a sub-pixel term for thin features.
+        std::atomic<int> s_aaMode{ 0 };
+        const char* kFxaaPs = R"(
+Texture2D<float4> t : register(t0);
+SamplerState s : register(s0);
+cbuffer C : register(b0) { float2 rcp; float threshold; float thresholdMin; float subpixel; float unused; };
+float Luma(float2 uv) { return dot(t.SampleLevel(s, uv, 0).rgb, float3(0.299, 0.587, 0.114)); }
+float4 main(float4 p : SV_Position) : SV_Target
+{
+    float2 uv = p.xy * rcp;
+    float4 center = t.SampleLevel(s, uv, 0);
+    float lM = dot(center.rgb, float3(0.299, 0.587, 0.114));
+    float lN = Luma(uv + float2(0, -rcp.y)), lS = Luma(uv + float2(0, rcp.y));
+    float lW = Luma(uv + float2(-rcp.x, 0)), lE = Luma(uv + float2(rcp.x, 0));
+    float lMax = max(lM, max(max(lN, lS), max(lW, lE)));
+    float lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+    float range = lMax - lMin;
+    if (range < max(thresholdMin, lMax * threshold))
+        return center;
+    if (unused > 0.5)
+        return float4(1, 0, 1, center.a); // BAKUGAN_AA_DEBUG: pixels the filter works on
+    float lNW = Luma(uv - rcp), lSE = Luma(uv + rcp);
+    float lNE = Luma(uv + float2(rcp.x, -rcp.y)), lSW = Luma(uv + float2(-rcp.x, rcp.y));
+    // Sub-pixel aliasing: how much the pixel differs from its neighbourhood.
+    float average = (2.0 * (lN + lS + lW + lE) + lNW + lNE + lSW + lSE) / 12.0;
+    float sub = smoothstep(0.0, 1.0, saturate(abs(average - lM) / range));
+    sub = sub * sub * subpixel;
+    // Edge direction.
+    float horizontalEdge = abs(lNW + lNE - 2.0 * lN) + 2.0 * abs(lW + lE - 2.0 * lM) + abs(lSW + lSE - 2.0 * lS);
+    float verticalEdge = abs(lNW + lSW - 2.0 * lW) + 2.0 * abs(lN + lS - 2.0 * lM) + abs(lNE + lSE - 2.0 * lE);
+    bool horizontal = horizontalEdge >= verticalEdge;
+    float l1 = horizontal ? lN : lW, l2 = horizontal ? lS : lE;
+    float g1 = abs(l1 - lM), g2 = abs(l2 - lM);
+    float stepLength = horizontal ? rcp.y : rcp.x;
+    float edgeLuma;
+    if (g1 >= g2) { stepLength = -stepLength; edgeLuma = 0.5 * (l1 + lM); }
+    else edgeLuma = 0.5 * (l2 + lM);
+    float gradient = 0.25 * max(g1, g2);
+    float2 edgeUv = uv;
+    if (horizontal) edgeUv.y += 0.5 * stepLength; else edgeUv.x += 0.5 * stepLength;
+    // Walk both ways along the edge until the luma leaves it.
+    float2 dir = horizontal ? float2(rcp.x, 0) : float2(0, rcp.y);
+    float2 uv1 = edgeUv - dir, uv2 = edgeUv + dir;
+    float e1 = Luma(uv1) - edgeLuma, e2 = Luma(uv2) - edgeLuma;
+    bool done1 = abs(e1) >= gradient, done2 = abs(e2) >= gradient;
+    const float steps[10] = { 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 4.0, 8.0 };
+    [unroll] for (int i = 0; i < 10; i++)
+    {
+        if (done1 && done2) break;
+        if (!done1) { uv1 -= dir * steps[i]; e1 = Luma(uv1) - edgeLuma; done1 = abs(e1) >= gradient; }
+        if (!done2) { uv2 += dir * steps[i]; e2 = Luma(uv2) - edgeLuma; done2 = abs(e2) >= gradient; }
+    }
+    float d1 = horizontal ? uv.x - uv1.x : uv.y - uv1.y;
+    float d2 = horizontal ? uv2.x - uv.x : uv2.y - uv.y;
+    bool nearer1 = d1 < d2;
+    float edgeLength = max(d1 + d2, 1e-6);
+    float offset = 0.5 - min(d1, d2) / edgeLength;
+    // Blend only on the side where the luma variation is consistent with this pixel.
+    bool centerSmaller = lM < edgeLuma;
+    bool good = ((nearer1 ? e1 : e2) < 0.0) != centerSmaller;
+    offset = max(good ? offset : 0.0, sub);
+    float2 finalUv = uv;
+    if (horizontal) finalUv.y += offset * stepLength; else finalUv.x += offset * stepLength;
+    return float4(t.SampleLevel(s, finalUv, 0).rgb, center.a);
+}
+)";
+        std::shared_ptr<const std::vector<uint8_t>> s_fxaaPs;
+        std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>> s_fxaaPso;
+        struct AaTemp { ComPtr<ID3D12Resource> resource; uint32_t width = 0, height = 0; DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN; uint32_t srv = 0; };
+        AaTemp s_aaTemp;
+        uint64_t s_aaFrame = ~0ull; // frame of the last anti-aliased resolve (one per frame: the 3D scene)
+        uint64_t s_aaApplied = 0;
+
+        // ---- SMAA 1x (third_party/smaa, MIT; [graphics] aa = 2) ----
+        // Three passes on the scene copy: luma edges -> blending weights (area/search tables) ->
+        // neighborhood blending back into the target. SMAA.hlsl is embedded as text (CMake) and compiled
+        // with our own texture macros (SMAA_CUSTOM_SL: its HLSL 4 path declares samplers with Effects syntax).
+        const char* kSmaaPrefix = R"(
+#define SMAA_CUSTOM_SL 1
+#define SMAA_PRESET_HIGH 1
+cbuffer C : register(b0) { float4 rtMetrics; };
+#define SMAA_RT_METRICS rtMetrics
+SamplerState LinearSampler : register(s0);
+SamplerState PointSampler : register(s1);
+#define SMAATexture2D(tex) Texture2D tex
+#define SMAATexturePass2D(tex) tex
+#define SMAASampleLevelZero(tex, coord) tex.SampleLevel(LinearSampler, coord, 0)
+#define SMAASampleLevelZeroPoint(tex, coord) tex.SampleLevel(PointSampler, coord, 0)
+#define SMAASampleLevelZeroOffset(tex, coord, offset) tex.SampleLevel(LinearSampler, coord, 0, offset)
+#define SMAASample(tex, coord) tex.Sample(LinearSampler, coord)
+#define SMAASamplePoint(tex, coord) tex.Sample(PointSampler, coord)
+#define SMAASampleOffset(tex, coord, offset) tex.Sample(LinearSampler, coord, offset)
+#define SMAA_FLATTEN [flatten]
+#define SMAA_BRANCH [branch]
+#define SMAATexture2DMS2(tex) Texture2DMS<float4, 2> tex
+#define SMAALoad(tex, pos, sample) tex.Load(pos, sample)
+#define SMAAGather(tex, coord) tex.Gather(LinearSampler, coord, 0)
+)";
+        const char* kSmaaPasses = R"(
+Texture2D tex0 : register(t0);
+Texture2D tex1 : register(t1);
+Texture2D tex2 : register(t2);
+#if PASS == 0
+float4 main(float4 p : SV_Position) : SV_Target
+{
+    float2 uv = p.xy * rtMetrics.xy;
+    float4 offset[3];
+    SMAAEdgeDetectionVS(uv, offset);
+    return float4(SMAALumaEdgeDetectionPS(uv, offset, tex0), 0, 0);
+}
+#elif PASS == 1
+float4 main(float4 p : SV_Position) : SV_Target
+{
+    float2 uv = p.xy * rtMetrics.xy, pixcoord;
+    float4 offset[3];
+    SMAABlendingWeightCalculationVS(uv, pixcoord, offset);
+    return SMAABlendingWeightCalculationPS(uv, pixcoord, offset, tex0, tex1, tex2, float4(0, 0, 0, 0));
+}
+#else
+float4 main(float4 p : SV_Position) : SV_Target
+{
+    float2 uv = p.xy * rtMetrics.xy;
+    float4 offset;
+    SMAANeighborhoodBlendingVS(uv, offset);
+    return SMAANeighborhoodBlendingPS(uv, offset, tex0, tex1);
+}
+#endif
+)";
+        struct Smaa
+        {
+            bool failed = false;
+            ComPtr<ID3D12RootSignature> root;
+            std::shared_ptr<const std::vector<uint8_t>> ps[3];
+            std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>> pso[3]; // by RTV format
+            ComPtr<ID3D12Resource> area, search, edges, blend;
+            bool tablesUploaded = false;
+            uint32_t width = 0, height = 0;
+            uint32_t srv = 0;                  // 7 SRVs: scene copy, edges, area, search, scene copy, blend, blend
+            uint32_t edgesRtv = 0, blendRtv = 0;
+        } s_smaa;
+
+        ID3D12PipelineState* SmaaPso(int pass, DXGI_FORMAT format)
+        {
+            auto it = s_smaa.pso[pass].find(uint32_t(format));
+            if (it != s_smaa.pso[pass].end())
+                return it->second.Get();
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d = {};
+            d.pRootSignature = s_smaa.root.Get();
+            d.VS = { s_blitVs->data(), s_blitVs->size() };
+            d.PS = { s_smaa.ps[pass]->data(), s_smaa.ps[pass]->size() };
+            d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+            d.SampleMask = UINT_MAX;
+            d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+            d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            d.NumRenderTargets = 1;
+            d.RTVFormats[0] = format;
+            d.SampleDesc.Count = 1;
+            ComPtr<ID3D12PipelineState> pso;
+            if (FAILED(s_device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso))))
+                return nullptr;
+            s_smaa.pso[pass][uint32_t(format)] = pso;
+            return pso.Get();
+        }
+
+        ComPtr<ID3D12Resource> CreateTexture(uint32_t w, uint32_t h, DXGI_FORMAT format, bool renderTarget, D3D12_RESOURCE_STATES state)
+        {
+            D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
+            D3D12_RESOURCE_DESC rd = {};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            rd.Width = w;
+            rd.Height = h;
+            rd.DepthOrArraySize = 1;
+            rd.MipLevels = 1;
+            rd.Format = format;
+            rd.SampleDesc.Count = 1;
+            rd.Flags = renderTarget ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : D3D12_RESOURCE_FLAG_NONE;
+            ComPtr<ID3D12Resource> r;
+            if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, state, nullptr, IID_PPV_ARGS(&r))))
+                return nullptr;
+            s_states[r.Get()] = state;
+            return r;
+        }
+
+        void WriteSrv(uint32_t index, ID3D12Resource* resource, DXGI_FORMAT format)
+        {
+            D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
+            sd.Format = format;
+            sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            sd.Texture2D.MipLevels = 1;
+            s_device->CreateShaderResourceView(resource, &sd, CpuHandle(s_srvHeap.Get(), s_srvIncrement, index));
+        }
+
+        // Uploads one of the SMAA lookup tables (rows padded to the 256-byte copy pitch).
+        bool UploadTable(ID3D12Resource* texture, const unsigned char* bytes, uint32_t w, uint32_t h, uint32_t pitch, DXGI_FORMAT format)
+        {
+            uint32_t rowPitch = (pitch + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+            Alloc a;
+            if (!UploadAlloc(uint64_t(rowPitch) * h, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, a))
+                return false;
+            for (uint32_t y = 0; y < h; y++)
+                memcpy(a.cpu + size_t(y) * rowPitch, bytes + size_t(y) * pitch, pitch);
+            D3D12_TEXTURE_COPY_LOCATION dst = {};
+            dst.pResource = texture;
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            D3D12_TEXTURE_COPY_LOCATION src = {};
+            src.pResource = s_upload.Get();
+            src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            src.PlacedFootprint.Offset = a.offset;
+            src.PlacedFootprint.Footprint = { format, w, h, 1, rowPitch };
+            Transition(texture, D3D12_RESOURCE_STATE_COPY_DEST);
+            s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            Transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            return true;
+        }
+
+        // Shaders, root signature, tables and the work textures (at the scene copy's size).
+        bool SmaaReady()
+        {
+            if (s_smaa.failed)
+                return false;
+            if (!s_smaa.root)
+            {
+                s_smaa.failed = true;
+                D3D12_DESCRIPTOR_RANGE range = {};
+                range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+                range.NumDescriptors = 3;
+                D3D12_ROOT_PARAMETER params[2] = {};
+                params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+                params[0].DescriptorTable.NumDescriptorRanges = 1;
+                params[0].DescriptorTable.pDescriptorRanges = &range;
+                params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+                params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+                params[1].Constants.Num32BitValues = 4;
+                params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+                D3D12_STATIC_SAMPLER_DESC samplers[2] = {};
+                for (int i = 0; i < 2; i++)
+                {
+                    samplers[i].Filter = i == 0 ? D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_POINT;
+                    samplers[i].AddressU = samplers[i].AddressV = samplers[i].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+                    samplers[i].MaxLOD = D3D12_FLOAT32_MAX;
+                    samplers[i].ShaderRegister = i;
+                    samplers[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+                }
+                D3D12_ROOT_SIGNATURE_DESC desc = {};
+                desc.NumParameters = 2;
+                desc.pParameters = params;
+                desc.NumStaticSamplers = 2;
+                desc.pStaticSamplers = samplers;
+                ComPtr<ID3DBlob> blob, error;
+                if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
+                    FAILED(s_device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&s_smaa.root))))
+                {
+                    LOGE("[gpu] SMAA: root signature failed: anti-aliasing falls back to FXAA");
+                    return false;
+                }
+                for (int pass = 0; pass < 3; pass++)
+                {
+                    std::string source = "#define PASS " + std::to_string(pass) + "\n" + kSmaaPrefix + embedded::smaa_hlsl + "\n" + kSmaaPasses;
+                    s_smaa.ps[pass] = CompileHlslProfile(source.c_str(), L"ps_6_0");
+                    if (!s_smaa.ps[pass])
+                    {
+                        LOGE("[gpu] SMAA: pass %d did not compile: anti-aliasing falls back to FXAA", pass);
+                        return false;
+                    }
+                }
+                if (s_srvNext + 7 > kSrvHeapSize || s_rtvNext + 2 > kRtvHeapSize)
+                    return false;
+                s_smaa.srv = s_srvNext;
+                s_srvNext += 7;
+                s_smaa.edgesRtv = s_rtvNext++;
+                s_smaa.blendRtv = s_rtvNext++;
+                s_smaa.area = CreateTexture(AREATEX_WIDTH, AREATEX_HEIGHT, DXGI_FORMAT_R8G8_UNORM, false, D3D12_RESOURCE_STATE_COPY_DEST);
+                s_smaa.search = CreateTexture(SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, DXGI_FORMAT_R8_UNORM, false, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (!s_smaa.area || !s_smaa.search)
+                    return false;
+                WriteSrv(s_smaa.srv + 2, s_smaa.area.Get(), DXGI_FORMAT_R8G8_UNORM);
+                WriteSrv(s_smaa.srv + 3, s_smaa.search.Get(), DXGI_FORMAT_R8_UNORM);
+                s_smaa.failed = false;
+                LOGI("[gpu] SMAA ready (preset high)");
+            }
+            if (!s_smaa.tablesUploaded)
+            {
+                if (!UploadTable(s_smaa.area.Get(), areaTexBytes, AREATEX_WIDTH, AREATEX_HEIGHT, AREATEX_PITCH, DXGI_FORMAT_R8G8_UNORM) ||
+                    !UploadTable(s_smaa.search.Get(), searchTexBytes, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, SEARCHTEX_PITCH, DXGI_FORMAT_R8_UNORM))
+                    return false;
+                s_smaa.tablesUploaded = true;
+            }
+            if (s_smaa.width != s_aaTemp.width || s_smaa.height != s_aaTemp.height)
+            {
+                if (s_smaa.edges)
+                    s_retired.push_back(s_smaa.edges);
+                if (s_smaa.blend)
+                    s_retired.push_back(s_smaa.blend);
+                s_smaa.edges = CreateTexture(s_aaTemp.width, s_aaTemp.height, DXGI_FORMAT_R8G8_UNORM, true, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                s_smaa.blend = CreateTexture(s_aaTemp.width, s_aaTemp.height, DXGI_FORMAT_R8G8B8A8_UNORM, true, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                if (!s_smaa.edges || !s_smaa.blend)
+                {
+                    s_smaa.width = s_smaa.height = 0;
+                    return false;
+                }
+                s_device->CreateRenderTargetView(s_smaa.edges.Get(), nullptr, CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, s_smaa.edgesRtv));
+                s_device->CreateRenderTargetView(s_smaa.blend.Get(), nullptr, CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, s_smaa.blendRtv));
+                WriteSrv(s_smaa.srv + 1, s_smaa.edges.Get(), DXGI_FORMAT_R8G8_UNORM);
+                WriteSrv(s_smaa.srv + 5, s_smaa.blend.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+                WriteSrv(s_smaa.srv + 6, s_smaa.blend.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+                s_smaa.width = s_aaTemp.width;
+                s_smaa.height = s_aaTemp.height;
+            }
+            // The scene copy (recreated when it grows) at slots 0 and 4.
+            static ID3D12Resource* viewed = nullptr;
+            if (viewed != s_aaTemp.resource.Get())
+            {
+                viewed = s_aaTemp.resource.Get();
+                WriteSrv(s_smaa.srv + 0, viewed, s_aaTemp.format);
+                WriteSrv(s_smaa.srv + 4, viewed, s_aaTemp.format);
+            }
+            return true;
+        }
+
+        // Anti-aliases `target` (w x h, its RTV index `rtv`) in place: copy to a temporary texture, then
+        // FXAA (mode 1) or SMAA (mode 2) from it back into the target. False when unavailable.
+        bool AntiAlias(int mode, ID3D12Resource* target, uint32_t rtv, uint32_t w, uint32_t h, DXGI_FORMAT format)
+        {
+            static bool warned = false;
+            auto fail = [&](const char* why) { if (!warned) { warned = true; LOGW("[gpu] anti-aliasing unavailable: %s", why); } return false; };
+            if (!GetBlitPso(format)) // creates the blit root signature and vertex shader
+                return fail("blit pipeline");
+            if (!s_fxaaPs)
+            {
+                static bool failed = false;
+                if (failed)
+                    return false;
+                s_fxaaPs = CompileHlslProfile(kFxaaPs, L"ps_6_0");
+                if (!s_fxaaPs)
+                {
+                    failed = true;
+                    LOGE("[gpu] anti-aliasing shader did not compile: anti-aliasing off");
+                    return false;
+                }
+            }
+            ID3D12PipelineState* pso = BlitPso(s_fxaaPso, s_fxaaPs, format);
+            if (!pso)
+                return fail("pipeline state");
+            if (!s_aaTemp.resource || s_aaTemp.width < w || s_aaTemp.height < h || s_aaTemp.format != format)
+            {
+                if (s_aaTemp.resource)
+                    s_retired.push_back(s_aaTemp.resource);
+                if (!s_aaTemp.srv)
+                {
+                    if (s_srvNext >= kSrvHeapSize)
+                        return false;
+                    s_aaTemp.srv = s_srvNext++;
+                }
+                uint32_t tw = std::max(w, s_aaTemp.width), th = std::max(h, s_aaTemp.height);
+                s_aaTemp.resource = CreateTexture(tw, th, format, false, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (!s_aaTemp.resource)
+                {
+                    s_aaTemp.width = s_aaTemp.height = 0;
+                    return false;
+                }
+                s_aaTemp.width = tw;
+                s_aaTemp.height = th;
+                s_aaTemp.format = format;
+                WriteSrv(s_aaTemp.srv, s_aaTemp.resource.Get(), format);
+            }
+            if (mode == 2 && !SmaaReady())
+                mode = 1; // SMAA unavailable: FXAA
+            Transition(target, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            Transition(s_aaTemp.resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST);
+            D3D12_TEXTURE_COPY_LOCATION dst = {};
+            dst.pResource = s_aaTemp.resource.Get();
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            D3D12_TEXTURE_COPY_LOCATION src = {};
+            src.pResource = target;
+            src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            D3D12_BOX box = { 0, 0, 0, w, h, 1 };
+            s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+            Transition(s_aaTemp.resource.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            D3D12_VIEWPORT vp = { 0, 0, float(w), float(h), 0, 1 };
+            D3D12_RECT sr = { 0, 0, LONG(w), LONG(h) };
+            s_list->RSSetViewports(1, &vp);
+            s_list->RSSetScissorRects(1, &sr);
+            s_list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            static const bool debug = getenv("BAKUGAN_AA_DEBUG") != nullptr;
+            D3D12_GPU_DESCRIPTOR_HANDLE heapStart = s_srvHeap->GetGPUDescriptorHandleForHeapStart();
+            auto table = [&](uint32_t index) { D3D12_GPU_DESCRIPTOR_HANDLE h0 = heapStart; h0.ptr += UINT64(index) * s_srvIncrement; return h0; };
+            if (mode == 1)
+            {
+                Transition(target, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, rtv);
+                s_list->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+                s_list->SetGraphicsRootSignature(s_blitRoot.Get());
+                s_list->SetPipelineState(pso);
+                s_list->SetGraphicsRootDescriptorTable(0, table(s_aaTemp.srv));
+                // rcp of the temporary texture size (it may be larger than the scene), edge thresholds
+                // (conservative: the textures are noisy), sub-pixel amount, debug view.
+                float consts[6] = { 1.0f / float(s_aaTemp.width), 1.0f / float(s_aaTemp.height), 0.166f, 0.0833f, 0.5f, debug ? 1.0f : 0.0f };
+                s_list->SetGraphicsRoot32BitConstants(1, 6, consts, 0);
+                s_list->DrawInstanced(3, 1, 0, 0);
+            }
+            else
+            {
+                ID3D12PipelineState* p0 = SmaaPso(0, DXGI_FORMAT_R8G8_UNORM);
+                ID3D12PipelineState* p1 = SmaaPso(1, DXGI_FORMAT_R8G8B8A8_UNORM);
+                ID3D12PipelineState* p2 = SmaaPso(2, format);
+                if (!p0 || !p1 || !p2)
+                {
+                    s_smaa.failed = true;
+                    return fail("SMAA pipeline state");
+                }
+                float metrics[4] = { 1.0f / float(s_aaTemp.width), 1.0f / float(s_aaTemp.height), float(s_aaTemp.width), float(s_aaTemp.height) };
+                const float zero[4] = {};
+                s_list->SetGraphicsRootSignature(s_smaa.root.Get());
+                s_list->SetGraphicsRoot32BitConstants(1, 4, metrics, 0);
+                // 1: edges (cleared: the pass discards pixels without edges).
+                Transition(s_smaa.edges.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+                D3D12_CPU_DESCRIPTOR_HANDLE edgesRtv = CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, s_smaa.edgesRtv);
+                s_list->ClearRenderTargetView(edgesRtv, zero, 0, nullptr);
+                s_list->OMSetRenderTargets(1, &edgesRtv, FALSE, nullptr);
+                s_list->SetPipelineState(p0);
+                s_list->SetGraphicsRootDescriptorTable(0, table(s_smaa.srv + 0));
+                s_list->DrawInstanced(3, 1, 0, 0);
+                // 2: blending weights.
+                Transition(s_smaa.edges.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                Transition(s_smaa.blend.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+                D3D12_CPU_DESCRIPTOR_HANDLE blendRtv = CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, s_smaa.blendRtv);
+                s_list->ClearRenderTargetView(blendRtv, zero, 0, nullptr);
+                s_list->OMSetRenderTargets(1, &blendRtv, FALSE, nullptr);
+                s_list->SetPipelineState(p1);
+                s_list->SetGraphicsRootDescriptorTable(0, table(s_smaa.srv + 1));
+                s_list->DrawInstanced(3, 1, 0, 0);
+                // 3: neighborhood blending into the target.
+                Transition(s_smaa.blend.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                Transition(target, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = CpuHandle(s_rtvHeap.Get(), s_rtvIncrement, rtv);
+                s_list->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+                s_list->SetPipelineState(p2);
+                s_list->SetGraphicsRootDescriptorTable(0, table(debug ? s_smaa.srv + 5 : s_smaa.srv + 4)); // debug: weights as colours
+                s_list->DrawInstanced(3, 1, 0, 0);
+            }
+            s_list->SetGraphicsRootSignature(s_rootSignature.Get());
+            if (s_aaApplied++ == 0)
+                LOGI("[gpu] anti-aliasing: %s on the 3D scene (%ux%u, format %d)", mode == 2 ? "SMAA" : "FXAA", w, h, int(format));
+            return true;
         }
 
         // ---- textures ----
@@ -2783,6 +3261,14 @@ void main(triangle V v[3], inout TriangleStream<V> s)
                     s_list->DrawInstanced(3, 1, 0, 0);
                     s_list->SetGraphicsRootSignature(s_rootSignature.Get()); // back to the main signature
                     s_stats.resolves++;
+                    // The 3D scene: the frame's first large color resolve out of an MSAA surface (the HUD
+                    // is drawn afterwards on a plain surface, so it is never filtered).
+                    if (s_aaMode.load(std::memory_order_relaxed) && !depthSource && msaa >= 1 && w >= 640 && h >= 360 && s_aaFrame != s_frame)
+                    {
+                        s_aaFrame = s_frame;
+                        DLOG("[draw]   anti-aliasing the 3D scene (%ux%u)", w, h);
+                        AntiAlias(s_aaMode.load(std::memory_order_relaxed), slot->resource.Get(), slot->rtv, w, h, destFormat);
+                    }
                 }
             }
         }
@@ -3436,6 +3922,11 @@ namespace rt::gpu::detail
     {
         render::s_fps60 = on;
         LOGI("Video: 60 fps (interpolated) %s", on ? "on" : "off");
+    }
+    void RendererSetAntiAliasing(int mode)
+    {
+        render::s_aaMode = mode < 0 ? 0 : mode > 2 ? 2 : mode;
+        LOGI("Video: 3D scene anti-aliasing %s", render::s_aaMode == 2 ? "SMAA" : render::s_aaMode == 1 ? "FXAA" : "off");
     }
     void RendererSetAnisotropy(int level)
     {

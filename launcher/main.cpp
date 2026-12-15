@@ -787,6 +787,16 @@ namespace
                 changed = true;
             }
         }
+        {
+            const char* aaNames[] = { T("Desligado", "Off"), T("FXAA (mais leve)", "FXAA (lighter)"), T("SMAA (melhor qualidade)", "SMAA (best quality)") };
+            int item = std::clamp(g_settings.aa, 0, 2);
+            ImGui::SetNextItemWidth(320 * g_dpi);
+            if (ImGui::Combo(T("Anti-aliasing da cena 3D (a interface continua nítida)", "3D scene anti-aliasing (the HUD stays sharp)"), &item, aaNames, 3))
+            {
+                g_settings.aa = item;
+                changed = true;
+            }
+        }
         ImGui::Spacing();
         ImGui::PushFont(g_fontBold, 0.0f);
         ImGui::TextUnformatted(T("Áudio", "Audio"));

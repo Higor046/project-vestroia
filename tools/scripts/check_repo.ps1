@@ -20,7 +20,8 @@ try {
         if ($reason) { $bad += "  $f  ($reason)" }
     }
     # No e-mail addresses in our files (commits use the GitHub noreply address); noreply/example are fine.
-    $hits = git grep -I -n -o -E "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}" -- . 2>$null
+    # third_party/ is upstream code kept verbatim: its copyright notices (authors' addresses) must stay.
+    $hits = git grep -I -n -o -E "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}" -- . ':!third_party/' 2>$null
     foreach ($h in $hits) {
         if ($h -notmatch 'noreply|example\.(com|org)') { $bad += "  $h  (e-mail address)" }
     }

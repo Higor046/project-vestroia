@@ -512,6 +512,7 @@ namespace rt::gpu::detail
             s_scaler = settings.upscaler;
             s_sharpness = settings.sharpness;
             RendererSetAnisotropy(settings.anisotropy);
+            RendererSetAntiAliasing(settings.aa);
             RendererSetFps60(settings.fps60);
             s_showFps = settings.fpsCounter;
             if (ok && !postfx::Init(s_device.Get()))

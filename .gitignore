@@ -28,6 +28,10 @@
 *.dmp
 settings.ini
 
+# --- Google client ID and key of the project (docs/GOOGLE_DRIVE.md) ---
+google_client*
+client_secret*.json
+
 # --- player data ---
 /userdata/
 /userdata_*/

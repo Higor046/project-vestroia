@@ -637,6 +637,33 @@ launcher de lá (`launcher/relocate.cpp`):
   partidas automáticas).
 - As cumpridas antes desta versão não foram gravadas; só aparecem se o jogo as enviar de novo.
 
+## Saves no Google Drive (2026-12-16)
+Página "Nuvem" do launcher: login do Google, saves e conquistas no Drive do próprio jogador. Só o launcher muda; o
+`Bakugan.exe` não precisa ser recompilado. Cadastro do projeto no Google e regra de não ligar cobrança:
+`docs/GOOGLE_DRIVE.md`.
+- **Código:** `launcher/http.cpp` (HTTPS e JSON), `google_auth.cpp` (login no navegador com PKCE, retorno em
+  `127.0.0.1`; token cifrado pelo Windows em `%LOCALAPPDATA%\ProjectVestroia\google.dat`), `cloud_logic.h` (decisão,
+  função pura) e `cloud.cpp` (pacote, Drive, troca do save, cópias). `launcher/launcher.cmake` põe o ID e a chave no exe;
+  sem eles a página avisa que a versão não tem o recurso.
+- **No Drive:** pasta "Project Vestroia". Cada envio é um zip **novo**, nunca sobrescrito, com um código e os códigos dos
+  saves de onde veio (`appProperties`). Ficam os 10 últimos. As conquistas são uma lista por PC; o launcher soma todas e
+  fica com a data mais antiga.
+- **Decisão:** se um save descende do outro, vale o descendente. Se os dois mudaram, no primeiro login com saves
+  diferentes ou se o save do PC sumiu, o jogador escolhe. Antes de trocar, o save antigo vai para
+  `userdata\cloud\backup` (10 cópias, sem repetidas), que a página restaura.
+- **Quando:** ao abrir o launcher, no JOGAR (até 8 s; depois o jogo abre assim mesmo) e quando o jogo fecha. Para isso,
+  `--cloud-after-game <pid> <pasta>` fica esperando sem janela. Nunca troca o save com o jogo aberto.
+- **Log:** `userdata\cloud\log.txt`, sem token nem e-mail.
+- **Nomes e ícones das conquistas** num PC novo só aparecem depois de abrir o jogo uma vez, porque vêm do `default.xex`.
+- **Testes:** `python tools\scripts\test\cloud_test.py build\ProjectVestroia.exe <pasta vazia>` usa o launcher de verdade
+  contra `fake_drive.py`, com vários "PCs", quedas de rede e pacotes estragados. `cloud_logic_test.cpp` testa a decisão
+  com partidas sorteadas.
+- **Save válido:** começa com `BKN\0` e traz o próprio tamanho no byte 8 (big-endian). Conferido em 48 saves reais. Um
+  save cortado não é enviado.
+- **Verificado no Google de verdade (2026-12-16):** login, envio de uma cópia do save real e download numa segunda pasta,
+  com o mesmo SHA-256.
+- **Falta ver:** o que o Google mostra no login a uma conta que não é a do projeto.
+
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
 

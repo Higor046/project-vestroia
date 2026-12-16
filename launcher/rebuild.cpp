@@ -134,6 +134,24 @@ exit $code
             return Part::Engine;
         }
 
+        // CMakeLists.txt also builds the launcher: a change whose lines are all about it does not touch the game.
+        bool LauncherOnlyCMake(const fs::path& src, const std::string& from, const std::string& to)
+        {
+            std::string out;
+            if (update::Git(src, L"diff -U0 --no-color " + Widen(from) + L" " + Widen(to) + L" -- CMakeLists.txt", out, 30000) != 0)
+                return false;
+            bool any = false;
+            for (const std::string& line : update::SplitLines(out))
+            {
+                if ((line[0] != '+' && line[0] != '-') || StartsWith(line, "+++") || StartsWith(line, "---") || line.size() < 2)
+                    continue;
+                if (line.find("ProjectVestroia") == std::string::npos && line.find("launcher/") == std::string::npos)
+                    return false;
+                any = true;
+            }
+            return any;
+        }
+
         void Analyze(bool allowFetch)
         {
             Plan p;
@@ -164,7 +182,7 @@ exit $code
                 else
                 {
                     for (const std::string& path : update::SplitLines(out))
-                        switch (Classify(path))
+                        switch (path == "CMakeLists.txt" && LauncherOnlyCMake(src, p.from, p.to) ? Part::Other : Classify(path))
                         {
                         case Part::Code: p.code = true; break;
                         case Part::Shaders: p.shaders = true; break;

@@ -17,6 +17,7 @@ try {
         elseif ($f -match 'ppc_recomp\.|ppc_func_mapping|shader_cache\.cpp|d3d_trace_gen\.cpp|stubs\.gen\.cpp') { $reason = "generated from the game" }
         elseif ($f -match '\.xdbf$|(^|/)unlocked\.tsv$') { $reason = "achievements of the game / player data" }
         elseif ($f -match '(^|/)savegame') { $reason = "save file" }
+        elseif ($f -match '(^|/)(google_client[^/]*|client_secret[^/]*\.json|google\.dat)$') { $reason = "Google key or sign-in" }
         elseif ((Test-Path -LiteralPath $f) -and (Get-Item -LiteralPath $f).Length -gt 5MB) { $reason = "larger than 5 MB" }
         if ($reason) { $bad += "  $f  ($reason)" }
     }
@@ -26,6 +27,9 @@ try {
     foreach ($h in $hits) {
         if ($h -notmatch 'noreply|example\.(com|org)') { $bad += "  $h  (e-mail address)" }
     }
+    # Google keys, client IDs and tokens (docs/GOOGLE_DRIVE.md). The line itself is not printed.
+    $keys = git grep -I -l -E "GOCSPX-[A-Za-z0-9_-]{8,}|[0-9]{6,}-[a-z0-9]{16,}\.apps\.googleusercontent\.com|ya29\.[A-Za-z0-9_-]{20,}|1//0[A-Za-z0-9_-]{20,}" -- . 2>$null
+    foreach ($k in $keys) { $bad += "  $k  (Google key, ID or token)" }
     if ($bad) {
         "check_repo: FAILED - these files must not be published:"
         $bad

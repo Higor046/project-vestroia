@@ -32,6 +32,9 @@ Jogável e estável nos menus, Battle Arena e no início do modo história. Em t
    `Bakugan.exe` a partir da **sua** pasta `game\` (15–40 min na primeira vez).
 4. **Jogar.** O launcher se atualiza sozinho e recompila o jogo quando chega versão nova. As conquistas do
    jogo aparecem na tela, no menu de pausa (Esc) e no launcher, em seis idiomas.
+5. **Nuvem** (opcional, grátis) → entre com a sua conta Google para guardar saves e conquistas no **seu** Google
+   Drive. O launcher busca o save mais novo antes de abrir o jogo e envia quando você fecha. Ele só vê os arquivos
+   que ele mesmo criou no Drive.
 
 ## Compilar à mão
 ```
@@ -83,6 +86,7 @@ copy of the game; recompiled code and shaders are generated locally from your IS
   [launcher-latest](https://github.com/Higor046/project-vestroia/releases/tag/launcher-latest) release, put it in
   a permanent folder, **Install game** (pick the disk and your ISO), then **Build the game**: the launcher clones this source,
   installs the build tools once (winget) and compiles `Bakugan.exe` from your own game files.
+- Cloud (optional, free): sign in with Google in the launcher to keep saves and achievements in **your own** Google Drive.
 - Build by hand: Windows 10 1803+, VS 2022+ MSVC x64, LLVM `clang-cl`, CMake, Ninja, Python 3.12, Git;
   `tools\scripts\setup.ps1 -GameDir <folder with default.xex> [-InstallPrereqs]` (see `docs/PIPELINE.md`).
 - Status: playable and stable in menus, Battle Arena and early story mode; under testing.

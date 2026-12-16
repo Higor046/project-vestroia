@@ -3,14 +3,17 @@
 //   ProjectVestroia.exe                       the launcher
 //   ProjectVestroia.exe --extract-iso <iso> <dir>   extraction only (setup scripts), exit code 0/1
 //   ProjectVestroia.exe --report <out.txt> <description> [--saves]   builds the report zip, writes its path to out.txt
-//   ProjectVestroia.exe --page <home|achievements|install|options|report>   opens on that page
+//   ProjectVestroia.exe --page <home|achievements|cloud|install|options|report>   opens on that page
 //   ProjectVestroia.exe --install-iso <iso>   starts the install right away (launcher reopened in the chosen folder)
 //   ProjectVestroia.exe --moved-from <dir>    after the install was copied to this folder (relocate.h)
+// Saves in the player's Google Drive: launcher/cloud.cpp (and its --cloud-... command lines).
 // Updates: launcher/update.cpp checks GitHub at start and every 15 min (Options: check_updates).
 // Controllers (Xbox, DualShock 4, DualSense...) come through vestroia::pad (SDL3), read only while
 // the launcher window has the focus.
 #include "achievement_ui.h"
+#include "cloud.h"
 #include "gamepad.h"
+#include "google_auth.h"
 #include "pad_glyphs.h"
 #include "rebuild.h"
 #include "relocate.h"
@@ -35,6 +38,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <memory>
 #include <string>
 #include <thread>
@@ -191,6 +195,8 @@ namespace
         c[ImGuiCol_FrameBgHovered] = softHover;
         c[ImGuiCol_FrameBgActive] = pick(ImVec4(1.0f, 0.88f, 0.88f, 1), ImVec4(0.30f, 0.17f, 0.20f, 1));
         c[ImGuiCol_CheckboxSelectedBg] = c[ImGuiCol_FrameBg];
+        c[ImGuiCol_TableHeaderBg] = pick(ImVec4(0, 0, 0, 0.05f), ImVec4(1, 1, 1, 0.05f));
+        c[ImGuiCol_TableRowBgAlt] = pick(ImVec4(0, 0, 0, 0.025f), ImVec4(1, 1, 1, 0.025f));
         c[ImGuiCol_CheckMark] = pick(kRed, kRedText);
         c[ImGuiCol_SliderGrab] = kRed;
         c[ImGuiCol_SliderGrabActive] = pick(kRedActive, kRedHover);
@@ -275,14 +281,22 @@ namespace
     constexpr const char* kIcoDisk = "\uEDA2";
     constexpr const char* kIcoFolder = "\uE838";
     constexpr const char* kIcoStar = "\uE734";
+    constexpr const char* kIcoCloud = "\uE753";
+    constexpr const char* kIcoHistory = "\uE81C";
+    constexpr const char* kIcoPc = "\uE7F8";
 
     ImU32 Col(const ImVec4& c, float alpha = 1.0f) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, c.w * alpha)); }
 
     // Card with a thin border and an optional colored stripe on the left; grows with its content.
-    std::vector<ImVec4> g_cardAccents;
+    struct CardAccent
+    {
+        ImVec4 color, clip; // clip: visible part of the page
+    };
+    std::vector<CardAccent> g_cardAccents;
     void BeginCard(const char* id, ImVec4 accent = ImVec4(0, 0, 0, 0))
     {
         const ImVec4 frameBorder = ImGui::GetStyleColorVec4(ImGuiCol_Border);
+        const ImVec2 clipMin = ImGui::GetWindowDrawList()->GetClipRectMin(), clipMax = ImGui::GetWindowDrawList()->GetClipRectMax();
         ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
         ImGui::PushStyleColor(ImGuiCol_Border, kCardBorder);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12 * g_dpi);
@@ -290,19 +304,19 @@ namespace
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2((accent.w > 0 ? 24 : 20) * g_dpi, 16 * g_dpi));
         ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_Borders);
         ImGui::PushStyleColor(ImGuiCol_Border, frameBorder); // checkboxes, lists... inside keep their own border
-        g_cardAccents.push_back(accent);
+        g_cardAccents.push_back({ accent, ImVec4(clipMin.x, clipMin.y, clipMax.x, clipMax.y) });
     }
 
     void EndCard()
     {
-        ImVec4 accent = g_cardAccents.back();
+        const auto [accent, clip] = g_cardAccents.back();
         g_cardAccents.pop_back();
         if (accent.w > 0)
         {
             // Drawn in the card's own list (the parent's is hidden under the card), over the padding.
             ImVec2 a = ImGui::GetWindowPos(), b(a.x + 5 * g_dpi, a.y + ImGui::GetWindowHeight());
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->PushClipRect(a, b, false);
+            dl->PushClipRect(ImVec2(a.x, std::max(a.y, clip.y)), ImVec2(b.x, std::max(a.y, std::min(b.y, clip.w))), false);
             dl->AddRectFilled(a, b, Col(accent), 12 * g_dpi, ImDrawFlags_RoundTopLeft | ImDrawFlags_RoundBottomLeft);
             dl->PopClipRect();
         }
@@ -431,7 +445,7 @@ namespace
     }
 
     // ---- state ----
-    enum class Page { Home, Achievements, Install, Options, Report };
+    enum class Page { Home, Achievements, Cloud, Install, Options, Report };
     Page g_page = Page::Home;
     fs::path g_root;              // game root (empty: not installed)
     enum class Version { Missing, Checking, Ok, Mismatch };
@@ -465,7 +479,7 @@ namespace
         ShellExecuteW(g_hwnd, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
 
-    void Play()
+    void StartGame()
     {
         fs::path exe = ExeDir() / "Bakugan.exe";
         if (!rebuild::GamePresent())
@@ -481,12 +495,19 @@ namespace
         std::wstring cmd = L"\"" + exe.wstring() + L"\"";
         STARTUPINFOW si = { sizeof(si) };
         PROCESS_INFORMATION pi = {};
-        if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_root.c_str(), &si, &pi))
+        BOOL started;
+        {
+            cloud::SwapLock lock; // never while the save is being replaced
+            started = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_root.c_str(), &si, &pi);
+        }
+        if (!started)
         {
             g_message = T("Não foi possível abrir o jogo.", "Could not start the game.");
             g_messageError = true;
             return;
         }
+        if (cloud::Auto() && google::SignedIn())
+            cloud::StartHelper(g_root, pi.dwProcessId); // sends the save when the game closes
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         if (g_settings.closeOnPlay)
@@ -496,6 +517,30 @@ namespace
             g_message = T("Jogo aberto.", "Game started.");
             g_messageError = false;
         }
+    }
+
+    // PLAY: the newest save first, when the player keeps them in the Drive. TickCloud starts the game when the sync ends,
+    // after kPlayWaitMs at the latest.
+    constexpr uint64_t kPlayWaitMs = 8000;
+    uint64_t g_playUntil = 0;      // waiting to start the game (0 = no)
+    uint64_t g_playFrom = 0;       // cloud::Status::finished at the click
+    bool g_cloudLater = false;     // the player left the question for later: no more waiting for it until it is answered
+
+    void Play()
+    {
+        if (g_playUntil)
+            return;
+        bool sync = cloud::Auto() && google::SignedIn() && !g_root.empty() && rebuild::GamePresent() && !relocate::Running() && !g_cloudLater;
+        if (!sync)
+        {
+            StartGame();
+            return;
+        }
+        g_playFrom = cloud::Get().finished;
+        g_playUntil = GetTickCount64() + kPlayWaitMs;
+        g_page = Page::Home;
+        g_message.clear();
+        cloud::SyncAsync(g_root); // no-op if one is running: that one counts
     }
 
     // ---- controller -> ImGui (the Win32 backend's XInput path is compiled out) ----
@@ -591,6 +636,7 @@ namespace
     bool Installing() { return g_install && g_install->state == 1; }
     // Extracting the ISO or copying the install: no update, build or game start meanwhile.
     bool FilesBusy() { return Installing() || relocate::Running(); }
+    bool CloudBusy() { return g_playUntil || cloud::Get().working; } // short; the launcher must not restart meanwhile
     fs::path g_movedFrom; // --moved-from: folder the install was copied from
 
     // ---- updates ----
@@ -632,7 +678,7 @@ namespace
 
     void DoUpdate()
     {
-        if (FilesBusy())
+        if (FilesBusy() || CloudBusy())
             return;
         if (CanSelfUpdate())
         {
@@ -987,6 +1033,340 @@ namespace
     void MovedCard();
     bool CanPlay() { return (g_version == Version::Ok || g_version == Version::Mismatch) && g_gamePresent && !Building() && !FilesBusy(); }
 
+    // ---- saves in Google Drive (cloud.h) ----
+    std::string WhenText(int64_t time)
+    {
+        if (time <= 0)
+            return T("data desconhecida", "unknown date");
+        time_t t = time_t(time), today = ::time(nullptr);
+        tm a = {}, b = {};
+        localtime_s(&a, &t);
+        localtime_s(&b, &today);
+        char text[64];
+        if (a.tm_year == b.tm_year && a.tm_yday == b.tm_yday)
+            strftime(text, sizeof(text), T("hoje, %H:%M", "today, %H:%M"), &a);
+        else
+            strftime(text, sizeof(text), T("%d/%m/%Y, %H:%M", "%Y-%m-%d, %H:%M"), &a);
+        return text;
+    }
+
+    bool Question() { return cloud::Get().result == cloud::Result::Question && google::SignedIn(); }
+
+    std::vector<cloud::Backup> g_backups;
+    bool g_backupsStale = true;
+
+    void StartSync(const cloud::Choice& choice = {})
+    {
+        if (!g_root.empty() && google::SignedIn() && !relocate::Running())
+            cloud::SyncAsync(g_root, choice);
+    }
+
+    // Every frame: end of a sign-in or of a sync, and the game waiting for it.
+    void TickCloud()
+    {
+        static uint64_t seen = 0;
+        std::string error;
+        switch (google::LoginState(&error))
+        {
+        case google::Login::Done:
+            g_message = T("Conectado ao Google Drive.", "Connected to Google Drive.");
+            g_messageError = false;
+            g_cloudLater = false;
+            SetForegroundWindow(g_hwnd);
+            StartSync();
+            break;
+        case google::Login::Failed:
+            g_message = std::string(T("Não foi possível entrar com o Google: ", "Could not sign in with Google: ")) + error;
+            g_messageError = true;
+            SetForegroundWindow(g_hwnd);
+            break;
+        default:
+            break;
+        }
+        cloud::Status st = cloud::Get();
+        if (!st.working && st.finished != seen)
+        {
+            seen = st.finished;
+            g_backupsStale = true;
+            if (st.result != cloud::Result::Question)
+                g_cloudLater = false;
+            std::string text;
+            if (st.downloaded)
+                text = T("Save mais novo recebido do Google Drive.", "Newer save received from Google Drive.");
+            if (st.achievements > 0)
+                text += (text.empty() ? "" : " ") + std::to_string(st.achievements) +
+                        (st.achievements == 1 ? T(" conquista recebida de outro PC.", " achievement received from another PC.")
+                                              : T(" conquistas recebidas de outro PC.", " achievements received from another PC."));
+            if (!text.empty())
+                g_message = text, g_messageError = false;
+            if (st.result == cloud::Result::SignedOut && !google::SignedIn())
+            {
+                g_message = T("O Google desconectou este PC. Entre de novo em \"Nuvem\" para continuar guardando seus saves no Drive.",
+                              "Google disconnected this PC. Sign in again in \"Cloud\" to go on keeping your saves in the Drive.");
+                g_messageError = true;
+            }
+        }
+        if (!g_playUntil)
+            return;
+        if (!st.working && st.finished != g_playFrom)
+        {
+            g_playUntil = 0;
+            if (st.result == cloud::Result::Question)
+                g_page = Page::Home; // the card asks; PLAY again after answering
+            else
+                StartGame();
+        }
+        else if (GetTickCount64() >= g_playUntil)
+        {
+            g_playUntil = 0;
+            cloud::Cancel();
+            StartGame();
+        }
+    }
+
+    // Two different saves: the player picks one. On Home and on the cloud page.
+    void QuestionCard()
+    {
+        if (!Question())
+            return;
+        cloud::Status st = cloud::Get();
+        if (g_cloudLater)
+        {
+            BeginCard("later", kAmber);
+            CardTitle(kIcoWarning, T("Falta escolher qual save usar", "You still have to choose a save"), kAmber);
+            Paragraph(T("Até lá o jogo usa o save deste PC, e nada é enviado para o Google Drive.",
+                        "Until then the game uses the save on this PC, and nothing is sent to Google Drive."), kMuted);
+            if (Button(T("Escolher agora", "Choose now"), ImVec2(220 * g_dpi, 0)))
+                g_cloudLater = false;
+            EndCard();
+            return;
+        }
+        BeginCard("question", kAmber);
+        const bool missing = st.why == cloud::Why::LocalMissing;
+        bool local = false;
+        int64_t newest = 0;
+        int newestCount = 0;
+        for (const cloud::Version& v : st.versions)
+            local |= v.local, newest = std::max(newest, v.time);
+        for (const cloud::Version& v : st.versions)
+            newestCount += v.time == newest;
+        if (newestCount > 1)
+            newest = -1; // a tie: none is marked
+        CardTitle(kIcoCloud, local ? T("Qual save você quer usar?", "Which save do you want to use?")
+                                   : T("O save deste PC sumiu ou está danificado", "The save on this PC is gone or damaged"), kAmber);
+        Paragraph(!local || missing ? T("O Google Drive tem um save seu. Você pode trazer ele de volta.", "Google Drive has a save of yours. You can bring it back.")
+                  : st.why == cloud::Why::FirstTime
+                      ? T("Este PC e o seu Google Drive têm saves diferentes. Escolha com qual continuar.", "This PC and your Google Drive have different saves. Choose which one to go on with.")
+                      : T("Você jogou em dois PCs sem sincronizar entre eles. Escolha com qual save continuar.",
+                          "You played on two PCs without syncing in between. Choose which save to go on with."),
+                  kMuted);
+        ImGui::Spacing();
+        const bool busy = st.working;
+        int n = int(st.versions.size());
+        if (n && ImGui::BeginTable("versions", std::min(n, 3), ImGuiTableFlags_SizingStretchSame))
+        {
+            for (int i = 0; i < n; i++)
+            {
+                const cloud::Version& v = st.versions[i];
+                ImGui::TableNextColumn();
+                ImGui::PushID(i);
+                ImGui::Dummy(ImVec2(0, 0)); // the table would align the text of this column with the button of the previous one
+                StatusRow(v.local ? kIcoPc : kIcoCloud, v.time == newest && n > 1 ? kOk : kMuted, v.local ? T("Neste PC", "On this PC") : T("No Google Drive", "In Google Drive"),
+                          WhenText(v.time) + (v.time == newest && n > 1 ? T(" (mais novo)", " (newest)") : "") + (v.local ? std::string(T("\nO que está neste computador", "\nThe one on this computer")) : std::string(T("\nEnviado por ", "\nSent by ")) + v.pc));
+                if (Button(local ? T("Usar este", "Use this one") : T("Trazer de volta", "Bring it back"), ImVec2(200 * g_dpi, 42 * g_dpi), true, !busy))
+                {
+                    cloud::Choice c;
+                    c.made = true, c.local = v.local, c.rev = v.rev;
+                    for (const cloud::Version& o : st.versions)
+                        if (!o.local)
+                            c.shown.push_back(o.rev);
+                    if (GameRunning())
+                        g_message = T("Feche o jogo antes de escolher o save.", "Close the game before choosing the save."), g_messageError = true;
+                    else
+                        StartSync(c);
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        ImGui::Spacing();
+        if (local)
+            Paragraph(T("O que você não escolher fica guardado em Nuvem > Cópias neste PC. As conquistas dos dois são mantidas.",
+                        "The one you do not choose is kept in Cloud > Copies on this PC. The achievements of both are kept."), kMuted);
+        if (Button(T("Decidir depois", "Decide later"), ImVec2(200 * g_dpi, 0), false, !busy))
+            g_cloudLater = true;
+        EndCard();
+    }
+
+    // One line about the cloud: icon color, title, detail.
+    void CloudState(ImVec4& color, std::string& title, std::string& detail)
+    {
+        cloud::Status st = cloud::Get();
+        static int64_t last = 0;
+        static uint64_t at = 0, seen = ~0ull;
+        if (seen != st.finished || GetTickCount64() - at > 3000) // the helper of the last game writes it too
+            last = cloud::LastSync(g_root.empty() ? InstallRoot() : g_root), at = GetTickCount64(), seen = st.finished;
+        std::string when = last ? std::string(T("Última sincronização: ", "Last sync: ")) + WhenText(last) : std::string(T("Ainda não sincronizado.", "Not synced yet."));
+        color = kOk, title = T("Saves e conquistas no Google Drive", "Saves and achievements in Google Drive"), detail = when;
+        if (st.working)
+            color = kMuted, title = T("Sincronizando com o Google Drive...", "Syncing with Google Drive...");
+        else if (g_root.empty())
+            color = kMuted, detail = T("A sincronização começa depois de instalar o jogo.", "Syncing starts once the game is installed.");
+        else
+            switch (st.result)
+            {
+            case cloud::Result::Question: color = kAmber, title = T("Google Drive: falta escolher o save", "Google Drive: a save has to be chosen"); break;
+            case cloud::Result::Offline: color = kMuted, title = T("Google Drive: sem conexão agora", "Google Drive: no connection right now"), detail = T("O save será enviado depois. ", "The save will be sent later. ") + when; break;
+            case cloud::Result::GameRunning: color = kMuted, title = T("Google Drive: espera o jogo fechar", "Google Drive: waiting for the game to close"); break;
+            case cloud::Result::Failed: color = kRedText, title = T("Google Drive: não foi possível sincronizar", "Google Drive: could not sync"), detail = st.error; break;
+            default:
+                if (!last)
+                    color = kMuted;
+            }
+    }
+
+    void PageCloud()
+    {
+        const ImVec2 wide(280 * g_dpi, 48 * g_dpi);
+        if (!google::Available())
+        {
+            BeginCard("none", kAmber);
+            CardTitle(kIcoCloud, T("Esta versão do launcher não tem o login do Google", "This launcher was built without the Google sign-in"), kAmber);
+            Paragraph(T("Use o launcher baixado do GitHub para guardar os saves no seu Google Drive.", "Use the launcher downloaded from GitHub to keep your saves in your Google Drive."), kMuted);
+            EndCard();
+            return;
+        }
+        static bool waiting = false;
+        if (!google::SignedIn())
+        {
+            BeginCard("login", kRed);
+            CardTitle(kIcoCloud, T("Guarde seus saves no seu Google Drive", "Keep your saves in your Google Drive"), kRedText);
+            Paragraph(T("Seu progresso e suas conquistas vão para uma pasta no seu Google Drive e voltam em qualquer PC em que você entrar. É grátis.",
+                        "Your progress and achievements go to a folder in your Google Drive and come back on any PC where you sign in. It is free."));
+            for (const char* line : { T("Busca o save mais novo antes de abrir o jogo e envia quando você fecha.", "Gets the newest save before the game starts and sends it when you close the game."),
+                                      T("O launcher só vê os arquivos que ele mesmo criou no Drive, e nada mais.", "The launcher only sees the files it created in the Drive, nothing else."),
+                                      T("O save antigo nunca é apagado sem deixar uma cópia.", "An old save is never replaced without keeping a copy.") })
+            {
+                ImGui::Bullet();
+                ImGui::SameLine();
+                Paragraph(line, kMuted);
+            }
+            ImGui::Spacing();
+            google::Login login = google::LoginNow();
+            if (login == google::Login::Waiting)
+            {
+                ImGui::TextColored(kAmber, "%s", T("Continue no navegador: entre na sua conta e permita o acesso.", "Go on in the browser: sign in and allow the access."));
+                if (Button(T("Cancelar", "Cancel"), ImVec2(180 * g_dpi, 0)))
+                    google::CancelLogin();
+            }
+            else if (Button(WithIcon(kIcoCloud, T("Entrar com o Google", "Sign in with Google")).c_str(), wide, true))
+            {
+                g_message.clear();
+                google::LoginAsync();
+            }
+            EndCard();
+            waiting = true;
+        }
+        else
+        {
+            if (waiting)
+                waiting = false, g_backupsStale = true;
+            QuestionCard();
+            cloud::Status st = cloud::Get();
+            ImVec4 color;
+            std::string title, detail, account = google::Account();
+            CloudState(color, title, detail);
+            BeginCard("cloud", color);
+            StatusRow(kIcoCloud, color, title, detail + (account.empty() ? "" : std::string("\n") + T("Conta: ", "Account: ") + account));
+            ImGui::Spacing();
+            if (Button(WithIcon(kIcoSync, T("Sincronizar agora", "Sync now")).c_str(), wide, true, !st.working && !g_root.empty() && !relocate::Running()))
+                StartSync();
+            ImGui::SameLine(0, 24 * g_dpi);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (wide.y - ImGui::GetFrameHeight()) / 2);
+            bool automatic = cloud::Auto();
+            if (ImGui::Checkbox(T("Sincronizar sozinho", "Sync by itself"), &automatic))
+                cloud::SetAuto(automatic);
+            Paragraph(automatic ? T("Ao abrir o launcher, antes de jogar e quando o jogo fecha.", "When the launcher opens, before playing and when the game closes.")
+                                : T("Desligado: o save só vai e volta quando você clica em \"Sincronizar agora\".", "Off: the save only travels when you press \"Sync now\"."), kMuted);
+            EndCard();
+        }
+        // Copies made before a save was replaced.
+        static fs::path loadedFrom;
+        if (g_backupsStale || loadedFrom != g_root)
+        {
+            g_backupsStale = false;
+            loadedFrom = g_root;
+            g_backups = g_root.empty() ? std::vector<cloud::Backup>() : cloud::Backups(g_root);
+        }
+        if (!g_backups.empty())
+        {
+            BeginCard("copies");
+            CardTitle(kIcoHistory, T("Cópias neste PC", "Copies on this PC"), kRedText);
+            Paragraph(T("Feitas antes de trocar o save. Restaurar também guarda o save atual aqui.", "Made before a save was replaced. Restoring keeps the current save here too."), kMuted);
+            if (ImGui::BeginTable("copies", 4, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
+            {
+                ImGui::TableSetupColumn(T("Save de", "Save from"), 0, 2.2f);
+                ImGui::TableSetupColumn("PC", 0, 2.2f);
+                ImGui::TableSetupColumn(T("Guardado em", "Kept on"), 0, 2.2f);
+                ImGui::TableSetupColumn("##do", 0, 1.6f);
+                ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+                ImGui::TableHeadersRow();
+                ImGui::PopItemFlag();
+                for (size_t i = 0; i < g_backups.size(); i++)
+                {
+                    const cloud::Backup b = g_backups[i];
+                    ImGui::PushID(int(i));
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted(WhenText(b.time).c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextColored(kMuted, "%s", b.pc.empty() ? "?" : b.pc.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextColored(kMuted, "%s", WhenText(b.saved).c_str());
+                    ImGui::TableNextColumn();
+                    if (Button(T("Restaurar", "Restore"), ImVec2(-1, 0), false, !CloudBusy() && b.time > 0))
+                    {
+                        std::string error;
+                        if (cloud::Restore(g_root, b.file, error))
+                        {
+                            g_message = std::string(T("Save restaurado: ", "Save restored: ")) + WhenText(b.time) + ".";
+                            g_messageError = false;
+                            if (cloud::Auto())
+                                StartSync();
+                        }
+                        else
+                            g_message = std::string(T("Não foi possível restaurar: ", "Could not restore: ")) + error, g_messageError = true;
+                        g_backupsStale = true;
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+            EndCard();
+        }
+        if (google::SignedIn())
+        {
+            BeginCard("account");
+            CardTitle(nullptr, T("Conta", "Account"));
+            if (Button(T("Sair neste PC", "Sign out on this PC"), ImVec2(220 * g_dpi, 0), false, !CloudBusy()))
+            {
+                google::SignOut();
+                g_cloudLater = false;
+                g_message = T("Você saiu. Os saves continuam neste PC e no seu Google Drive.", "Signed out. The saves stay on this PC and in your Google Drive.");
+                g_messageError = false;
+            }
+            ImGui::SameLine(0, 12 * g_dpi);
+            if (Button(T("Permissões na conta Google", "Permissions in the Google account"), ImVec2(300 * g_dpi, 0)))
+                ShellExecuteW(g_hwnd, L"open", Widen(google::PermissionsUrl()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            Paragraph(T("Sair vale só para este PC. Tirar a permissão na conta Google desconecta todos os seus PCs.",
+                        "Signing out only affects this PC. Removing the permission in the Google account disconnects all your PCs."), kMuted);
+            EndCard();
+        }
+    }
+
     // Home: game files, compiled game and controller at a glance.
     void StatusCard()
     {
@@ -1023,6 +1403,16 @@ namespace
             StatusRow(kIcoBuild, kAmber, T("Atualização do jogo pendente", "Game update pending"), version);
         else
             StatusRow(kIcoBuild, kOk, T("Jogo compilado e em dia", "Game compiled and up to date"), version);
+        if (google::Available() && google::SignedIn())
+        {
+            ImVec4 color;
+            std::string title, detail;
+            CloudState(color, title, detail);
+            StatusRow(kIcoCloud, color, title, detail);
+        }
+        else if (google::Available())
+            StatusRow(kIcoCloud, kMuted, T("Saves só neste PC", "Saves only on this PC"),
+                      T("Entre com o Google em \"Nuvem\" para ter seus saves e conquistas em qualquer PC.", "Sign in with Google in \"Cloud\" to have your saves and achievements on any PC."));
         std::string pads = pad::Describe();
         if (g_padConnected && !pads.empty())
             StatusRow(kIcoPad, kOk, T("Controle conectado", "Controller connected"), pads);
@@ -1068,6 +1458,7 @@ namespace
 
     void PageHome()
     {
+        QuestionCard();
         MovedCard();
         UpdateBanner();
         if (InTempFolder(ExeDir()))
@@ -1211,7 +1602,7 @@ namespace
         bool taken = !g_chosen.empty() && relocate::HasInstall(g_chosen);
         if (taken)
             Paragraph(T("Essa pasta já tem uma instalação do jogo. Escolha outra.", "That folder already has an install of the game. Choose another one."), kRedText);
-        bool can = !g_chosen.empty() && !taken && !FilesBusy() && !Building() && !UpdateInProgress();
+        bool can = !g_chosen.empty() && !taken && !FilesBusy() && !Building() && !UpdateInProgress() && !CloudBusy();
         if (Button(WithIcon(kIcoDisk, T("Copiar para lá", "Copy there")).c_str(), ImVec2(260 * g_dpi, 48 * g_dpi), true, can))
         {
             std::string error;
@@ -1735,7 +2126,7 @@ namespace
             // Logo sized to leave room for the pages and the bottom block.
             // The logo has a white background: it sits on a white rounded panel.
             float pad = 10 * g_dpi;
-            float room = ImGui::GetContentRegionAvail().y - bottom - 5 * itemH - 44 * g_dpi - 2 * pad;
+            float room = ImGui::GetContentRegionAvail().y - bottom - 6 * itemH - 44 * g_dpi - 2 * pad;
             float h = std::clamp(room, 90 * g_dpi, (inner - 2 * pad) * g_logoSize.y / g_logoSize.x);
             float w = h * g_logoSize.x / g_logoSize.y;
             ImVec2 p = ImGui::GetCursorScreenPos();
@@ -1760,6 +2151,7 @@ namespace
         };
         page(kIcoHome, T("Início", "Home"), Page::Home);
         page(kIcoStar, T("Conquistas", "Achievements"), Page::Achievements);
+        page(kIcoCloud, T("Nuvem", "Cloud"), Page::Cloud);
         page(kIcoInstall, installed ? T("Reinstalar jogo", "Reinstall game") : T("Instalar jogo", "Install game"), Page::Install);
         page(kIcoSettings, T("Opções", "Options"), Page::Options);
         page(kIcoBug, T("Relatar problema", "Report a problem"), Page::Report);
@@ -1843,13 +2235,22 @@ namespace
             float bh = 56 * g_dpi;
             ImGui::SetCursorPosY((height - bh) / 2);
             ImGui::PushFont(g_fontBold, 24.0f);
-            if (Button(WithIcon(kIcoPlay, T("JOGAR", "PLAY")).c_str(), ImVec2(240 * g_dpi, bh), true, CanPlay()))
+            if (g_playUntil)
+            {
+                // Same place as PLAY: the second click of a double click must not skip the sync.
+                bool ready = GetTickCount64() + kPlayWaitMs >= g_playUntil + 1500;
+                if (Button(T("JOGAR SEM ESPERAR", "PLAY WITHOUT WAITING"), ImVec2(300 * g_dpi, bh), true, ready) && ready)
+                    g_playUntil = 1; // TickCloud: time is up
+            }
+            else if (Button(WithIcon(kIcoPlay, T("JOGAR", "PLAY")).c_str(), ImVec2(240 * g_dpi, bh), true, CanPlay()))
                 Play();
             ImGui::PopFont();
             ImGui::SameLine(0, 22 * g_dpi);
             const char* line1;
             ImVec4 color = kMuted;
-            if (Building())
+            if (g_playUntil)
+                line1 = T("Buscando o save no Google Drive...", "Getting the save from Google Drive..."), color = kAmber;
+            else if (Building())
                 line1 = T("Recompilando o jogo...", "Building the game..."), color = kAmber;
             else if (g_version == Version::Missing)
                 line1 = T("Instale o jogo para jogar", "Install the game to play");
@@ -1916,6 +2317,9 @@ namespace
         case Page::Achievements:
             PageHeader(T("Conquistas", "Achievements"), T("Os objetivos do jogo que você já cumpriu e os que faltam.", "The goals of the game you have met and the ones still missing."));
             break;
+        case Page::Cloud:
+            PageHeader(T("Nuvem", "Cloud"), T("Seus saves e conquistas no seu Google Drive.", "Your saves and achievements in your Google Drive."));
+            break;
         case Page::Install:
             PageHeader(installed ? T("Reinstalar o jogo", "Reinstall the game") : T("Instalar o jogo", "Install the game"),
                        T("A partir da sua própria cópia do jogo (ISO, versão americana).", "From your own copy of the game (ISO, USA version)."));
@@ -1945,6 +2349,7 @@ namespace
         {
         case Page::Home: PageHome(); break;
         case Page::Achievements: PageAchievements(); break;
+        case Page::Cloud: PageCloud(); break;
         case Page::Install: PageInstall(); break;
         case Page::Options: PageOptions(); break;
         case Page::Report: PageReport(); break;
@@ -2026,6 +2431,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         }
         return r.error.empty() ? 0 : 1;
     }
+    if (int code = 0; cloud::CommandLine(argc, argv, code)) // helper after the game, tests
+        return code;
     // After a self-update: wait for the old launcher, delete its .old file; never auto-install the same
     // commit twice (if the downloaded exe were not that commit, this would loop).
     g_autoUpdateSkipped = update::Startup(argc, argv);
@@ -2119,17 +2526,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     CheckInstall();
     if (g_root.empty())
         g_page = Page::Install;
-    // --page <home|achievements|install|options|report>: open on a given page (screenshots/tests).
+    // --page <home|achievements|cloud|install|options|report>: open on a given page (screenshots/tests).
     for (int i = 1; i + 1 < argc; ++i)
         if (std::wstring(argv[i]) == L"--page")
         {
             std::wstring p = argv[i + 1];
-            g_page = p == L"achievements" ? Page::Achievements : p == L"install" ? Page::Install : p == L"options" ? Page::Options : p == L"report" ? Page::Report : Page::Home;
+            g_page = p == L"achievements" ? Page::Achievements : p == L"cloud" ? Page::Cloud : p == L"install" ? Page::Install : p == L"options" ? Page::Options : p == L"report" ? Page::Report : Page::Home;
         }
         else if (std::wstring(argv[i]) == L"--moved-from")
             g_movedFrom = argv[i + 1], g_page = Page::Home;
         else if (std::wstring(argv[i]) == L"--install-iso")
             StartInstall(argv[i + 1]), g_page = Page::Install;
+    if (cloud::Auto())
+        StartSync();
 
     bool done = false;
     while (!done)
@@ -2155,7 +2564,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         if (update::Get().state == update::State::Installed)
         {
             static bool restarted = false;
-            if (!restarted)
+            if (!restarted && !CloudBusy())
             {
                 restarted = true;
                 if (update::Restart())
@@ -2170,6 +2579,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         TickTheme(g_themeChanged);
         g_themeChanged = false;
         TickMove();
+        TickCloud();
         TickPlan();
         if (g_settings.checkUpdates)
         {
@@ -2189,11 +2599,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             }
             // Automatic install: source checkout (pull + build) or package (download the new launcher).
             bool wantAuto = g_settings.autoUpdate && u.state == update::State::Available && u.remote != g_autoUpdateSkipped &&
-                            (!update::RepoRoot().empty() || !u.sha256.empty()) && !Building() && !FilesBusy();
+                            (!update::RepoRoot().empty() || !u.sha256.empty()) && !Building() && !FilesBusy() && !CloudBusy();
             // The launcher updated itself: rebuild the game for that commit (after the launcher is current).
             bool wantRebuild = g_settings.autoUpdate && !wantAuto && u.state != update::State::Available && u.state != update::State::Installing &&
                                u.state != update::State::Installed && GameOutdated() && PlanSettled() && BuildCommit() != g_rebuildSkipped &&
-                               !Building() && !FilesBusy();
+                               !Building() && !FilesBusy() && !CloudBusy();
             static uint64_t lastGameCheck = 0;
             static bool gameRunning = false;
             if ((wantAuto || wantRebuild) && GetTickCount64() - lastGameCheck > 2000)
@@ -2266,6 +2676,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         g_install->progress.cancel = true;
         while (g_install->state == 1)
             Sleep(20);
+    }
+    if (cloud::Get().working) // a save being replaced is finished first
+    {
+        ShowWindow(g_hwnd, SW_HIDE);
+        cloud::Cancel();
+        for (int i = 0; i < 100 && cloud::Get().working; i++)
+            Sleep(50);
     }
     if (relocate::Running()) // stops and removes the partial copy
     {

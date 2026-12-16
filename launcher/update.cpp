@@ -1,9 +1,9 @@
 // Update check (see update.h).
 #include "update.h"
+#include "http.h"
 #include "vestroia.h"
 
 #include <windows.h>
-#include <winhttp.h>
 
 #include <atomic>
 #include <cstring>
@@ -134,37 +134,16 @@ namespace vestroia::update
         }
 
         // HTTPS GET (redirects followed: GitHub release downloads go to another host). Returns the HTTP
-        // status (0 = no connection); stops reading after maxBytes.
-        DWORD HttpsGet(const std::wstring& host, const std::wstring& path, std::string& body, size_t maxBytes, DWORD timeoutMs = 15000)
+        // status (0 = no connection, or it broke in the middle).
+        int HttpsGet(const std::wstring& host, const std::wstring& path, std::string& body, size_t maxBytes, DWORD timeoutMs = 15000)
         {
-            body.clear();
-            DWORD status = 0, size = sizeof(status);
-            HINTERNET session = WinHttpOpen(L"ProjectVestroia-launcher", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                            WINHTTP_NO_PROXY_BYPASS, 0);
-            if (!session)
-                return 0;
-            WinHttpSetTimeouts(session, int(timeoutMs), int(timeoutMs), int(timeoutMs), int(timeoutMs));
-            HINTERNET connect = WinHttpConnect(session, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
-            HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                                             WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
-                                        : nullptr;
-            if (request && WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-                WinHttpReceiveResponse(request, nullptr) &&
-                WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size,
-                                    WINHTTP_NO_HEADER_INDEX) &&
-                status == 200)
-            {
-                std::vector<char> buf(64 * 1024);
-                DWORD n = 0;
-                while (body.size() < maxBytes && WinHttpReadData(request, buf.data(), DWORD(buf.size()), &n) && n)
-                    body.append(buf.data(), n);
-            }
-            if (request)
-                WinHttpCloseHandle(request);
-            if (connect)
-                WinHttpCloseHandle(connect);
-            WinHttpCloseHandle(session);
-            return status;
+            http::Request q;
+            q.url = "https://" + Narrow(host + path);
+            q.maxBytes = maxBytes;
+            q.timeoutMs = timeoutMs;
+            http::Response r = http::Send(q);
+            body = std::move(r.body);
+            return r.status == 200 && !r.complete ? 0 : r.status;
         }
 
         std::wstring RepoPath() // "/Higor046/project-vestroia"
@@ -178,7 +157,7 @@ namespace vestroia::update
         bool ReleaseVersion(std::string& commit, std::string& sha256, std::string& error)
         {
             std::string body;
-            DWORD status = HttpsGet(L"github.com", RepoPath() + L"/releases/download/" + kReleaseTag + L"/version.txt", body, 4096);
+            int status = HttpsGet(L"github.com", RepoPath() + L"/releases/download/" + kReleaseTag + L"/version.txt", body, 4096);
             if (status != 200)
             {
                 error = status ? "version.txt: HTTP " + std::to_string(status) : std::string("GitHub not reachable");
@@ -219,7 +198,7 @@ namespace vestroia::update
         void RunInstall(std::string expectedSha)
         {
             std::string body;
-            DWORD status = HttpsGet(L"github.com", RepoPath() + L"/releases/download/" + kReleaseTag + L"/ProjectVestroia.exe", body,
+            int status = HttpsGet(L"github.com", RepoPath() + L"/releases/download/" + kReleaseTag + L"/ProjectVestroia.exe", body,
                                     64u << 20, 60000);
             if (status != 200)
                 return SetFailed(status ? "download: HTTP " + std::to_string(status) : std::string("download failed"));

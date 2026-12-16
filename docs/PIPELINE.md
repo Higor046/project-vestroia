@@ -664,6 +664,32 @@ Página "Nuvem" do launcher: login do Google, saves e conquistas no Drive do pr�
   com o mesmo SHA-256.
 - **Falta ver:** o que o Google mostra no login a uma conta que não é a do projeto.
 
+## Português no lugar do sueco (2026-12-16)
+Na tela de idioma do jogo, "Svenska" virou "Português" (com a bandeira do Brasil). Vozes em inglês; os outros seis idiomas
+ficam como eram. **Os arquivos do jogador nunca são alterados:** as trocas são feitas na memória, na leitura. É preciso
+recompilar o `Bakugan.exe` (o launcher faz isso sozinho).
+- **Arquivos** (`runtime/kernel/translation.cpp`, chamado por `file.cpp`): o índice `d00.bin` volta com as entradas do
+  sueco apontando para depois do fim do `d00.arc` (`kExtraBase`), e as leituras de lá são respondidas da memória. Vozes,
+  vídeo e imagens sem palavras apontam para o inglês. Se algo não for como o esperado, o sueco (ou o inglês, numa imagem)
+  fica como era.
+- **Textos:** `config/lang/pt-BR.txt`, 1.813 linhas `seção.número<tab>texto`, embutidas no exe. Só tem o nosso português;
+  o que não está nele aparece em inglês, lido do jogo do próprio jogador. Teste sem recompilar: `BAKUGAN_LANG_FILE=<arquivo>`.
+- **Palavras nas imagens** (`translation_words.cpp` e a lista `translation_words.inc`, 17 arquivos): cada palavra é escrita
+  de novo na hora, com a fonte do jogo e as cores, borda e brilho medidos na palavra que estava lá. As palavras grandes da
+  batalha usam letras tiradas delas mesmas (`LoadBattle`). Nenhuma imagem do jogo está no repositório.
+- **Letras sem serrilhado:** a imagem também é feita em 2x (`runtime/gpu/sharp_words.cpp`), e o renderizador a usa no
+  lugar da original, achada pelo hash do conteúdo. Funciona junto com os ícones de PlayStation.
+- **"TURNO P1":** o jogo junta nome + final da frase (`sub_82224730`); o gancho em `runtime/hooks/game_language.cpp` inverte a
+  ordem só para esse texto, que termina com um espaço. Ali também está o idioma já marcado na tela de idioma
+  (`[game] text_language`; na primeira vez, o do Windows).
+- **Escolhas:** termos do jogo em inglês (G-Power, "a Gate Card", "a Ability Card", Stand, atributos, cartas, tipos de
+  batalha); torneios traduzidos; falas informais, regras e descrições neutras.
+- **Tempo:** ~1,2 s para as 53 palavras de `game.dat`, uma vez por sessão, durante o carregamento.
+- **Testes:** menus, loja, cidade, perfil e partidas contra a CPU em português, ícones de Xbox e PlayStation, inglês sem
+  mudança; 675 arquivos cortados ou danificados sob ASan sem falha. **Falta ver em jogo:** nome do jogador, torneio, placas
+  de equipe, VITÓRIA/DERROTA/FIM DE JOGO, MORTE SÚBITA e as instruções de Shooting e Timing Battle.
+- **Legendas:** o jogo não tem em nenhum idioma. Fazer exigiria transcrever ~1.140 falas em inglês.
+
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
 
@@ -792,24 +818,7 @@ Só começar depois que o jogo estiver estável e jogável do início ao fim. Or
    - Procurar menu de debug escondido (strings tipo "debug"/"test" no xex; jogos da época costumam ter).
    - Proteções: aviso ao ativar, opção de não salvar o progresso enquanto houver cheat ativo e backup
      automático do save antes do primeiro uso.
-8. **Tradução para português (PT-BR): menus, textos e legendas**
-   - Levantamento: quais idiomas o jogo já tem (tela "Language Settings"; `XGetLanguage` nos imports),
-     onde ficam os textos (provavelmente dentro dos `.past`) e em que codificação; se as legendas dos
-     vídeos são texto do jogo ou estão gravadas na imagem do vídeo.
-   - Abordagem (sem reempacotar os `.past`): o runtime intercepta a leitura do arquivo de textos (ou a
-     função que busca a string por ID) e devolve a versão PT-BR de um arquivo nosso
-     (`config/lang/pt-BR.*`, editável). Fica como idioma extra na nossa aba de opções (ou injetado na
-     tela de idioma do jogo); escolher PT-BR usa por baixo o idioma base mais próximo para o resto.
-   - Fonte: conferir se tem os acentos do português (á à â ã é ê í ó ô õ ú ç). Faltando glifos (ã/õ
-     são os mais prováveis, se o jogo só tiver EN/ES/FR): acrescentar ao atlas da fonte desenhando no
-     mesmo estilo, ou substituir na hora do desenho.
-   - Espaço: PT costuma ficar ~20–30% mais longo que EN — revisar caixas que estouram (abreviar ou
-     reduzir a escala do texto nessas telas).
-   - Legendas gravadas no vídeo (se houver): desenhar legenda PT-BR por cima com tempos próprios.
-   - Tradução: extrair todas as strings para uma planilha/arquivo (ID, original, PT-BR, observação);
-     manter nomes próprios do anime (Bakugan, Gate Card, Ability Card, nomes dos personagens) conforme
-     a versão brasileira; revisão jogando tela a tela.
-   - Os textos do nosso menu de PC (item 5) e das trapaças (item 7) já nascem em PT-BR e EN.
+8. **Tradução para português (PT-BR)** — *feita em 2026-12-16, menos as legendas (ver "Português no lugar do sueco").*
 9. **DLSS / FSR 2-3 (pesquisa, bônus)** — exigem vetores de movimento por pixel, que o jogo não gera.
    Possível porque temos o código: achar as matrizes de câmera (atual e anterior) nas funções
    recompiladas e gerar motion vectors a partir do depth buffer. Fazer por último.

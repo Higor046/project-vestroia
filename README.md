@@ -35,6 +35,8 @@ Jogável e estável nos menus, Battle Arena e no início do modo história. Em t
 5. **Nuvem** (opcional, grátis) → entre com a sua conta Google para guardar saves e conquistas no **seu** Google
    Drive. O launcher busca o save mais novo antes de abrir o jogo e envia quando você fecha. Ele só vê os arquivos
    que ele mesmo criou no Drive.
+6. **Português** → o jogo tem menus, textos e falas escritas em português do Brasil, no lugar do sueco na tela de
+   idioma. As vozes continuam em inglês, e os seus arquivos do jogo não são alterados.
 
 ## Compilar à mão
 ```
@@ -50,7 +52,7 @@ O `setup.ps1` aplica `patches\*.patch`, baixa o FFmpeg, compila os recompiladore
 |---|---|
 | `app/` | executável: inicialização, primeira execução (extração da ISO), relatório de crash |
 | `runtime/` | kernel/XAM, memória do guest, áudio, renderizador D3D12 nativo |
-| `config/` | configuração do XenonRecomp (endereços, switch tables) — sem código do jogo |
+| `config/` | configuração do XenonRecomp (endereços, switch tables) e tradução (`lang/`) — sem código do jogo |
 | `patches/` | modificações locais do XenonRecomp e XenosRecomp |
 | `tools/scripts/` | análise, testes automatizados, empacotamento, `check_repo.ps1` |
 | `docs/` | pipeline e notas técnicas; `docs/player/` = textos para os jogadores |

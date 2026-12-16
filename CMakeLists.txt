@@ -176,20 +176,21 @@ target_compile_options(XenosRecompCore PRIVATE /FI${XENOS_DIR}/XenosRecomp/pch.h
 
 # Post-process shaders (runtime/gpu/postfx.cpp, renderer.cpp anti-aliasing) are compiled at runtime by DXC;
 # their HLSL, the FSR 1 headers (third_party/fsr1, MIT) and SMAA (third_party/smaa, MIT) are embedded into
-# the exe as text.
+# the exe as text. So are the Brazilian Portuguese texts (runtime/kernel/translation.cpp).
 set(POSTFX_EMBED ${CMAKE_CURRENT_BINARY_DIR}/generated/postfx_embedded.cpp)
 set(POSTFX_TEXT
     ${CMAKE_CURRENT_SOURCE_DIR}/runtime/gpu/shaders/postfx.hlsl
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/SMAA.hlsl)
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/SMAA.hlsl
+    ${CMAKE_CURRENT_SOURCE_DIR}/config/lang/pt-BR.txt)
 add_custom_command(
     OUTPUT ${POSTFX_EMBED}
     COMMAND ${CMAKE_COMMAND} -DOUT=${POSTFX_EMBED}
-            "-DINPUTS=postfx_hlsl=${CMAKE_CURRENT_SOURCE_DIR}/runtime/gpu/shaders/postfx.hlsl|ffx_a_h=${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h|ffx_fsr1_h=${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h|smaa_hlsl=${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/SMAA.hlsl"
+            "-DINPUTS=postfx_hlsl=${CMAKE_CURRENT_SOURCE_DIR}/runtime/gpu/shaders/postfx.hlsl|ffx_a_h=${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h|ffx_fsr1_h=${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h|smaa_hlsl=${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/SMAA.hlsl|pt_br_txt=${CMAKE_CURRENT_SOURCE_DIR}/config/lang/pt-BR.txt"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/cmake/embed_text.cmake
     DEPENDS ${POSTFX_TEXT} ${CMAKE_CURRENT_SOURCE_DIR}/tools/cmake/embed_text.cmake
-    COMMENT "Embedding post-process shaders"
+    COMMENT "Embedding post-process shaders and translation"
     VERBATIM
 )
 

@@ -1,6 +1,7 @@
 ﻿// File system: Nt*File imports backed by host files.
 #include "objects.h"
 #include "thread.h"
+#include "translation.h"
 #include "../memory.h"
 
 #include <algorithm>
@@ -32,6 +33,7 @@ namespace rt
         std::string guestPath;
         bool isDirectory = false;
         uint64_t position = 0;
+        translation::Source translated = translation::Source::None;
         // directory enumeration
         std::vector<fs::directory_entry> entries;
         size_t enumIndex = 0;
@@ -156,6 +158,23 @@ namespace rt
         LOGI("Symlink %s -> %s", from.c_str(), to.c_str());
     }
 
+    // Reads into guest memory. The Portuguese translation answers some reads of the game archive itself.
+    static BOOL ReadHost(FileObject& f, uint64_t offset, uint32_t buffer, uint32_t length, DWORD& read)
+    {
+        uint32_t replaced = 0;
+        if (f.translated != translation::Source::None
+            && translation::Read(f.translated, f.hostPath, offset, HostWritePointer(buffer), length, replaced))
+        {
+            read = replaced;
+            return TRUE;
+        }
+        OVERLAPPED ov{};
+        ov.Offset = uint32_t(offset);
+        ov.OffsetHigh = uint32_t(offset >> 32);
+        read = 0;
+        return ReadFile(f.host, HostWritePointer(buffer), length, &read, &ov);
+    }
+
     static void SetIosb(uint32_t iosb, uint32_t status, uint32_t info)
     {
         if (iosb)
@@ -234,6 +253,7 @@ namespace rt
             SetIosb(iosb, STATUS_OBJECT_PATH_NOT_FOUND, 0);
             return STATUS_OBJECT_PATH_NOT_FOUND;
         }
+        p = translation::Redirect(p);
 
         HostInfo info = QueryHost(p);
         bool wantDir = (options & 0x1) != 0;    // FILE_DIRECTORY_FILE
@@ -264,6 +284,7 @@ namespace rt
         auto f = std::make_shared<FileObject>();
         f->hostPath = p;
         f->guestPath = guest;
+        f->translated = translation::Classify(p);
         f->header = AllocSystem(0x20);
         InitDispatcherHeader(f->header, kNotificationEvent, 1);
 
@@ -374,11 +395,8 @@ GUEST_IMPORT(NtReadFile)
     uint64_t offset = offPtr ? r64(offPtr) : f->position;
     if (offPtr && offset == 0xFFFFFFFFFFFFFFFEull) offset = f->position; // FILE_USE_FILE_POINTER_POSITION
 
-    OVERLAPPED ov{};
-    ov.Offset = uint32_t(offset);
-    ov.OffsetHigh = uint32_t(offset >> 32);
     DWORD read = 0;
-    BOOL ok = ReadFile(f->host, HostWritePointer(buffer), length, &read, &ov);
+    BOOL ok = ReadHost(*f, offset, buffer, length, read);
     HostWriteDone(buffer, read);
     if (!ok && GetLastError() != ERROR_HANDLE_EOF)
     {
@@ -407,11 +425,8 @@ GUEST_IMPORT(NtReadFileScatter)
     {
         uint32_t page = uint32_t(r64(segs + i * 8));
         uint32_t chunk = std::min<uint32_t>(0x1000, length - total);
-        OVERLAPPED ov{};
-        ov.Offset = uint32_t(offset + total);
-        ov.OffsetHigh = uint32_t((offset + total) >> 32);
         DWORD read = 0;
-        ReadFile(f->host, HostWritePointer(page), chunk, &read, &ov);
+        ReadHost(*f, offset + total, page, chunk, read);
         HostWriteDone(page, read);
         total += read;
         if (read < chunk)

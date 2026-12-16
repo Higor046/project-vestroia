@@ -14,6 +14,7 @@
 #include "renderer.h"
 #include "gpu.h"
 #include "button_icons.h"
+#include "sharp_words.h"
 #include "raw_shaders.h"
 #include "shader_compiler.h"
 #include "shader_registry.h"
@@ -1314,6 +1315,9 @@ float4 main(float4 p : SV_Position) : SV_Target
             uint32_t swizzle = 0;
             uint32_t levels = 1;
             uint32_t pixelChecks = 0; // icon-atlas pixel comparisons that failed (stops at 3)
+            uint32_t scale = 1;       // host pixels per guest pixel (sharp_words.h)
+            // Like the scaled copies: the scale (x 4) rides in bits 20+ (shader_compiler.cpp TexDims).
+            uint32_t Index() const { return descriptor && scale != 1 ? descriptor | (scale * 4) << 20 : descriptor; }
         };
         std::unordered_map<uint64_t, std::unique_ptr<Texture>> s_textures;
         // Resolve destinations (GPU-only textures), by guest physical base address.
@@ -1611,7 +1615,7 @@ float4 main(float4 p : SV_Position) : SV_Target
                 slotTexture = std::make_unique<Texture>();
             Texture& t = *slotTexture;
             if (t.checkedFrame == s_frame && t.resource)
-                return t.descriptor;
+                return t.Index();
             t.checkedFrame = s_frame;
 
             uint32_t bw = (width + fi.blockSize - 1) / fi.blockSize, bh = (height + fi.blockSize - 1) / fi.blockSize;
@@ -1723,10 +1727,18 @@ float4 main(float4 p : SV_Position) : SV_Target
             // At most 3 tries per texture slot: textures rewritten every frame never pay for this.
             bool atlasSized = plain2D && fi.convert == 0 && !iconTexture && t.pixelChecks < 3 &&
                               icons::IsAtlasSize(bw * fi.blockSize, bh * fi.blockSize, format);
+            const sharp::Image* sharpImage = plain2D && format == 20 ? sharp::Find(contentId) : nullptr;
+            if (sharpImage)
+            {
+                atlasSized = false;
+                iconTexture = sharpImage->icons != 0;
+                if (iconTexture)
+                    contentId = sharpImage->icons;
+            }
             if (iconTexture || atlasSized)
                 hash ^= icons::ModeSalt();
             if (t.resource && hash == t.contentHash)
-                return t.descriptor;
+                return t.Index();
             if (texLog)
             {
                 static std::unordered_set<uint64_t> seenContent;
@@ -1734,8 +1746,9 @@ float4 main(float4 p : SV_Position) : SV_Target
                     LOGI("[tex] content %016llX base=%08X %ux%u fmt=%u convert=%u icon=%d atlasSized=%d mipBytes=%zu", (unsigned long long)contentId, base,
                          width, height, format, fi.convert, int(iconTexture), int(atlasSized), mipBytes);
             }
-            std::vector<uint8_t> patched; // RGBA8 level 0 replacing the guest texture
-            if (plain2D && fi.convert == 0 && (iconTexture || atlasSized || (icons::Dumping() && width * height <= 1024 * 1024)))
+            std::vector<std::vector<uint8_t>> patched; // RGBA8 levels replacing the guest texture
+            uint32_t scale = 1;
+            if (plain2D && fi.convert == 0 && (sharpImage || iconTexture || atlasSized || (icons::Dumping() && width * height <= 1024 * 1024)))
             {
                 uint32_t hostW = bw * fi.blockSize, hostH = bh * fi.blockSize, rowBytes = bw * fi.bytesPerBlock;
                 std::vector<uint8_t> host(size_t(rowBytes) * bh), blockData(fi.bytesPerBlock);
@@ -1753,7 +1766,9 @@ float4 main(float4 p : SV_Position) : SV_Target
                 {
                     icons::Dump(contentId, hostW, hostH, format, swizzle, rgba);
                     uint64_t pixels = XXH3_64bits(rgba.data(), rgba.size());
-                    if (iconTexture)
+                    if (sharpImage)
+                        ;
+                    else if (iconTexture)
                         icons::NotePixels(contentId, pixels);
                     else if (uint64_t atlas = atlasSized ? icons::FindByPixels(pixels) : 0; !atlas)
                     {
@@ -1772,20 +1787,26 @@ float4 main(float4 p : SV_Position) : SV_Target
                     if (iconTexture && icons::Patch(contentId, hostW, hostH, swizzle, rgba))
                     {
                         icons::Dump(contentId ^ 1, hostW, hostH, format, swizzle, rgba); // the painted version
-                        patched = std::move(rgba);
+                        if (!sharpImage)
+                            patched.push_back(std::move(rgba));
+                    }
+                    if (sharpImage)
+                    {
+                        patched = sharp::Build(*sharpImage, rgba, hostW, hostH);
+                        scale = sharp::kScale;
                     }
                 }
             }
             if (!patched.empty())
             {
-                bw *= fi.blockSize;
-                bh *= fi.blockSize;
+                bw *= fi.blockSize * scale;
+                bh *= fi.blockSize * scale;
                 fi = { DXGI_FORMAT_R8G8B8A8_UNORM, 1, 4, 0 };
-                levels = 1;
+                levels = uint32_t(patched.size());
             }
 
             // (Re)create and upload.
-            if (!t.resource || t.width != width || t.height != height || t.format != fi.dxgi || t.levels != levels)
+            if (!t.resource || t.width != width || t.height != height || t.format != fi.dxgi || t.levels != levels || t.scale != scale)
             {
                 D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
                 D3D12_RESOURCE_DESC rd = {};
@@ -1804,6 +1825,7 @@ float4 main(float4 p : SV_Position) : SV_Target
                 t.height = height;
                 t.format = fi.dxgi;
                 t.levels = levels;
+                t.scale = scale;
                 if (!t.descriptor)
                 {
                     if (s_srvNext >= kSrvHeapSize)
@@ -1863,11 +1885,11 @@ float4 main(float4 p : SV_Position) : SV_Target
                     const uint8_t* faceSrc = levelSrc + face * levelFaceStride;
                     Alloc a;
                     if (!UploadAlloc(uint64_t(rowPitch) * lbh, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, a))
-                        return t.descriptor;
+                        return t.Index();
                     if (!patched.empty())
                     {
                         for (uint32_t y = 0; y < lbh; y++)
-                            memcpy(a.cpu + size_t(y) * rowPitch, &patched[size_t(y) * bw * 4], size_t(bw) * 4);
+                            memcpy(a.cpu + size_t(y) * rowPitch, &patched[level][size_t(y) * lbw * 4], size_t(lbw) * 4);
                     }
                     else if (fi.convert == 0 && (fi.bytesPerBlock == 1 || fi.bytesPerBlock == 2 || fi.bytesPerBlock == 4 ||
                                             fi.bytesPerBlock == 8 || fi.bytesPerBlock == 16))
@@ -1948,7 +1970,7 @@ float4 main(float4 p : SV_Position) : SV_Target
             }
             t.contentHash = hash;
             s_stats.uploads++;
-            return t.descriptor;
+            return t.Index();
         }
 
         // ---- samplers ----

@@ -12,6 +12,7 @@ param(
     [switch]$KeepOpen,               # don't kill the game at the end of Duration
     [switch]$Screen,                 # capture the screen area of the window (includes overlays like the name screen)
     [switch]$Full,                   # keep shots at full window size (default: half size)
+    [string]$User = "",              # data folder for this run (default: userdata, the player's own save)
     [hashtable]$Env = @{}            # extra environment variables for the game
 )
 Add-Type -AssemblyName System.Drawing
@@ -37,7 +38,9 @@ try {
     # The Xenia GPU module is only in the build_xenia\ variant (build_xenia.cmd).
     $exe = if ($Renderer -eq "xenia") { Join-Path $root "build_xenia\Bakugan.exe" } else { Join-Path $root "build\Bakugan.exe" }
     if (-not (Test-Path $exe)) { throw "$exe not found (Xenia variant: run build_xenia.cmd)" }
-    $p = Start-Process -FilePath $exe -WorkingDirectory $root -ArgumentList "--trace" -PassThru
+    $gameArgs = "--trace"
+    if ($User) { $gameArgs += " --user `"$User`"" }
+    $p = Start-Process -FilePath $exe -WorkingDirectory $root -ArgumentList $gameArgs -PassThru
 } finally {
     foreach ($k in $set.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
 }

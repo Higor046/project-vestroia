@@ -1,0 +1,1823 @@
+# Project Vestroia - Brazilian Portuguese texts, in the place of the game's Swedish (runtime/kernel/translation.cpp).
+# One text per line: <section>.<number><tab><text>. \n = line break. Texts not listed here appear in English.
+# The circled numbers are the button pictures of the game; {F101} and the like are filled in by it (dates, names,
+# numbers). Keep the names the game gives to things (G-Power, Gate Card,
+# Ability Card, Stand, attributes, card names...) in English.
+
+story.434	Ei, bora batalhar?
+story.435	1 contra 1. Uma partida rápida e intensa de Bakugan contra outro jogador.
+story.436	Tag Team Battle! Chama um amigo e derruba a outra equipe!
+story.437	Battle Royale! Quatro jogadores, cada um por si. Quem pegar três Gate Cards primeiro ganha!
+story.439	Bora, Leonidas!
+story.440	Beleza, vamos dar tudo!
+story.441	Essa é nossa!
+story.442	Você não é nada perto do Vladitor!
+story.443	Aproveita a sua derrota!
+story.444	Vou acabar com você de vez.
+story.445	Pode vir qualquer um, a qualquer hora!
+story.446	Desafio aceito!
+story.447	Hora do aquecimento.
+story.448	Quer me desafiar, é?
+story.449	Beleza, eu topo.
+story.450	Vou te mostrar do que eu sou capaz.
+story.451	Tô sentindo que hoje eu ganho.
+story.452	Bora!
+story.453	Pode vir, tô pronto!
+story.454	Olha e aprende, isso é que é poder!
+story.455	Pronto pra batalhar? Lá vamos nós!
+story.456	Bem na hora... bora!
+story.457	É hora do show!
+story.458	Eu vou te vencer!
+story.459	O Gorem chegou pra acabar com você!
+story.460	Eu e o Hydranoid vamos mostrar o nosso verdadeiro poder. Se prepara pra perder!
+story.461	Agora é pra valer.
+story.462	Ha!
+story.463	Bora!
+story.464	Ué, quer perder de novo?
+story.465	Beleza, bora batalhar.
+story.466	Jogo limpo, hein?
+story.467	Bora.
+story.468	Isso é um duelo. Tá pronto?
+story.469	Você não tem a menor chance!
+story.470	Vai ser um show e tanto: vou te derrotar com estilo!
+story.471	Tá com medo?
+story.472	Eu sou o Julio Santana... o melhor jogador de Bakugan que você já viu!
+story.473	Isso vai ser divertido.
+story.474	Bora batalhar agora!
+story.475	Batalha!
+story.476	Bora!
+story.477	Tá pronto? 
+story.478	Dessa vez eu te venço!
+story.479	Eu vou ganhar, com certeza!
+story.480	Você vai levar uma surra, moleque! Não tem a menor chance!
+story.481	Se prepara pra perder!
+story.482	Bora!
+story.483	Desafio aceito!
+story.484	Batalha Bakugan, aqui e agora!
+story.485	Desafio aceito!
+story.486	Quer jogar Bakugan comigo?
+story.487	Batalha Bakugan, aqui e agora!
+story.488	Quer jogar Bakugan comigo?
+story.489	Desafio aceito!
+story.490	Isso aí! Ganhei!
+story.491	Que batalha!
+story.492	Isso é talento, meu amigo!
+story.493	Hahaha! Volta daqui a cem anos!
+story.494	Não deu nem pro aquecimento.
+story.495	Perdeu, vaza.
+story.496	Foi perfeito!
+story.497	Já era.
+story.498	Conseguimos, Drago!
+story.499	Caramba, ganhei!
+story.500	Isso aí!!
+story.501	É claro que eu ganhei!
+story.502	Aê, consegui!
+story.503	Parece um sonho!
+story.504	Preyas, a gente conseguiu!
+story.505	É disso que eu tô falando!
+story.506	Algum problema com isso?
+story.507	Isso não foi nada.
+story.508	Aê, aê, aê!!
+story.509	Eu não queria te magoar, tá?
+story.510	Até a próxima!
+story.511	Hahaha!
+story.512	Você escapou... dessa vez.
+story.513	Da próxima vez eu te mando pra Doom Dimension!
+story.514	Conseguimos, Cycloid!
+story.515	Ganhar é bom demais!
+story.516	Isso é que é trabalho em equipe!
+story.517	Foi mal, mas a gente ganhou.
+story.518	Hahaha! Acabou.
+story.519	Que pena, acabou.
+story.520	Você não é páreo pra mim!
+story.521	Acabou, ganhei!
+story.522	Precisa treinar mais um pouco, hein?
+story.523	Que cara de bobo é essa?
+story.524	Tá com medo até de falar?
+story.525	Hehehe, você tá com cara de quem quer a mamãe!
+story.526	Como eu imaginava: você não é páreo pra mim!
+story.527	Que tédio.
+story.528	Você não tá jogando nada.
+story.529	O quê? Ganhei...? Quer dizer, isso aí, ganhei!!
+story.530	Legal, ganhei!
+story.531	Ué? Você perdeu?
+story.532	Aê, eu consegui!
+story.533	Caramba, nem acredito que te venci!
+story.534	Sério mesmo, eu ganhei!
+story.535	Isso aí! Ganhei!
+story.536	Foi bom.
+story.537	Mandou bem!
+story.538	Boa, ganhei!
+story.539	Ganhei!
+story.540	Impressionante!
+story.541	Odeio admitir, Leo, mas a gente perdeu.
+story.542	Da próxima vez a gente ganha.
+story.543	A gente vai melhorar.
+story.544	Baixei a guarda.
+story.545	Não vai ficar se achando, hein!
+story.546	Foi só sorte sua.
+story.547	Puts, perdi.
+story.548	Droga!
+story.549	Ah, não! Não acredito que eu perdi!
+story.550	Droga. Não acredito que eu perdi!
+story.551	Peraí... o que aconteceu?!
+story.552	Você é forte demais!
+story.553	Não tô entendendo nada!
+story.554	Acho que preciso juntar mais dados.
+story.555	Não tinha como eu ganhar.
+story.556	Ahh!
+story.557	É. Perdi.
+story.558	Você joga demais!
+story.559	Não acredito!
+story.560	Ah, não! Não acredito que você me venceu!
+story.561	Que raiva!
+story.562	Você se safou dessa vez. Não esquece disso.
+story.563	Da próxima vez você não ganha...
+story.564	Eu... perdi... Ha! Hahaha!
+story.565	Inacreditável!
+story.566	Da próxima eu ganho!
+story.567	O que foi que aconteceu?
+story.568	Levei uma surra!
+story.569	Perdi!
+story.570	Perdi...
+story.571	Me diz que isso não aconteceu!
+story.572	Não, isso não faz sentido!
+story.573	Os seus Bakugan são fortes demais!
+story.574	Impossível, eu não posso perder!
+story.575	E eu achando que era o melhor jogador do mundo...
+story.576	O quê!? Eu perdi!?
+story.577	Foi divertido, mas da próxima vez não vai ser tão fácil.
+story.578	Nãããããooooo!!
+story.579	Não pode ser, não acredito que eu perdi!
+story.580	Isso vai ter volta!
+story.581	Perdi... de novo não!
+story.582	Perdi! Como é que eu vou contar isso pro Akira?
+story.583	Achei que ia perder... e acertei.
+story.584	Pois é, acho que eu já sabia.
+story.585	Poxa, perdi.
+story.586	Ah, não, perdi!
+story.587	Por quê? Como é que eu perdi?
+story.588	Não entendo, como é que eu perdi?
+story.589	Ué... perdi.
+story.590	Como é que eu perdi?
+story.591	Puts, perdi de novo.
+story.592	Eu tava te esperando. Dessa vez quem ganha sou eu!
+story.593	Não quero saber o que o Marduk e o Masquerade tão tramando: eu e o Drago vamos acabar com eles!
+story.594	Eu e a Tigrerra vamos mostrar do que a gente é capaz!
+story.595	Juntei todos os seus dados. Não vai ser fácil me derrotar.
+story.596	Acho que a gente vai ser grandes rivais. Mas jogo limpo, hein!
+story.597	Ninguém separa eu e o Gorem!
+story.598	Vou te dar uma lição!
+story.599	Batalhar com você foi muito divertido, bora de novo!
+story.600	Uma vitória perfeita é a minha cara. Eu te desafio!
+story.601	A sua oponente é Chan Lee, a futura campeã de Bakugan.
+story.602	Tá pronto? \nEu vou te vencer!
+story.603	Bora se divertir!
+story.604	Oi, eu sou a Jewls. Bora batalhar!
+story.605	Oi, eu sou a Jenny. Quer batalhar?
+story.606	Quer me testar? Vou te mostrar o quanto eu melhorei. Se você ganhar, acho que te dou uns BP extras.
+story.607	Eu não vou perder. Bora batalhar.
+story.608	Ei! Eu e o Drago andamos treinando. Quer batalhar? Te dou um monte de BP se você me vencer!
+story.609	Hmm... o Dan andou treinando pra caramba. Vamos ver se eu ganho!
+story.610	Pela minha experiência, tô em ótima forma! E aí, quer batalhar? Te dou BP extras se você ganhar.
+story.611	A Runo batalha bem. Vou encarar.
+story.612	Que bom te ver! Quer batalhar comigo? Te dou BP extras se você me vencer.
+story.613	Quanto será que ele melhorou? Bora batalhar pra ver!
+story.614	Melhorei mais do que eu imaginava. Quer batalhar comigo? Te dou BP extras se você ganhar. E aí?
+story.615	Ele parece confiante. É melhor eu levar a sério.
+story.616	Quero te mostrar o quanto eu melhorei! Te dou um monte de BP se você conseguir me vencer! Bora batalhar!
+story.617	Também quero ver se eu melhorei.
+story.618	Batalha comigo e quem sabe você finalmente aprende alguma coisa. Se ganhar, te dou BP extras, mas acho que você não tem chance.
+story.619	Vai ser difícil, mas eu confio em mim e nos meus Bakugan. Bora!
+story.620	Ei! Bora batalhar! Tô me sentindo ótimo. Acho que ninguém me vence agora, mas, se você vencer, te dou um monte de BP.
+story.621	Vale a tentativa! Bora batalhar.
+story.622	Quer batalhar? Eu andei treinando, então não vai ser fácil! Se você ganhar, te dou um monte de BP com prazer.
+story.623	Ele parece forte, mas não tô a fim de perder. Bora ganhar!
+story.624	Agora eu sei o segredo das batalhas Bakugan. Vou testar o meu treino em você. Se ganhar, te dou BP extras. Topa?
+story.625	A Chan Lee tá falando sério. Vou aceitar o desafio dela.
+story.626	Hahaha! Tô ainda mais forte do que antes! Você tem que aceitar o meu desafio. Acho que você não tem chance, mas, se ganhar, te dou um monte de BP.
+story.627	Quero ver se eu melhorei. Vou aceitar o desafio dele!
+story.628	Você não faz ideia do quanto eu melhorei. Te dou um monte de BP se eu perder. Bora batalhar!
+story.629	Eu também andei treinando pra caramba. Vou aceitar o desafio dele!
+story.630	Tô novinha em folha e melhor do que nunca! Aceita o meu desafio se não acredita. Te dou um monte de BP se você ganhar.
+story.631	Ela parece confiante, mas eu não vou perder.
+story.632	Te desafio pra uma batalha com as minhas novas habilidades! Se ganhar, te dou um monte de BP.
+story.633	Eu também andei treinando. Vou mostrar pra ela do que eu sou capaz.
+story.634	O meu Vladitor evoluiu. Ninguém vence ele! Se de algum jeito você derrotar a gente, leva uma tonelada de BP.  Mas isso não vai acontecer!
+story.635	Não dá pra ficar calado, é um desafio sério. Bora encarar!
+story.636	Ei! Eu e o Drago andamos treinando. Quer batalhar? Te dou um monte de BP se você me vencer!
+story.637	O Dan tá animado. Pelo jeito vai ser uma luta difícil!
+story.638	Como você já sabe, a Tigrerra evoluiu. Ela ficou muito mais forte. E aí, tá pronto pra encarar a gente? Te dou um monte de BP se você ganhar.
+story.639	Parece divertido! Bora batalhar!
+story.640	O Preyas evoluiu pra Preyas Angelo e Preyas Diablo.  Se você me vencer, te dou um monte de BP!  Bora batalhar!
+story.641	Que evolução estranha... Quero ver como eles são na batalha.
+story.642	A Skyress evoluiu, e eu quero ver quanto poder ela ganhou. Te dou BP extras se você ganhar. Me escolhe como oponente.
+story.643	Beleza. Jogo limpo, hein!
+story.644	O meu Gorem evoluiu! De agora em diante a gente só vai ganhar!  Te dou um monte de BP se você conseguir vencer a gente!
+story.645	Ela tá tão confiante, mas a gente também tá ficando mais forte. Bora batalhar e ver quem é melhor.
+story.646	Nada segura a gente agora, não com um Hydranoid evoluído! Quer tentar? Te dou um monte de BP se você ganhar. Ou tá com medo?
+story.647	Ele tá provocando. Vamos resolver isso no campo de batalha.
+story.648	Haha, aí está você. Te procurei por toda parte, seu pirralho. Bora batalhar!
+story.649	Eu quero ser um Battle Brawler, e o Dan vai rir de mim se eu fugir do Shuji.
+story.650	Vou te vencer antes do Shuji! Bora batalhar.
+story.651	Seria bom praticar, então eu topo.
+story.652	Depois de tanto treino, virei o mestre de Bakugan! Sou melhor que os Brawlers! Te dou um monte de BP se você me vencer. Vem!
+story.653	Ele tá falando mal dos Brawlers... Vamos resolver isso numa batalha!
+story.654	Igual ao Shuji, eu também virei um mestre de Bakugan! Até me surpreendi com as minhas novas habilidades! Te dou um monte de BP se você ganhar! Vem, bora batalhar!
+story.655	Pode ser um bom aquecimento. Bora batalhar.
+story.664	Vai levar esse?
+story.665	Foi mal, você não tem pontos suficientes.
+story.666	É seu!
+story.678	Oi, posso ajudar?
+story.689	Valeu pela visita. Até mais!
+story.690	Chegaram novos Bakugan. Dá uma olhada.
+story.691	Chegaram cartas novas. Vê se tem alguma que você quer!
+story.713	Vou descansar. Quero ganhar de novo na próxima partida!
+story.714	Tá quase na hora da próxima partida.
+story.715	É bom arrumar o meu deck.
+story.716	O meu próximo oponente é...
+story.718	É bom salvar o meu progresso.
+story.775	Esse é o meu quarto.\nAqui eu edito o meu deck e troco os meus Bakugan. Também vejo os meus dados e uso o computador pra conversar com os amigos. Hora de olhar tudo e relaxar!
+story.776	O que eu faço?
+story.777	Posso trocar de roupa ou ver os meus dados.
+story.778	Vou ver a minha coleção.
+story.779	Vou conversar com o pessoal e pegar umas dicas de Bakugan.
+story.780	É bom salvar o meu progresso.
+story.781	Vou pra cidade.
+story.782	Vou editar o meu deck.
+story.783	Vou trocar de roupa.
+story.784	Esses são os meus dados.
+story.785	Essa é a minha coleção de Bakugan.\nAqui vejo os Bakugan que eu já juntei.
+story.786	Essa é a minha coleção de cartas. Aqui vejo todas as cartas que eu tenho.
+story.787	Ainda não domino esse Special Shot.
+story.790	O seu Bakugan fica envolto em chamas e se move muito rápido. Os Sphere Attacks causam dano extra. Nem quebrar os cristais do cenário faz o seu Bakugan perder velocidade.
+story.791	O seu Bakugan fica cercado de água, e o tempo para guiá-lo demora muito mais para acabar.
+story.792	O seu Bakugan fica envolto em raios, e o G-Power dele aumenta até o fim do lançamento.
+story.793	O seu Bakugan fica coberto de escuridão e consegue atravessar outros Bakugan.\nAo ficar de pé, ele absorve G-Power do oponente.
+story.794	O seu Bakugan tem a força de uma rocha.\nAo ficar de pé,  ele causa um enorme terremoto e diminui o G-Power do oponente.
+story.795	O seu Bakugan viaja num tornado violento. A força do vento recolhe os itens ao redor, mesmo sem o Bakugan tocar neles.
+story.796	Novato
+story.797	Iniciante
+story.798	Intermediário
+story.799	Avançado
+story.800	Elite Bakugan
+story.801	Mestre Bakugan
+story.802	Rei Bakugan
+story.803	Imperador Bakugan
+story.804	Ultimate Brawler
+story.805	O brasão dado ao mestre de Pyrus.\nEle me lembra a minha primeira batalha contra o Dan.
+story.806	O brasão dado ao mestre de Aquos.\nEle me lembra a Team Battle com o Dan.
+story.807	O brasão dado ao mestre de Haos.\nEle me lembra a batalha com os Bakugan evoluídos.
+story.808	O brasão dado ao mestre de Darkus.\nEle me lembra a batalha contra Marduk e Vladitor.
+story.809	O brasão dado ao mestre de Subterra.\nEle me lembra a Battle Royale.
+story.810	O brasão dado ao mestre de Ventus.\nEle me lembra a primeira batalha contra o Masquerade.
+story.811	A medalha dada ao campeão do torneio.\nEla me lembra a primeira vez que ganhei um torneio.
+story.812	Uma linda medalha.\nSó o melhor jogador de Bakugan recebe.
+story.813	Um escudo para colecionadores de Bakugan.\nSó recebe quem juntou todos os Bakugan.
+story.814	Um escudo para colecionadores de cartas.\nSó recebe quem juntou todas as cartas.
+story.815	Um troféu para o campeão de Bakugan.\nSó recebe quem ganhou seis torneios.
+story.833	As Gate Cards fazem três coisas: aumentam o seu G-Power, mudam as regras da batalha e decidem qual tipo de batalha você vai jogar.
+story.845	Você arrasa!
+story.846	Tenta de novo!
+story.850	Se você não tem mais Bakugan, escolha um para o Stay. Você ganha a Gate Card no próximo turno se ninguém batalhar por ele.
+story.859	As Gate Cards fazem três coisas: aumentam o seu G-Power, mudam as regras da batalha e decidem qual tipo de batalha você vai jogar.
+story.860	As Ability Cards dão vantagem a certos Bakugan! O jeito de usar as cartas pode mudar o resultado da batalha.\nPlaneje bem antes de usar as Ability Cards para ter o melhor efeito!
+story.861	Balance o Wii Remote para ganhar mais G-Power! Vence o Bakugan com mais G-Power no fim da contagem.
+story.862	Atire nos alvos para ganhar mais G-Power! Vence o Bakugan com mais G-Power no fim da contagem.
+story.863	Aperte os botões e balance na hora certa para ganhar mais G-Power! Vence o Bakugan com mais G-Power no fim da contagem.
+story.867	As partidas 1 contra 1 são as mais jogadas. É só você e outro jogador. Vence quem pegar três Gate Cards primeiro.
+story.868	As partidas Tag Team são dois contra dois. Vence a equipe que pegar três Gate Cards primeiro.
+story.871	A Battle Royale é uma batalha Bakugan de 4 jogadores, cada um por si. Funciona como uma batalha normal, mas com 4 jogadores.\nO seu deck terá 3 Bakugan, 3 Gate Cards e 3 Ability Cards.\nVence quem juntar primeiro três Gate Cards do campo de batalha!
+story.872	Boa! Você já lançou o seu Bakugan, então o seu turno acabou.
+story.873	Tenta de novo!
+story.875	Oi, eu sou a Alice. Vou te contar tudo sobre como jogar Bakugan.
+story.877	Quer ver as regras?
+story.878	Quer ver as regras?
+story.883	Vou explicar as Gate Cards.
+story.884	Vou explicar as Ability Cards.
+story.891	Quer ver as regras das partidas 1 contra 1?
+story.892	Quer ver as regras das partidas Tag Team?
+story.893	Quer ver as regras da Battle Royale?
+story.907	Bakugan é um jogo em que você precisa juntar três Gate Cards para vencer. Você ganha Gate Cards vencendo batalhas. Vamos começar!
+story.909	Cada Gate Card tem um bônus que dá G-Power extra aos Bakugan conforme o atributo. Ele é somado no começo da batalha.
+story.910	Cada Gate Card tem um bônus que dá G-Power extra aos Bakugan conforme o atributo. Ele é somado no começo da batalha.
+story.911	A batalha começa quando dois Bakugan param na mesma carta. Vença a batalha para ganhar a Gate Card!
+story.921	Dan\nDan é o líder dos Battle Brawlers, que criaram as regras de Bakugan. Ele é mais esperto do que estudioso e vive atrás de aventura. Não esconde o que sente. Reage rápido e também se irrita rápido. É bom com Bakugan de G-Power alto. Usa Pyrus, e o seu estilo é direto e agressivo.
+story.922	Runo\nUma dos Battle Brawlers, Runo é uma garota cheia de energia. Adora festivais, é muito competitiva e tem opinião forte. Costuma ser confiante, mas, quando perde a confiança, demora a se recuperar. \nO seu estilo é irregular: às vezes está entre os melhores, às vezes sofre. Runo usa Haos e é boa em controlar o campo de batalha e ajudar a equipe.
+story.923	Marucho\nUm dos Battle Brawlers. É filho único de um milionário. Gosta de pensar antes de agir e é uma enciclopédia ambulante.\nO seu estilo se baseia em dados sobre os oponentes e os Bakugan deles. Marucho usa Aquos e é bom em combinar Bakugan e cartas.
+story.924	Shun\nUm dos Battle Brawlers. É atlético, inteligente e calmo. \nÉ um lobo solitário e não gosta de cooperar. No começo, Shun não quis ajudar o Dan, mas a amizade cresceu e ele entrou para os Battle Brawlers. \nShun usa Ventus. Como um ninja, é muito bom em combate aéreo.
+story.925	Julie\nUma dos Battle Brawlers. É muito alegre e despreocupada. Mesmo triste, Julie tenta parecer feliz. \nTem uma queda pelo Dan. Julie usa Subterra e é boa em combate direto.
+story.926	Alice Gehabich, 14 anos\nUma dos Battle Brawlers. Não participa das batalhas Bakugan, mas costuma dar conselhos aos outros Battle Brawlers. \nMora na casa dos pais da Runo e ajuda no restaurante deles. É bonita e muito querida pelos clientes. \nÀs vezes some sem avisar ninguém.
+story.927	Masquerade\nUsa uma máscara, e ninguém sabe quem ele é. Usa Darkus e é rival do Dan. \nTem uma grande variedade de Bakugan, e o seu estilo é atacar de longe. \nJá mandou vários inimigos para derrotar Dan e Drago. Quem será ele?
+story.928	Marduk, idade desconhecida\nUm garoto misterioso, parceiro do Bakugan Vladitor. É obcecado por vencer e não para por nada até conseguir a vitória. \nA arrogância e o desrespeito fazem parte da estratégia dele para provocar os oponentes e tirá-los do sério. \nÉ egoísta e só confia no Vladitor. Os outros Bakugan não significam nada para ele.
+story.929	Klaus\nÉ um jogador e colecionador dedicado de Bakugan. Coleciona qualquer atributo. \nPreza o estilo e, na batalha, prefere ataques elegantes. Usa principalmente Aquos, e a sua parceira é a Sirenoid.
+story.930	Chan Lee\nÉ muito confiante e digna. Usa Fortress e a sua habilidade peculiar de mudar de forma. \nConhece artes marciais, e o seu lançamento é impecável. Usa Pyrus.
+story.931	Billy\nAmigo de infância da Julie e um bom rival. Prefere vencer os oponentes na força bruta. \nUsa Subterra, e o seu parceiro é o Cycloid.
+story.932	Julio\nUsa Haos, mas batalha como quem usa Pyrus. Prefere um estilo simples e poderoso. \nAcha que é o melhor usuário de Haos do mundo, e o seu parceiro é o Tentaclear.
+story.933	Komba\nDesde que perdeu para o Shun, ficou mais modesto e o admira como a um irmão. \nUsa Ventus e é muito bom em vencer com ataques traiçoeiros. O seu parceiro é o Harpus.
+story.934	Shuji\nMora na mesma cidade que o Dan. Tem um irmão mais novo, Akira, e uma irmã mais nova, Nene. \nMuda de atributo toda vez que aparece. Vê o Dan como rival e tenta batalhar sempre que o encontra.
+story.935	Jewls\nÉ metade do grupo pop Super Sync Sound. \nGosta de Bakugan, mas vive trabalhando ou ensaiando. Masquerade enganou Jewls e Jenny para que lutassem contra Dan e os amigos dele, mas elas perderam. \nUsa Bakugan Subterra. Marucho é muito fã.
+story.936	Jenny\nÉ metade do grupo pop Super Sync Sound. Fica frustrada porque trabalha demais e tem pouco tempo para os seus Bakugan. \nMasquerade a tentou a batalhar contra Dan e os amigos dele, mas ela perdeu e aprendeu a lição.\nUsa Bakugan Aquos. Dan é muito fã.
+story.937	E aí, beleza? É só avisar quando quiser batalhar!
+story.938	Oi, tudo bem? Aqui você aprende tudo sobre Bakugan. Depois de pegar uns truques, vai poder se exibir de verdade!
+story.939	E aí? Tenho umas informações que podem ser úteis.
+story.940	Oi! Tudo bem? Posso te dar um monte de dicas! Espero que ajudem.
+story.941	Ha! Você tem muito que aprender. Posso te ensinar um pouco, mas você vai ter que se esforçar.
+story.942	Oi. Não costumo entrar nas batalhas, mas sei muito sobre Bakugan. Vou te ensinar uns truques.
+story.943	Todo Bakugan tem um de seis atributos: Pyrus, Aquos, Subterra, Ventus, Haos ou Darkus. \nCada atributo é único, então escolhe os seus Bakugan conforme o seu jeito de jogar. \nOu continua usando os que você mais gosta!
+story.944	O Drago é um Bakugan Pyrus, então sei tudo sobre isso.\nPyrus é um atributo forte. \nSe você é bom com Sphere Attacks, vai se dar muito bem. \nMelhora primeiro a Velocidade.
+story.945	A minha Tigrerra é Haos. Os Bakugan Haos têm um Special Shot que soma G-Power enquanto são guiados. Por isso vale a pena melhorar a Resistência deles!
+story.946	O Preyas é um Bakugan Aquos. \nOs Bakugan Aquos são muito bons de guiar pelo campo de batalha, então vale a pena melhorar a Aceleração!
+story.947	Ah! Atributos! O meu Gorem é Subterra. Os Bakugan Subterra são muito resistentes.\nSe você quer se defender bem dos Sphere Attacks, melhora a Defesa.
+story.948	A Skyress é um Bakugan do atributo Ventus.\nTem uma grande variedade de Ability Cards pros Bakugan Ventus.\nVocê precisa pensar bastante, mas, depois que pega o jeito, é muito divertido!
+story.949	Posso te ensinar sobre o atributo Darkus. \nOs Bakugan Darkus têm muitas Ability Cards pra irritar os oponentes.\nO Special Shot deles atravessa obstáculos e Bakugan e absorve G-Power dos oponentes!
+story.950	O campo de batalha padrão é bem simples.\nNão tem obstáculos nem outras distrações: é só batalhar.
+story.951	Eu conheço tudo do campo de batalha Pyrus. \nTá vendo os rios de lava? \nSe o seu Bakugan encostar neles, o G-Power diminui. \nTambém tem gêiseres de lava que jogam o seu Bakugan pro alto... é derrota na certa! \nAh! E explora e experimenta os trampolins: tem passagens secretas escondidas, se você for bom o bastante pra achar!
+story.952	Vou te explicar o campo de batalha Haos. \nSe um Bakugan cair num trampolim com bastante velocidade, é lançado bem alto.\nE tem uma passagem escondida atrás das garras da Tigrerra... se o seu Bakugan entrar lá, acontece uma coisa muito legal. \nExplora e se diverte!
+story.953	O campo de batalha Aquos pode enganar, então cuidado. As bolhas parecem lindas e inofensivas, mas o seu Bakugan pode ficar preso nelas e ser levado. Dá pra aproveitar isso se você quiser subir bem alto. Tem também um longo toboágua em espiral, mas como chegar nele é um mistério.
+story.954	Vou falar do campo de batalha Subterra.\nSe o seu Bakugan for pra areia, pode ser arrastado pra fora do campo! \nToma cuidado. As crateras nos cantos são ótimas pra ganhar altura e pegar bônus.
+story.955	O campo de batalha Ventus é bem intenso.\nVocê precisa desviar do tornado no centro, ou ele joga o seu Bakugan bem longe.\nO trilho de turbulência parece uma montanha-russa, e os half-pipes são uma boa fonte de G-Power. \nNão tenha medo de experimentar todas as partes do campo.
+story.956	O campo de batalha Darkus é muito perigoso! \nTem buracos negros que engolem os Bakugan.\nSe ele for sugado, conta como erro, então cuidado. Tem também um véu Darkus que se move pelo campo. \nO Bakugan que encosta no véu para de se mover. Os Bakugan Darkus são imunes a isso.
+story.957	Vou falar dos lançamentos. Tem dois tipos básicos. O Normal Shot não faz nada de especial e é bom pra parar nas cartas. O Power Shot é baixo e rápido. É ótimo pra Sphere Attacks.
+story.960	O Special Shot de Pyrus é o Pyrus Strike! \nO Bakugan fica envolto em fogo e causa um dano enorme se acertar outro Bakugan, o que facilita muito o Critical K.O.
+story.961	O Special Shot de Haos é o Haos Lightning! \nCada item que você pega dá o dobro de G-Power ao seu Bakugan! É muito útil!
+story.962	O Special Shot de Aquos é o Aquos Spiral! \nDepois de lançar o seu Bakugan, você pode guiá-lo por muito mais tempo!
+story.963	O Special Shot de Subterra é o Subterra Quake! \nQuando o seu Bakugan fica de pé numa carta, acontece um grande terremoto e todos os outros Bakugan do campo perdem G-Power!
+story.964	O Special Shot de Ventus é o Ventus Storm. O seu Bakugan fica cercado por um tornado que suga os itens do campo de batalha.
+story.965	O Special Shot de Darkus é o Darkus Phantom!\nO seu Bakugan fica envolto em escuridão, imune a Sphere Attacks e à interferência dos outros jogadores, e rouba G-Power dos Bakugan inimigos próximos quando fica de pé!
+story.966	Você pode montar dois decks diferentes. Experimenta várias combinações de Bakugan e cartas. Cada deck precisa de três Bakugan, três Gate Cards e três Ability Cards.
+story.967	Diferente dos outros Bakugan, o Preyas tem a habilidade especial de mudar de atributo. Ele pode ter outro atributo quando fica de pé numa carta! Sério, o Preyas é demais!
+story.968	Vou falar da cidade. Lá ficam o Parque, a Loja Bakugan, o seu quarto e a Arena de torneios. São lugares importantes. De vez em quando aparece um ponto de exclamação: quer dizer que tem novidade ali, então vai lá conferir!
+story.969	Já foi na Loja Bakugan? Lá você troca Bakugan Points por novos Bakugan e cartas. Também dá pra melhorar os seus Bakugan. Sempre chegam itens novos, então passa lá de vez em quando!
+story.976	Lembra do parque onde você venceu o Shuji? É lá que o pessoal se encontra, então sempre tem alguém pra desafiar. Se quiser praticar ou ganhar Bakugan Points extras, vai até lá.
+story.977	Quando você melhorar, vai ter mais oponentes e regras no parque. Mais campos de batalha também! Mas cuidado: os oponentes vão ser melhores e mais fortes do que antes.
+story.981	Os torneios desta cidade acontecem na Arena de torneios. Tem vários tipos... pelo jeito, você vai ter que experimentar um de cada vez!
+story.982	O Torneio Neo Challengers é 1 contra 1.\nÉ no campo de batalha padrão, então não tem muito com que se preocupar. Ganha três partidas e você ganha o torneio!
+story.983	Pronto pra formar equipe? O Torneio Supreme Tag Team é todo em Tag Team. O campo de batalha é Aquos. Com nós dois na mesma equipe... não tem como perder!
+story.984	O Torneio Brave Battlers é uma Battle Royale! Você vai batalhar no campo Subterra, então escolhe bem os seus Bakugan!
+story.985	O Torneio Maximum Power é 1 contra 1, mas não dá pra relaxar: são cinco oponentes diferentes! Vai ser no campo de batalha Ventus. O Shun se inscreveu, então você vai ter que vencer ele pra ganhar!
+story.986	O Torneio Bakugan Master Cup é 1 contra 1 de novo. O campo de batalha é Pyrus, que é bem difícil. Se você chegar lá, vamos nos enfrentar neste torneio. Vejo você na final!
+story.987	Finalmente! A final do UBT! A gente vai jogar no Haos, que é um campo bem difícil. Você evoluiu muito desde que a gente se conheceu, então vê se não me decepciona! Te vejo no torneio, moleque!
+story.988	Oi! Quero falar dos Bakugan Points. Sabe os pontos que você ganha depois das partidas? Esses são os Bakugan Points. Você pode trocá-los por cartas, Bakugan e melhorias na Loja Bakugan.
+story.989	Oi! Aqui vai mais sobre os Bakugan Points. Se você ganha uma partida, recebe Bakugan Points. Como bônus, tem pontos extras por derrotar Bakugan e conquistar Gate Cards. Os pontos por Bakugan variam, mas cada Gate Card vale 200 Bakugan Points! Vale a pena se esforçar!
+story.990	Oi! Você conhece o Ranking Mundial Bakugan? É um ranking oficial com os recordes de Bakugan do mundo todo. A sua posição depende de quantos pontos do ranking você ganhou. Continua batalhando e sobe até o topo!
+story.991	Um Dragonoid Pyrus.\nDrago é o líder dos Bakugan e amigo do Dan. Na \nbatalha, o corpo dele solta um calor extremo que derrete \ntudo ao redor.
+story.992	A versão evoluída do Dragonoid.\nEle é maior, e o calor que emana aumentou muito.
+story.993	Um Bakugan Haos.\nTem uma grande lâmina dentro do corpo, capaz de cortar\nqualquer coisa do mundo humano. É muito humana no\njeito de ser e confia totalmente na Runo.
+story.994	A versão evoluída da Tigrerra.\nAgora ela anda sobre duas patas e é formidável. Blade Tigrerra é um Bakugan muito agressivo. É corajosa e corta os oponentes com as suas lâminas.
+story.995	Um Bakugan Aquos.\nPreyas consegue mudar a sua estrutura molecular e assumir\nas características de três atributos: Aquos, Darkus e Subterra.\nTem um senso de humor divertido e é dedicado ao Marucho.
+story.996	A versão evoluída do Preyas.\nÉ uma evolução única! Angelo é bondoso e fala com calma,\ne Diablo é exatamente o contrário.
+story.997	Um Gorem Subterra.\nO corpo dele é extremamente denso e pesado.\nEle carrega um grande escudo, e nada na Terra resiste à sua força.
+story.998	A versão evoluída do Gorem.\nO corpo gigante endureceu, e agora ele leva um martelo na mão direita.\nÉ uma visão impressionante!
+story.999	Um Bakugan Ventus\nTem asas enormes e várias caudas longas. Na ponta das\ncaudas há penas muito afiadas. A habilidade da espécie\nSkyress é ressuscitar.
+story.1000	A versão evoluída da Skyress.\nAs asas agora são enormes, e ela voa e ataca ainda melhor!
+story.1001	Um Hydranoid Darkus.\nUma das espécies mais fortes de Vestroia, com ataques muito poderosos.\nEsta espécie não vive sem um propósito e sempre precisa de um mestre.
+story.1002	A versão evoluída do Hydranoid.\nAgora ele tem duas cabeças e é duas vezes mais agressivo! Nenhum Bakugan normal tem chance contra ele.
+story.1003	Um Reaper Darkus
+story.1004	Um Cycloid Subterra
+story.1005	Um Sirenoid Aquos
+story.1006	Um Fortress Pyrus
+story.1007	Um Tentaclear Haos
+story.1008	Um Harpus Ventus
+story.1009	Um Bakugan misterioso, muito habilidoso e agressivo na batalha.\nA origem do Leonidas é um mistério.\nÉ determinado e não teme nenhum inimigo, grande ou pequeno.
+story.1010	A versão evoluída do Leonidas. Evoluiu depois de receber poder de outros Bakugan. O seu estilo perfeito e feroz intimida todos os oponentes.
+story.1011	Um Bakugan lendário que um dia tentou dominar Vestroia. Foi selado na Doom Dimension com o poder do Silent Core e do Infinity Core. Quando Naga pegou o Silent Core, ele se libertou e veio para a Terra.
+story.1012	A versão evoluída do Vladitor. Evoluiu depois de absorver o poder do Silent Orb de Hal-G. Leva um machado enorme que quebra qualquer coisa.\nO seu poder é imensurável... talvez até capaz de distorcer o espaço e o tempo.
+story.1013	Um Juggernoid Pyrus
+story.1014	Um Juggernoid Aquos
+story.1015	Um Juggernoid Haos
+story.1016	Um Juggernoid Darkus
+story.1017	Um Juggernoid Subterra
+story.1018	Um Juggernoid Ventus
+story.1019	Um Robotallion Pyrus
+story.1020	Um Robotallion Aquos
+story.1021	Um Robotallion Haos
+story.1022	Um Robotallion Darkus
+story.1023	Um Robotallion Subterra
+story.1024	Um Robotallion Ventus
+story.1025	Um Saurus Pyrus
+story.1026	Um Saurus Aquos
+story.1027	Um Saurus Haos
+story.1028	Um Saurus Darkus
+story.1029	Um Saurus Subterra
+story.1030	Um Saurus Ventus
+story.1031	Um Serpenoid Pyrus
+story.1032	Um Serpenoid Aquos
+story.1033	Um Serpenoid Haos
+story.1034	Um Serpenoid Darkus
+story.1035	Um Serpenoid Subterra
+story.1036	Um Serpenoid Ventus
+story.1037	Um Falconeer Pyrus
+story.1038	Um Falconeer Aquos
+story.1039	Um Falconeer Haos
+story.1040	Um Falconeer Darkus
+story.1041	Um Falconeer Subterra
+story.1042	Um Falconeer Ventus
+story.1043	Um Stinglash Pyrus
+story.1044	Um Stinglash Aquos
+story.1045	Um Stinglash Haos
+story.1046	Um Stinglash Darkus
+story.1047	Um Stinglash Subterra
+story.1048	Um Stinglash Ventus
+story.1049	Um Laserman Pyrus
+story.1050	Um Laserman Aquos
+story.1051	Um Laserman Haos
+story.1052	Um Laserman Darkus
+story.1053	Um Laserman Subterra
+story.1054	Um Laserman Ventus
+story.1055	Um Centipoid Pyrus
+story.1056	Um Centipoid Aquos
+story.1057	Um Centipoid Haos
+story.1058	Um Centipoid Darkus
+story.1059	Um Centipoid Subterra
+story.1060	Um Centipoid Ventus
+story.1061	Um Fear Ripper Pyrus
+story.1062	Um Fear Ripper Aquos
+story.1063	Um Fear Ripper Haos
+story.1064	Um Fear Ripper Darkus
+story.1065	Um Fear Ripper Subterra
+story.1066	Um Fear Ripper Ventus
+story.1067	Um Siege Pyrus
+story.1068	Um Siege Aquos
+story.1069	Um Siege Haos
+story.1070	Um Siege Darkus
+story.1071	Um Siege Subterra
+story.1072	Um Siege Ventus
+story.1073	Um Terrorclaw Pyrus
+story.1074	Um Terrorclaw Aquos
+story.1075	Um Terrorclaw Haos
+story.1076	Um Terrorclaw Darkus
+story.1077	Um Terrorclaw Subterra
+story.1078	Um Terrorclaw Ventus
+story.1079	Um Gargonoid Pyrus
+story.1080	Um Gargonoid Aquos
+story.1081	Um Gargonoid Haos
+story.1082	Um Gargonoid Darkus
+story.1083	Um Gargonoid Subterra
+story.1084	Um Gargonoid Ventus
+story.1085	Um Manion Pyrus
+story.1086	Um Manion Aquos
+story.1087	Um Manion Haos
+story.1088	Um Manion Darkus
+story.1089	Um Manion Subterra
+story.1090	Um Manion Ventus
+story.1091	Um Ravenoid Pyrus
+story.1092	Um Ravenoid Aquos
+story.1093	Um Ravenoid Haos
+story.1094	Um Ravenoid Darkus
+story.1095	Um Ravenoid Subterra
+story.1096	Um Ravenoid Ventus
+story.1097	Um Warius Pyrus
+story.1098	Um Warius Aquos
+story.1099	Um Warius Haos
+story.1100	Um Warius Darkus
+story.1101	Um Warius Subterra
+story.1102	Um Warius Ventus
+story.1103	Um Griffon Pyrus
+story.1104	Um Griffon Aquos
+story.1105	Um Griffon Haos
+story.1106	Um Griffon Darkus
+story.1107	Um Griffon Subterra
+story.1108	Um Griffon Ventus
+story.1109	Um Monarus Pyrus
+story.1110	Um Monarus Aquos
+story.1111	Um Monarus Haos
+story.1112	Um Monarus Darkus
+story.1113	Um Monarus Subterra
+story.1114	Um Monarus Ventus
+story.1115	Um Reaper Pyrus
+story.1116	Um Reaper Aquos
+story.1117	Um Reaper Haos
+story.1118	Um Reaper Subterra
+story.1119	Um Reaper Ventus
+story.1120	PARABÉNS!\nVocê derrotou Vladitor e é um verdadeiro Bakugan Battle Brawler.\nHá novos torneios para jogar, e desafiantes habilidosos esperam você no Parque. \nContinue jogando para desbloquear e juntar todos os Bakugan e todas as cartas!\nDivirta-se!
+story.1128	Bakugan melhorado!
+story.1129	Este atributo não pode melhorar mais.
+story.1130	Este Bakugan já tem todas as melhorias!
+story.1131	Quer melhorar um Bakugan?
+story.1132	Você pode montar o seu deck ou editar os seus Bakugan.
+story.1133	Vou ver os meus Special Shots.
+story.1134	Vou ver a minha posição no ranking.
+story.1136	Este Special Shot só pode ser aprendido por Bakugan Pyrus de nível 5.
+story.1137	Este Special Shot só pode ser aprendido por Bakugan Aquos de nível 5.
+story.1138	Este Special Shot só pode ser aprendido por Bakugan Haos de nível 5.
+story.1139	Este Special Shot só pode ser aprendido por Bakugan Darkus de nível 5.
+story.1140	Este Special Shot só pode ser aprendido por Bakugan Subterra de nível 5.
+story.1141	Este Special Shot só pode ser aprendido por Bakugan Ventus de nível 5.
+story.1143	Já tentou melhorar os seus Bakugan? Tem seis tipos de melhoria, então experimenta todos. Dizem que vêm aí itens mais poderosos, mas ainda não chegaram...
+story.1144	Tem três tipos de batalha. Tá começando a pegar o jeito? A dificuldade aumenta aos poucos, e as regras podem até mudar um pouco!
+story.1145	Oi! Tá subindo no Ranking Bakugan? Ouvi dizer que quem chega no topo ganha coisas incríveis! Dá o seu melhor e vai subindo aos poucos!
+story.1148	Quer aprender sobre a Shaking Battle?
+story.1149	Quer aprender sobre a Shooting Battle?
+story.1150	Quer aprender sobre a Timing Battle?
+story.1151	As Ability Cards podem ser usadas antes do começo da batalha. Elas dão G-Power ou mudam as regras da batalha.
+story.1156	TREINO
+story.1157	TIPOS DE BATALHA
+story.1158	COMO FUNCIONA
+story.1164	BATALHAS
+story.1171	REGRAS 1 CONTRA 1
+story.1172	REGRAS DE TAG TEAM
+story.1175	REGRAS DA BATTLE ROYALE
+story.1182	OBJETIVO
+story.1189	Terminou o tutorial?
+story.1190	Você pode praticar os lançamentos.
+story.1192	③Pular
+story.1193	Akira\nÉ o irmão mais novo do Shuji e quer ser jogador de Bakugan.\nPassa o tempo todo com o Shuji e vive desafiando o Dan, mesmo perdendo. Como o Shuji, vê o Dan como rival. Usa Bakugan Subterra.
+story.1198	Ir para a cidade?
+story.1199	NOVO
+story.1200	CARREGANDO
+story.1201	Melhorar
+story.1202	COMPRAR
+story.1203	CANCELAR
+story.1211	Esgotado
+story.1222	⑥Detalhes
+story.1223	Esse é o quadro de avisos. Nele você vê os objetivos que os outros jogadores deixaram.
+story.1224	Ah... procurando um novo Bakugan? Escolhe o que você gostar!
+story.1225	Comprando cartas? A gente tem uma boa variedade.
+story.1227	Foi mal, os Bakugan acabaram!
+story.1228	Foi mal, as cartas acabaram!
+story.1229	Ir para a cidade?
+story.1230	LOJA BAKUGAN
+story.1231	Escolha o atributo
+story.1239	Vença todos os jogadores em batalhas 1 contra 1 no Parque.
+story.1240	Junte todos os Bakugan do jogo.
+story.1241	Junte todas as cartas do jogo.
+story.1242	Chegue ao 1º lugar do Ranking Bakugan.
+story.1243	Vença todos os jogadores do Parque depois de terminar o modo História.
+story.1244	Junte todos os Bakugan e cartas do jogo e chegue ao 1º lugar do Ranking Bakugan.
+story.1245	Vença Dan e Delta Dragonoid II no Parque.
+story.1246	Vença Masquerade e Dual Hydranoid no Parque.
+story.1247	Vença Shun e Storm Skyress no Parque.
+story.1248	Vença Runo e Blade Tigrerra no Parque.
+story.1249	Vença Julie e Hammer Gorem no Parque.
+story.1250	Vença Marucho e Preyas II no Parque.
+story.1251	Vença Dan no Parque.
+story.1252	Vença Masquerade no Parque.
+story.1253	Vença Shun no Parque.
+story.1254	Vença Runo no Parque.
+story.1255	Vença Julie no Parque.
+story.1256	Vença Marucho no Parque.
+story.1257	Vença Chan Lee no Parque.
+story.1258	Vença Klaus no Parque.
+story.1259	Vença Julio no Parque.
+story.1260	Vença Julie no Parque.
+story.1261	Vença Komba no Parque.
+story.1262	Vença Marduk e Battle Ax Vladitor no Parque.
+story.1263	Vença todos os Battle Brawlers no Parque.
+story.1264	Vença Marduk no Parque.
+story.1269	O Shuji errou! Tenta colocar outro Bakugan na mesma carta!
+story.1271	Belo Double Stand! Agora você tem mais uma Gate Card e tá perto de vencer.
+story.1276	Usar o Bakugan certo com a Gate Card certa ajuda muito! Pegue três Gate Cards primeiro para vencer!
+story.1277	Deixa eu te ajudar.
+story.1278	Tenta lançar e parar numa Gate Card.
+story.1280	Quer aprender mais sobre Bakugan?
+story.1282	Quer aprender a vencer o jogo?
+story.1284	A batalha começa quando dois Bakugan param na mesma carta. Vença a batalha para ganhar a Gate Card!
+story.1285	Quer aprender sobre os Battle Items?
+story.1286	Quer aprender sobre as Hyper Ability Cards?
+story.1288	As Hyper Ability Cards ficam no campo de batalha. Pegue uma durante o lançamento e fique de pé numa carta para ativá-la. Elas ajudam você a vencer.
+story.1289	Se quebrar uma Battle Gem durante o lançamento, você ganha um Battle Item. Aperte qualquer direção do +Control Pad durante a batalha para ativar um Battle Item.
+story.1294	Agora é a vez do Shuji.
+story.1297	O Shuji errou! Tenta colocar outro Bakugan na mesma carta!
+story.1299	Belo Double Stand! Agora você tem mais uma Gate Card e tá perto de vencer.
+story.1306	Você não tem nenhum Bakugan deste atributo.
+story.1309	Oi, eu tava te esperando! O próximo torneio é o Torneio Supreme Tag Team. Você nunca jogou assim, né? Eu te ensino.
+story.1310	Olha eles ali! Formaram uma equipe. Se quer vencer os dois, a hora é agora!
+story.1311	Haha, acho que tô com sorte. Bora derrubar esses dois juntos!
+story.1312	Pelo jeito vocês ainda não cansaram! Pelo menos servem de treino. Ganha a equipe que pegar três Gate Cards primeiro!
+story.1313	O quê? Treino? Você vai se arrepender! Bora, Akira!
+story.1314	É isso aí, Shuji!
+story.1315	Eu tava te esperando! O próximo torneio é todo de Battle Royale. Vou te ensinar como funciona.
+story.1316	Deixa de ser bobo, Dan! Eu sou o rei da Battle Royale. Quem pegar três Gate Cards primeiro ganha!
+story.1317	Ué? Parece divertido! Se vocês vão batalhar, a gente também quer entrar!
+story.1318	Nossa, faz tempo que a gente não batalha! Espero que a gente se saia bem...
+story.1319	Bom, vai ser um bom treino pro próximo torneio. Bora batalhar!
+story.1322	Escolha o atributo dos Bakugan que você quer ver.
+story.1358	Você pode usar o Special Shot do mesmo atributo do Bakugan.
+story.1362	Terminou o Tutorial?
+story.1363	Esse Bakugan é muito legal! Quero um igualzinho...
+story.1364	Oi, posso ajudar?
+story.1365	Caramba! Alice!
+story.1366	Você me conhece?
+story.1367	... bom, na verdade não, mas já te vi na internet com os outros Battle Brawlers.
+story.1368	Você adora Bakugan, né? Te vejo olhando quase todo dia.
+story.1369	Você trabalha aqui, né? Como eu faço pra comprar Bakugan aqui?
+story.1370	Bom, você batalha e ganha Bakugan Points. Depois troca os pontos por Bakugan e cartas aqui na loja.
+story.1371	Saquei. Então vou achar alguém no parque pra batalhar!
+story.1372	Boa sorte! Vou ficar te esperando.
+story.1374	Presente
+story.1375	Quer receber um presente especial?
+story.1376	Quer receber um presente especial?
+story.1378	Bora tentar quando você melhorar nas batalhas!
+story.1379	Gate Cards que aumentam o G-Power e dão bônus em dobro a certos Bakugan.
+story.1380	Gate Cards que aumentam o G-Power dos Bakugan conforme o atributo.
+story.1381	Gate Cards que aumentam o G-Power e mudam as regras.
+story.1382	Ability Cards que aumentam o G-Power dos Bakugan conforme o atributo.
+story.1383	Ability Cards que aumentam o G-Power e dão bônus extra a certos Bakugan.
+story.1384	Ability Cards que aumentam o G-Power em certas condições.
+story.1385	Aumenta a velocidade do lançamento do Bakugan.
+story.1386	Aumenta a defesa contra Sphere Attacks.
+story.1387	Aumenta a velocidade do Bakugan ao ser guiado.
+story.1388	Aumenta o tempo para guiar.
+story.1389	Aumenta a altura do pulo.
+story.1390	Energia para os Special Shots.
+story.1394	Valeu pela compra!
+story.1397	Foi mal, você não tem Bakugan Points suficientes pra comprar isso.
+story.1398	Terminou o Tutorial?
+story.1415	De agora em diante, vão aparecer itens no campo de batalha. Os itens de G-Power aumentam o G-Power do seu Bakugan.  O Fuel aumenta o tempo para guiar. As Hyper Ability Cards atrapalham o lançamento do oponente. As Battle Gems dão Battle Items para usar nas batalhas.
+story.1416	Aumenta a força do Bakugan.
+story.1417	⑤Zerar nível ⑥Detalhes
+story.1418	Tem certeza de que quer zerar o nível do seu Bakugan? \nTodas as melhorias compradas serão perdidas.
+story.1419	NÍVEL {F000}
+story.1420	Quer comprar esta melhoria?
+story.1421	O nível deste Bakugan foi zerado.
+story.1422	Hiperespaço desconhecido
+story.1423	Momentos depois, na Doom Dimension...
+story.1424	Enquanto isso, na Terra...
+story.1425	O Torneio Supreme Tag Team tá chegando. Os Bakugan Aquos levam vantagem, então dá uma olhada no que a gente tem.
+story.1426	Os Bakugan Subterra levam vantagem no próximo Torneio Brave Battlers. Que tal usar Bakugan Subterra?
+story.1427	Você pode se sair melhor no Torneio Maximum Power com alguns Bakugan Ventus. Eles levam vantagem nesse torneio.
+story.1428	Bakugan Pyrus são bons pro Torneio Bakugan Master Cup. O campo de batalha é Pyrus, então eles levam vantagem!
+story.1429	Bakugan Haos levam uma grande vantagem no Torneio Ultimate Battle! Que tal comprar alguns e experimentar?
+story.1430	Hmm... tá começando a ficar difícil. Experimenta usar Bakugan Darkus pra ver se eles dão vantagem.
+story.1431	Em qual torneio eu entro?
+story.1432	Este torneio tem cinco oponentes no total. É todo 1 contra 1.
+story.1433	Este torneio é todo em Tag Team. São cinco partidas no total.
+story.1434	Este é um torneio de Battle Royale. São cinco partidas... uau!
+story.1435	Este Bakugan aprendeu um Special Shot!
+story.1442	Todo Bakugan tem um de seis atributos: Pyrus, Aquos, Subterra, Ventus, Haos ou Darkus. Cada atributo é único, então escolhe os seus Bakugan conforme o seu jeito de jogar. Ou continua usando os que você mais gosta!
+story.1443	O Drago é um Bakugan Pyrus, então sei tudo sobre isso. Pyrus é um atributo forte. Se você é bom com Sphere Attacks, vai se dar muito bem. Melhora primeiro a Velocidade.
+story.1444	O Preyas é um Bakugan Aquos. Os Bakugan Aquos são muito bons de guiar pelo campo de batalha, então vale a pena melhorar a Aceleração!
+story.1446	A Skyress é um Bakugan do atributo Ventus. Tem uma grande variedade de Ability Cards pros Bakugan Ventus. Você precisa pensar bastante, mas, depois que pega o jeito, é muito divertido!
+story.1447	Posso te ensinar sobre o atributo Darkus. Os Bakugan Darkus são espertos e traiçoeiros. Muitas Ability Cards servem pra irritar os oponentes e ajudam a vencer a batalha. Experimenta os Bakugan Darkus e vê se combinam com você!
+story.1448	Eu li tudo sobre o campo de batalha Pyrus. Tá vendo os rios de lava? Se o seu Bakugan encostar neles, o G-Power diminui. Também tem jatos de lava que jogam o seu Bakugan pro alto... é derrota na certa! Ah! E explora e experimenta os trampolins: tem passagens secretas escondidas, se você for bom o bastante pra achar!
+story.1449	Vou te explicar o campo de batalha Haos. Se um Bakugan sair de uma rampa com bastante velocidade, é lançado pra outras partes do campo. Dizem até que as estátuas da Tigrerra cospem você pra fora se achar a entrada secreta!
+story.1450	Vou falar do campo de batalha Subterra. Se o seu Bakugan for pra areia, pode ser arrastado pra fora do campo! Toma cuidado. As crateras nos cantos são ótimas pra ganhar altura e pegar bônus.
+story.1451	O campo de batalha Ventus é bem intenso. Você precisa desviar do tornado no centro, ou ele joga o seu Bakugan bem longe. O trilho de turbulência parece uma montanha-russa, e os half-pipes são uma boa fonte de G-Power. Não tenha medo de experimentar todas as partes do campo.
+story.1452	O campo de batalha Darkus é muito perigoso!\nTem buracos negros que engolem os Bakugan.\nSe ele for sugado, conta como erro, então cuidado.\nTem também um véu Darkus que se move pelo campo.\nO Bakugan que encosta no véu para de se mover. Os Bakugan Darkus são imunes a isso.
+story.1453	Este lançamento é só pra Bakugan Pyrus. Chama-se Pyrus Strike. O seu Bakugan fica cercado de fogo e causa um Sphere Attack poderoso se tocar em outro Bakugan. Com ele é muito fácil conseguir um Critical K.O. É ótimo se o oponente tem muitos Bakugan fortes!
+story.1454	O Special Shot de Haos se chama Haos Lightning. Só funciona com Bakugan Haos. Com ele, o seu Bakugan continua ganhando G-Power enquanto estiver em movimento. Dá pra ganhar muito G-Power!
+story.1455	O Special Shot de Aquos é o Aquos Spiral! Depois de lançar o seu Bakugan, você pode guiá-lo por muito mais tempo!
+story.1456	Os Bakugan Subterra podem usar um Special Shot chamado Subterra Quake. Se o Bakugan ficar de pé numa Gate Card, causa um enorme terremoto que reduz o G-Power dos outros Bakugan do campo de batalha.
+story.1457	O Special Shot de Darkus é o Darkus Phantom!\nO seu Bakugan fica envolto em escuridão, imune a Sphere Attacks e à interferência dos outros jogadores, e rouba G-Power dos Bakugan inimigos próximos quando fica de pé!
+story.1458	Você pode montar dois decks diferentes. \nExperimenta várias combinações pra ver o que funciona melhor pra você.
+story.1459	O parque é onde os jogadores se encontram, então sempre tem alguém pra desafiar. \nSe quiser praticar, é o lugar certo!
+story.1460	Quando você melhorar, vai ter mais oponentes e regras no parque.\nMais campos de batalha também! Mas cuidado: os oponentes vão ser melhores e mais fortes do que antes.
+story.1461	Tem três tipos de batalha.\nTá começando a pegar o jeito?\nA dificuldade aumenta aos poucos, e as regras podem até mudar um pouco!
+story.1462	Você pode usar uma Ability Card logo antes da batalha. Com a carta certa, ajuda muito o seu Bakugan!
+story.1463	Você pode usar uma Ability Card logo antes da batalha. Com a carta certa, ajuda muito o seu Bakugan!
+story.1464	São duas cartas seguidas!  Só falta uma!
+story.1465	Boa!  São duas cartas seguidas!  Só falta uma!
+story.1466	Boa!
+story.1467	Boa!
+story.1468	Tenta de novo!
+story.1469	Tenta de novo!
+story.1470	O G-Power de um Bakugan pode mudar conforme o atributo dele e o campo onde ele luta.\nChamamos isso de "Field Effect".\nSe o Bakugan tem o mesmo atributo do campo, ele ganha G-Power.\nMas, se tem o atributo oposto, ele perde G-Power, então cuidado!  \nEm geral, é sempre bom que o seu Bakugan tenha o mesmo atributo do campo onde luta.\nOs atributos opostos são Aquos e Pyrus, Ventus e Subterra, Haos e Darkus: cuidado ao misturar!\nAproveitar bem os atributos dos seus Bakugan em cada campo é uma das chaves da vitória!
+story.1471	Se você lançar o seu Bakugan e acertar outro que tá de pé numa carta, isso é um Sphere Attack!  \nO Sphere Attack diminui o G-Power do Bakugan inimigo antes da batalha, o que dá uma enorme vantagem!
+story.1472	Se todos os seus Bakugan já estão de pé em Gate Cards quando o seu turno começa, você pode escolher "Stay".\nDepois do Stay, se o seu Bakugan continuar na carta até o próximo turno, você ganha a Gate Card sem precisar batalhar!
+story.1473	Se você lançar o seu Bakugan e acertar outro que tá de pé numa carta com tanta força que o G-Power dele chega a zero, isso é um Critical K.O.!\nCom um Critical K.O., você ganha a carta onde o inimigo tava sem nem precisar batalhar!
+story.1474	Tem 6 tipos de Hyper Ability Cards. Com elas você arma armadilhas que diminuem o G-Power dos inimigos próximos, causa dano a outros Bakugan, se protege de Sphere Attacks, deixa o seu Bakugan invisível e atrapalha os controles e a visão do oponente.
+story.1475	Os trampolins jogam o seu Bakugan pro alto! \nE às vezes ajudam a chegar a passagens secretas cheias de coisas legais! \nExperimenta, você não vai se arrepender!
+story.1476	Aposto que você notou as gemas pelo campo de batalha.  Sabia que, se lançar o Bakugan com bastante força, você quebra elas e ganha Battle Items?\nOs Battle Items podem ser usados nas batalhas Bakugan.  Tem 6 tipos de efeito.  Usa pra descobrir o que fazem!
+story.1477	Nas dificuldades normal e fácil, uma barreira invisível impede que o seu Bakugan caia do campo!\nNos primeiros torneios, essas barreiras estão sempre lá.\nEntão, nos primeiros torneios, não se preocupa em cair: lança e vê o que acontece!
+story.1478	Às vezes você acha objetos verdes no chão do campo de batalha.\nSe pegá-los, pode guiar por mais tempo, então pega o máximo que puder!
+story.1479	Você vai notar itens dourados e prateados com "G+" em muitos campos de batalha.\nEles aumentam o G-Power do seu Bakugan.\nOs dourados dão mais G-Power que os prateados, mas os dois são ótimos, então pega o máximo que puder!
+story.1480	Em Bakugan, cada jogador começa com um deck de cartas e três Bakugan. O objetivo é ganhar três Gate Cards.
+story.1481	Em Bakugan, cada jogador começa com um deck de cartas e três Bakugan. O objetivo é ganhar três Gate Cards.
+story.1482	Primeiro, cada jogador tira uma Gate Card do deck e a coloca no campo de batalha.
+story.1483	Primeiro, cada jogador tira uma Gate Card do deck e a coloca no campo de batalha.
+story.1484	Tenta lançar e parar numa Gate Card.
+story.1485	Tenta lançar e parar numa Gate Card.
+story.1486	Boa! Você venceu e ganhou uma Gate Card!
+story.1487	Boa! Você venceu e ganhou uma Gate Card!
+story.1488	Pra aprender mais jeitos de jogar e vencer, vê as DICAS no Meu Quarto ou o TUTORIAL no menu principal!
+story.1489	Pra aprender mais jeitos de jogar e vencer, vê as DICAS no Meu Quarto ou o TUTORIAL no menu principal!
+story.1490	Agora é a vez do Shuji.
+story.1491	Algumas cartas são boas pra certos atributos e ruins pra outros. Pra vencer, usa Gate Cards boas pros seus Bakugan e ruins pras dos oponentes.
+story.1492	Se o G-Power de outro Bakugan chegar a zero num Sphere Attack, você ganha a Gate Card! Isso se chama Critical K.O. É útil quando você não quer batalhar!
+story.1493	Em Bakugan, você precisa ganhar Gate Cards. Tem quatro jeitos de ganhar uma Gate Card:\n1. Vencer uma batalha\n2. Um STAY com sucesso\n3. Um Critical K.O. com sucesso\ne\n4. Um Double Stand com sucesso\nPratica bastante e descobre o que funciona melhor pra você!
+story.1494	Tem 3 tipos de batalha. O tipo depende da cor da Gate Card. Cartas de ouro são Shooting Battles, cartas de prata são Timing Battles e cartas de cobre são Shaking Battles.
+story.1495	Você pode usar o Special Shot do seu Bakugan quando o medidor de Special Shot estiver cheio. \nO medidor fica embaixo da sua foto. \nEle enche sempre que um oponente joga. Quanto mais longo o turno dele, mais enche! \nQuando estiver cheio, você pode escolher o Special Shot na tela de lançamento.
+story.1496	Cada Bakugan tem cinco atributos de desempenho. Velocidade: a rapidez do lançamento. Defesa: quanto G-Power ele perde num Sphere Attack. Aceleração: a rapidez ao ser guiado. Resistência: por quanto tempo você pode guiar. Pulo: a altura do salto.
+story.1497	Se você não tem mais Bakugan pra lançar, pode pedir STAY pra um Bakugan que já tá de pé numa carta. \nVocê ganha a Gate Card se o seu Bakugan em 'STAY' continuar a salvo depois de um turno.\n
+story.1498	A batalha começa quando dois Bakugan param na mesma carta. Vença a batalha para ganhar a Gate Card!
+story.1499	Um Bakugan Aquos.\nPreyas consegue mudar a sua estrutura molecular e assumir\nas características de três atributos: Aquos, Darkus e Subterra.\nTem um senso de humor divertido e é bem excêntrico.
+story.1500	Um Bakugan Haos.\nTem uma grande lâmina dentro do corpo, capaz de cortar\nqualquer coisa do mundo humano. É muito humana no\njeito de ser e digna de confiança.
+story.1501	Um Dragonoid Pyrus.\nEste Dragonoid é parecido com o Drago, líder dos Bakugan \ne amigo do Dan. Na batalha, o corpo dele solta um calor \nextremo que derrete tudo ao redor.
+story.1503	⑤ Pular
+story.1504	④ Detalhes
+story.1505	Mova ⑫ ou ⑬ bem rápido para ganhar mais G-Power! Vence o Bakugan com mais G-Power no fim da contagem!
+story.1506	Mova ⑫ ou ⑬ bem rápido para ganhar mais G-Power! Vence o Bakugan com mais G-Power no fim da contagem!
+story.1507	Há três tipos de batalha: Power, Shooting e Timing. Cada uma tem regras diferentes.
+story.1508	③ Zerar nível ④ Detalhes
+story.1509	Quer aprender sobre a Power Battle?
+story.1510	Aperte os botões na hora certa e mova o analógico esquerdo para ganhar mais G-Power! Vence o Bakugan com mais G-Power no fim da contagem.
+story.1511	Tem três tipos de batalha. O tipo depende da cor da Gate Card. Cartas de ouro são Shooting Battles, cartas de prata são Timing Battles e cartas de cobre são Power Battles.
+story.1512	Pra aprender mais jeitos de jogar e vencer, vê as DICAS no seu quarto ou o TUTORIAL no menu principal!
+story.1513	... bom, na verdade não, mas já te vi na internet com os outros Battle Brawlers.
+story.1514	Dan\nDan é o líder dos Battle Brawlers, que criaram as regras de Bakugan. Ele é mais esperto do que estudioso e vive atrás de aventura. Não esconde o que sente. Reage rápido e também se irrita rápido. É bom com Bakugan de G-Power alto. Usa Pyrus, e o seu estilo é direto e agressivo.
+story.1515	Cada Bakugan tem cinco atributos de desempenho. Velocidade: a rapidez do lançamento. Defesa: quanto G-Power ele perde num Sphere Attack. Aceleração: a rapidez ao ser guiado. Resistência: por quanto tempo você pode guiar. Pulo: a altura do salto.
+story.1516	Cada Gate Card tem um bônus que dá G-Power extra aos Bakugan conforme o atributo. Ele é somado no começo da batalha.
+story.1517	Eu li tudo sobre o campo de batalha Pyrus. Tá vendo os rios de lava? Se o seu Bakugan encostar neles, o G-Power diminui. Também tem jatos de lava que jogam o seu Bakugan pro alto... é derrota na certa! Ah! E explora e experimenta os trampolins: tem passagens secretas escondidas, se você for bom o bastante pra achar!
+story.1518	A Battle Royale é uma batalha Bakugan de 4 jogadores, cada um por si. Funciona como uma batalha normal, mas com 4 jogadores.\nO seu deck terá 3 Bakugan, 3 Gate Cards e 3 Ability Cards.\nVence quem juntar primeiro três Gate Cards do campo de batalha!
+story.1519	A Skyress é um Bakugan do atributo Ventus. Tem uma grande variedade de Ability Cards pros Bakugan Ventus. Você precisa pensar bastante, mas, depois que pega o jeito, é muito divertido!
+story.1520	A Skyress é um Bakugan do atributo Ventus.\nTem uma grande variedade de Ability Cards pros Bakugan Ventus.\nVocê precisa pensar bastante, mas, depois que pega o jeito, é muito divertido!
+story.1521	Posso te ensinar sobre o atributo Darkus. \nOs Bakugan Darkus têm muitas Ability Cards pra irritar os oponentes.\nO Special Shot deles atravessa obstáculos e Bakugan e absorve G-Power dos oponentes!
+story.1522	As Ability Cards dão vantagem a certos Bakugan! O jeito de usar as cartas pode mudar o resultado da batalha.\nPlaneja bem antes de usar as Ability Cards pra ter o melhor efeito!
+story.1523	Quer ver as regras de uma Battle Royale?
+story.1524	Uma Skyress Ventus.\nTem asas enormes e várias caudas longas. Na ponta das\ncaudas há penas muito afiadas. A habilidade da espécie\nSkyress é ressuscitar.
+story.1525	Uma Tigrerra Haos.\nTem uma grande lâmina dentro do corpo, capaz de cortar\nqualquer coisa do mundo humano. É muito humana no\njeito de ser e confia totalmente na Runo.
+story.1526	Um Preyas Aquos.\nPreyas consegue mudar a sua estrutura molecular e assumir\nas características de três atributos: Aquos, Darkus e Subterra.\nTem um senso de humor divertido e é dedicado ao Marucho.
+story.1527	Aposto que você notou as gemas pelo campo de batalha.  Sabia que, se lançar o Bakugan com bastante força, você quebra elas e ganha Battle Items?\nOs Battle Items podem ser usados nas batalhas Bakugan.  Tem 6 tipos de efeito.  Usa pra descobrir o que fazem!
+story.1528	O Dan tá animado. Pelo jeito vai ser uma luta difícil!
+
+common.21	HISTÓRIA
+common.24	MEU QUARTO
+common.25	Opções
+common.26	Se torne o melhor guerreiro Bakugan.
+common.27	Batalhe com até 4 jogadores.
+common.28	Aprenda a jogar Bakugan Battle Brawlers™.
+common.29	Personalize seu personagem e seu deck.
+common.30	Mude as opções do jogo.
+common.31	Desbloqueie no modo História.
+common.32	Continuar
+common.33	Recomeçar
+common.34	Mudar configurações
+common.35	Mudar tutorial
+common.36	Sair
+common.38	Voltar
+common.39	Praticar de novo.
+common.43	TURNO 
+common.44	Opções do jogador
+common.45	Escolha o personagem
+common.46	Opções do jogo
+common.47	Trocar deck
+common.48	Escolha o campo de batalha
+common.57	Batalha individual
+common.58	Batalha Tag Team
+common.62	Não há Wii Remotes suficientes conectados. \nQuer que todos os jogadores usem um único Wii Remote?
+common.63	Conecte mais Wii Remotes.{F100}
+common.64	Escolha as regras da partida.
+common.76	Dificuldade da CPU
+common.77	Fácil
+common.78	Normal
+common.79	Difícil
+common.81	Equipes
+common.82	Nível de obstáculos
+common.83	Ligado
+common.84	Desligado
+common.85	Disponível
+common.86	Indisponível
+common.87	SIM
+common.88	NÃO
+common.90	Fácil
+common.91	Normal
+common.92	Difícil
+common.99	PULO
+common.100	ACELERAÇÃO
+common.103	DEFESA
+common.104	PULO
+common.105	ACELERAÇÃO
+common.108	DEFESA
+common.114	Escolha um tipo de carta.
+common.115	Mire com o +Control Pad e aperte ①.
+common.116	Pegue um Bakugan apertando ① + ②.
+common.117	 Para guiar, segure ① ou ② e incline o Wii Remote. Para os lados vira, para a frente acelera e para trás freia.
+common.118	Para acelerar, segure ② e incline o Wii Remote para a frente. \nPara frear, segure ② e incline o Wii Remote para trás.
+common.119	Escolha um Bakugan para o STAY.
+common.120	Final Battle - Regras especiais\n- Cada jogador tem só um Bakugan\n- Os jogadores se revezam colocando uma Gate Card\n- Vence quem conseguir três Gate Cards primeiro\n- Double Stands não são permitidos
+common.122	Trocar deck
+common.131	③ Detalhes
+common.132	ALEATÓRIO
+common.134	⑥ Info
+common.135	Aponte para um espaço livre e aperte ① para colocar a Gate Card.
+common.136	Escolha o Bakugan
+common.137	CARTA
+common.138	Lançar
+common.139	Pegar carta
+common.140	Mover Bakugan
+common.143	RESULTADOS
+common.144	NV
+common.145	⑦Mirar
+common.148	Menu do Double Stand
+common.149	ROLETA DE ATRIBUTOS!
+common.150	① PARAR
+common.151	Selecionar carta ⑦
+common.152	COMEÇOU!
+common.153	GANHOU A GATE CARD!
+common.154	Aperte [point]+① para escolher
+common.155	Aperte ① para usar a Ability Card atual.
+common.156	Aperte e segure ①.
+common.157	 venceu
+common.158	[point]+① Detalhes
+common.159	⑦Mirar ①Confirmar ②Zoom
+common.160	Escolha uma Gate Card para colocar no campo de batalha. ⑯ Selecionar carta. ⑥ Detalhes da carta. Aponte para a tela e aperte ① para colocar a carta.
+common.161	Normal
+common.172	DERROTA
+common.173	SEU BAKUGAN VENCEU!
+common.174	VITÓRIA
+common.176	Stay conseguido
+common.177	Errou
+common.179	APERTE ①
+common.180	Equipe Vermelha
+common.181	Equipe Azul
+common.189	Cidade
+common.191	Loja Bakugan
+common.192	Escolha o atributo
+common.193	Escolha o Bakugan
+common.195	Escolha a cor da carta
+common.196	Escolha a carta
+common.198	ÓCULOS
+common.199	CHAPÉU
+common.200	CAMISA
+common.201	CALÇA
+common.202	CINTO
+common.203	CALÇADO
+common.204	LUVAS
+common.205	CELULAR
+common.206	Parque
+common.207	1 contra 1
+common.209	Batalha Tag Team
+common.212	LOJA BAKUGAN
+common.213	INFO DO OPONENTE
+common.214	SALVAR
+common.215	PAUSA
+common.216	FIM DE JOGO
+common.218	Partida
+common.219	Campeonato
+common.220	VITÓRIA
+common.221	Contra Masquerade
+common.222	Contra Marduk
+common.225	Jogo
+common.228	Voltar ao menu principal.
+common.229	Voltar ao jogo.
+common.232	TORNEIO ULTIMATE BATTLE
+common.233	Salvando ...
+common.237	Você não tem pontos suficientes.
+common.242	Comprar Bakugan
+common.243	Comprar cartas
+common.245	Ouro
+common.246	Prata
+common.247	Cobre
+common.248	Vermelho
+common.249	Verde
+common.250	Azul
+common.251	PRÓXIMA PARTIDA
+common.253	DADOS
+common.254	CIDADE
+common.255	SALVAR
+common.260	Preço
+common.261	Pontos disponíveis
+common.264	Tem certeza?
+common.267	Recompensa
+common.268	Recompensa por Gate Card
+common.269	Recompensa por Bakugan vencido
+common.270	Total de Bakugan Points
+common.271	BP atual
+common.272	Recompensa por destruição
+common.273	INTERVALO
+common.274	Ranking Bakugan
+common.275	Pontos do ranking
+common.276	Prêmio
+common.277	Entrada
+common.278	Torneio Neo Challengers
+common.279	Torneio Supreme Tag Team
+common.280	Torneio Brave Battlers
+common.281	Torneio Maximum Power
+common.282	Torneio Bakugan Master Cup
+common.283	Torneio Ultimate Battle
+common.285	Tom 1
+common.286	Tom 2
+common.287	Tom 3
+common.288	Tom 4
+common.289	Tom 5
+common.290	Curto
+common.291	Raspado
+common.292	Penteado
+common.293	Bagunçado
+common.294	Moicano
+common.295	Black power
+common.296	Castanho
+common.297	Preto
+common.298	Loiro
+common.299	Grisalho
+common.300	Castanho
+common.301	Puxado para cima
+common.302	Puxado para baixo
+common.303	Grande
+common.304	Arrebitado
+common.305	Comprido
+common.306	Adunco
+common.307	Redondo
+common.308	Cheio
+common.309	Boné
+common.310	Touca
+common.311	Aba larga
+common.312	Boina
+common.313	Caubói
+common.314	Azul
+common.315	Grisalho
+common.316	Vermelho
+common.317	Amarelo
+common.318	Branco
+common.319	Roxo
+common.320	Quadrado
+common.321	Oval
+common.322	Esportivo
+common.323	Aviador
+common.324	Jaqueta
+common.325	Camiseta
+common.326	Regata
+common.327	Estiloso
+common.328	Japonês
+common.329	Jaqueta de couro
+common.330	Esportivo
+common.331	Bermuda
+common.332	Jeans
+common.333	Comprido
+common.334	Japonês
+common.335	Perneiras
+common.336	Tênis
+common.337	Couro
+common.338	Trilha
+common.339	Esportivo
+common.340	Botas de couro
+common.341	Coturnos
+common.342	Normal
+common.343	Luvas do Dan
+common.344	Luvas do Shun
+common.345	Branco
+common.346	Sem dedos
+common.347	Criador de personagem
+common.349	Tom de pele
+common.350	Cabelo
+common.351	Olhos
+common.352	Nariz
+common.353	Boca
+common.354	Chapéu
+common.355	Óculos
+common.356	Camisa
+common.357	Calça
+common.358	Calçado
+common.359	Luvas
+common.361	Quer terminar de editar \no personagem e salvar?
+common.362	Isto vai sortear a aparência do seu personagem. Tudo bem?
+common.364	Nome
+common.368	Ranking Mundial Bakugan
+common.369	Sua posição
+common.370	Os 10 melhores
+common.371	Editar deck
+common.372	Apagar
+common.373	EDITAR
+common.378	Nome do deck
+common.379	Espaço
+common.380	Apagar letra
+common.381	Limpar
+common.382	Meu Quarto
+common.384	Pessoal
+common.385	COLEÇÃO
+common.386	DICAS
+common.387	SALVAR
+common.389	Pessoal
+common.390	Armário
+common.391	Info
+common.392	Ranking
+common.395	Info
+common.396	Dados do jogador
+common.397	Ranking Bakugan
+common.398	TOTAL DE BAKUGAN POINTS
+common.400	TEMPO DE JOGO
+common.401	Vitórias e derrotas
+common.402	BATALHAS
+common.403	VITÓRIAS
+common.404	DERROTAS
+common.405	% DE VITÓRIAS
+common.407	MENOR NÚMERO DE TURNOS
+common.408	Turno
+common.409	% de Stands certos
+common.412	Número
+common.413	Info
+common.414	Título
+common.415	Vitórias por tipo de jogo
+common.416	Vitórias por oponente
+common.417	Bakugan mais usado
+common.418	Melhor atributo
+common.419	% de uso
+common.422	Pontos usados
+common.423	RANKING MUNDIAL BAKUGAN
+common.424	Coleção
+common.425	Coleção de Bakugan
+common.426	Coleção de cartas
+common.428	DICAS
+common.433	Treino de lançamento
+common.439	Escolha os dados
+common.440	NOVO JOGO
+common.444	Salvando.\nNão aperte o botão POWER nem RESET.
+common.445	Salvo com sucesso.
+common.446	Os dados salvos foram apagados.
+common.447	Tem certeza?
+common.448	Já existem dados salvos. \nTem certeza de que quer gravar por cima?
+common.449	Continuar sem salvar
+common.450	Você não poderá salvar. \nContinuar mesmo assim?
+common.451	Apagado com sucesso.
+common.453	MÚSICA
+common.454	EFEITOS
+common.455	VOZ
+common.462	Balance o Wii Remote para ganhar G-Power!
+common.472	NÍVEL
+common.474	PRONTO?
+common.476	P* APERTE ①
+common.480	BATALHA!
+common.483	BÔNUS!
+common.501	Interferência
+common.503	Curto
+common.508	Tem certeza?
+common.509	Continuar com o deck escolhido?
+common.511	Mudar nome
+common.513	NOVO JOGO
+common.514	Nome
+common.515	Último save
+common.516	Tempo de jogo
+common.519	Escolha os dados
+common.520	Tem certeza de que quer apagar estes dados?
+common.521	Apagar
+common.522	SIM
+common.523	NÃO
+common.524	NOVO JOGO
+common.525	Nome
+common.527	Tempo de jogo
+common.531	Tem certeza de que quer apagar estes dados?
+common.532	Tem certeza de que quer gravar por cima destes dados?
+common.533	⑥Apagar
+common.534	SIM
+common.535	NÃO
+common.536	Novos dados
+common.538	Quer salvar o seu progresso?
+common.539	Salvando. \nNão aperte o botão POWER nem RESET.
+common.540	Salvo. Aperte qualquer botão para continuar.
+common.541	Apagado. \nAperte qualquer botão.
+common.542	Tem certeza de que quer apagar estes dados?
+common.543	Tem certeza de que quer gravar por cima destes dados?
+common.544	SIM
+common.545	NÃO
+common.546	Intervalo
+common.547	Batalha
+common.549	Info do oponente
+common.550	Cidade
+common.551	Salvar
+common.552	Quer salvar o seu progresso?
+common.558	Nível da batalha
+common.559	Nível 1
+common.560	Nível 2
+common.561	Nível 3
+common.562	Aleatório
+common.563	Dinâmico
+common.567	TROCA DE G-POWER!
+common.568	AJUDANTE
+common.571	Procura-se ajudante!
+common.572	Aponte para um Bakugan com o Wii Remote e segure ① e ② para pegá-lo.
+common.573	Para guiar o seu Bakugan, segure ② e incline o Wii Remote para a esquerda ou para a direita.
+common.574	Você pode atirar no Bakugan do oponente durante o lançamento dele. Mire no Bakugan e aperte ① ou ② para atirar.
+common.577	Espetado
+common.578	Pequeno
+common.579	Pequeno
+common.580	Fino
+common.581	Moletom
+common.583	Couro
+common.584	Luvas
+common.586	Atire no símbolo do atributo do seu Bakugan para ganhar G-Power!
+common.588	Aja na hora certa com os símbolos em movimento para ganhar G-Power!
+common.589	REFORÇO DE G-POWER!
+common.590	G-POWER PARADO!
+common.591	RELÓGIO PARADO!
+common.592	GRANDE VANTAGEM!
+common.593	CAPRICHO DO DESTINO!
+common.594	Tranças
+common.595	Aleatório
+common.596	Criado
+common.608	Padrão
+common.609	Aleatório
+common.620	LIGADO
+common.621	DESLIGADO
+common.623	Voltar ao menu principal?\nOs dados não salvos serão perdidos.
+common.624	②VOLTAR
+common.625	Se é a sua primeira vez em Bakugan: Battle Brawlers, experimente antes o modo Tutorial. \n① OK
+common.629	Battle Item destruído
+common.632	VITÓRIA
+common.633	Parabéns!
+common.634	①Ver ②Pular
+common.636	ITENS PERDIDOS
+common.638	①Batalhar ②Pular batalha
+common.646	Escolha uma Gate Card para onde mover o seu Bakugan.
+common.647	MUDANÇA DE G-POWER
+common.648	Ability Cards bloqueadas
+common.649	① ou ⑥ VOLTAR
+common.650	COMEÇA A BATALHA
+common.652	Voltando ao menu principal.\nO progresso não salvo será perdido.\nTudo bem?
+common.653	Recompensa do campo de batalha
+common.654	①+②: Pegar um Bakugan
+common.655	Aponte o Wii Remote para a tela.
+common.657	Quer praticar os lançamentos?
+common.658	PRATICAR
+common.660	BOA!
+common.661	Balance o Wii Remote para lançar.
+common.662	O G-Power do seu Bakugan mudou por causa da Gate Card! ① Continuar ⑥ Detalhes
+common.663	Você pode usar uma Ability Card para levar vantagem! ⑯ Mover cursor. ① Continuar. ⑥ Detalhes.
+common.665	RESISTÊNCIA
+common.666	VELOCIDADE
+common.667	RESISTÊNCIA
+common.668	VELOCIDADE
+common.669	Special Shot disponível!
+common.670	Quer criar um novo arquivo de save?
+common.671	Continuar sem salvar
+common.672	Voltar à escolha de dados salvos
+common.673	Salvando
+common.674	Continuar sem salvar nem carregar
+common.675	Apagar um arquivo de save
+common.676	Verificando a memória do Wii. Não aperte o botão POWER nem RESET.
+common.678	Quadro de avisos
+common.680	Carta
+common.681	Prêmios
+common.691	Brasão Pyrus
+common.692	Brasão Aquos
+common.693	Brasão Haos
+common.694	Brasão Darkus
+common.695	Brasão Subterra
+common.696	Brasão Ventus
+common.697	Medalha de ouro
+common.698	Medalha de cristal
+common.699	Escudo Bakugan
+common.700	Escudo de cartas
+common.701	Troféu Bakugan
+common.702	Torneio Neo Challengers
+common.703	Torneio Supreme Tag Team
+common.704	Torneio Brave Battlers
+common.705	Torneio Maximum Power
+common.706	Torneio Bakugan Master Cup
+common.707	Torneio Ultimate Battle
+common.708	Arena de torneios
+common.709	MEU QUARTO
+common.710	LOJA BAKUGAN
+common.711	PARQUE
+common.712	Laranja
+common.713	Castanho-claro
+common.714	1 contra 1
+common.715	Batalha Tag Team
+common.717	GRANDE BATALHA
+common.718	Recompensa do campo de batalha
+common.719	BATALHA
+common.721	DADOS
+common.722	SALVAR
+common.723	Nome
+common.724	Pontos do ranking
+common.725	BP ganhos
+common.726	BP atual
+common.727	Pontos do ranking
+common.728	CANCELAR
+common.730	COPIAR
+common.731	O deck escolhido agora será usado.\nTerminou de editar o deck?
+common.735	INDIVIDUAL
+common.737	EQUIPE
+common.739	Ability Cards favoritas
+common.740	Gate Cards favoritas
+common.741	Prêmios
+common.746	Primeira batalha
+common.747	Segunda batalha
+common.748	Terceira batalha
+common.749	Quarta batalha
+common.750	Quartas de final
+common.751	Semifinal
+common.752	Final
+common.754	1 contra 1
+common.755	BATALHA EM EQUIPE
+common.757	GRANDE BATALHA
+common.758	Esta é a batalha final contra Darkus! \nMonte um deck com Leonidas como seu único Bakugan.
+common.760	PARQUE
+common.761	Atributos disponíveis
+common.762	Vença todos os desafiantes em batalhas 1 contra 1 no Parque.
+common.763	Junte todos os Bakugan
+common.764	Junte todas as cartas
+common.765	Chegue ao 1º lugar do ranking
+common.766	Vença todos os jogadores do Parque depois de terminar o modo História.
+common.767	Junte todos os Bakugan e cartas e seja o 1º lugar do ranking Bakugan.
+common.768	Vença Dan e o Drago evoluído no Parque.
+common.769	Vença Dan e Dual Hydranoid no Parque.
+common.770	Vença Shun e Storm Skyress no Parque.
+common.771	Vença Runo e Blade Tigrerra no Parque.
+common.772	Vença Julie e Hammer Gorem no Parque.
+common.773	Vença Marucho e o Preyas evoluído no Parque.
+common.774	Vença Dan no Parque.
+common.775	Vença Masquerade no Parque.
+common.776	Vença Shun no Parque.
+common.777	Vença Runo no Parque.
+common.778	Vença Julie no Parque.
+common.779	Vença Marucho no Parque.
+common.780	Vença Chan Lee no Parque.
+common.781	Vença Klaus no Parque.
+common.782	Vença Julio no Parque.
+common.783	Vença Julie no Parque.
+common.784	Vença Komba no Parque.
+common.785	Vença Marduk e Battle Ax Vladitor no Parque.
+common.786	Vença os Battle Brawlers no Parque.
+common.787	Vença Marduk no Parque.
+common.788	Você não digitou um nome. Digite um nome.
+common.789	COLEÇÃO ESPECIAL
+common.791	Aleatório
+common.795	Quer usar este deck?
+common.796	Este deck está pronto para uso.
+common.799	Tem certeza de que quer criar um deck aleatório?
+common.800	CONCLUIR
+common.801	Sair da edição de deck?
+common.804	Voltar à tela de título.
+common.806	Carregando...
+common.807	Atributos disponíveis
+common.812	TODOS OS JOGADORES RECUPERAM AS ABILITY CARDS
+common.813	VOCÊ RECUPERA TODAS AS ABILITY CARDS
+common.814	Selecionado
+common.815	TREINO DE LANÇAMENTO
+common.816	PADRÃO
+common.818	Nome do deck
+common.820	O deck foi editado.
+common.827	④Apagar  ③Copiar
+common.828	①Selecionar  ②Cancelar
+common.830	Salvando. Não aperte o botão POWER nem RESET.
+common.833	Qual nome de deck você quer mudar?
+common.834	Balance o Wii Remote na hora certa!
+common.835	Balance o Wii Remote como aparece na tela!
+common.836	Balance!
+common.837	Não balance!
+common.838	Balance para os lados!
+common.839	Balance para cima e para baixo!
+common.840	Faça um círculo!
+common.841	Apagar arquivo
+common.842	Nenhum
+common.843	TORNEIO PYRUS
+common.844	TORNEIO AQUOS
+common.845	TORNEIO HAOS
+common.846	TORNEIO DARKUS
+common.847	TORNEIO SUBTERRA
+common.848	TORNEIO VENTUS
+common.849	③Aleatório
+common.852	Você vai voltar ao menu principal. \nTudo bem?
+common.853	Quer tentar de novo?
+common.854	Você vai voltar à sala de preparação. \nTudo bem?
+common.855	Você vai recomeçar a batalha. \nTudo bem?
+common.856	Você vai recomeçar a batalha com as mesmas configurações.\nTudo bem?
+common.857	Você vai mudar as opções e recomeçar a batalha. Tudo bem?
+common.858	Você vai voltar ao menu do tutorial.\nTudo bem?
+common.859	Menu de pausa
+common.860	Bela batalha!
+common.862	APERTE ①
+common.863	③Aleatório ⑥Editar deck
+common.864	Você vai voltar à cidade.\nTudo bem?
+common.865	Fácil
+common.866	Normal
+common.867	Difícil
+common.869	Automático
+common.870	Manual
+common.872	Automático
+common.873	Manual
+common.874	④ Trocar deck
+common.875	③ Opções do jogo
+common.877	③ Opções do jogador
+common.879	SEM DADOS
+common.880	Vença Billy no Parque.
+common.881	Escolha o atributo de que você gosta.
+common.885	As inscrições para o torneio começaram:\n{F100}!
+common.886	Novos itens na loja!
+common.887	Agora você pode ir ao Parque!
+common.888	Agora você pode ir à loja!
+common.889	Agora você pode ir ao "Meu Quarto"!\nLá você recebe DICAS dos Brawlers e aprende mais sobre o jogo!
+common.890	Torneio atual: {F100}
+common.891	Dan está esperando você no parque!
+common.892	Dan está esperando você no parque!
+common.893	Usar Ability Cards
+common.895	Na loja você compra Bakugan e cartas novos e melhora os seus Bakugan.
+common.896	No Meu Quarto você edita o deck, troca de visual no armário, salva o jogo, vê os seus dados e muito mais.
+common.897	No Parque você encontra oponentes de torneios anteriores e pode pedir uma revanche.
+common.898	Na Arena de torneios você batalha contra rivais do mundo todo.
+common.905	Darkus - O atributo da escuridão.
+common.906	Subterra - O atributo da terra.
+common.907	Ventus - O atributo do vento.
+common.908	Pyrus - O atributo do fogo.
+common.909	Haos - O atributo da luz.
+common.910	Aquos - O atributo da água.
+common.912	Pronto!
+common.914	Escolha o atributo dos Bakugan que você quer ver.
+common.915	O Torneio Supreme Tag Team está em andamento.  Quem usa Aquos leva vantagem neste torneio.
+common.916	O Torneio Brave Battlers está em andamento.  Quem usa Subterra leva vantagem neste torneio.
+common.917	O Torneio Maximum Power está em andamento.  Quem usa Ventus leva vantagem neste torneio.
+common.918	O Torneio Bakugan Master Cup está em andamento. Quem usa Pyrus leva vantagem neste torneio.
+common.919	O Torneio Ultimate Battle está em andamento.  Quem usa Haos leva vantagem neste torneio.
+common.920	Pode ser uma boa ideia comprar alguns Bakugan Aquos.
+common.921	Pode ser uma boa ideia comprar alguns Bakugan Subterra.
+common.922	Pode ser uma boa ideia comprar alguns Bakugan Ventus.
+common.923	Pode ser uma boa ideia comprar alguns Bakugan Pyrus.
+common.924	Pode ser uma boa ideia comprar alguns Bakugan Haos.
+common.925	Desbloqueável no modo História.
+common.926	Efeito do atributo
+common.929	Você ganhou 1.000 BP!
+common.930	Warius de bronze já está à venda na loja!
+common.931	Você já usou este código!
+common.936	Você ganhou 5.000 BP!
+common.937	Você ganhou 10.000 BP!
+common.938	Terminou de escolher o seu deck?
+common.939	Quer usar o deck escolhido e sair da edição de deck?
+common.940	Carregando os dados do personagem. Aguarde.
+common.941	Carregando o seu personagem.\nAguarde.
+common.942	Efeito do atributo
+common.943	Você já venceu Shuji!\nQuer fazer o tutorial de novo?
+common.944	Tutorial pulado!
+common.947	②⑥ Voltar
+common.948	② Cancelar ④③ Mover o cursor ⑤ Acentos ⑥ Maiúsculas
+common.949	⑤ Mudar dificuldade
+common.950	NA HORA CERTA!
+common.951	PASSOU LONGE!
+common.952	DADOS SALVOS
+common.953	DADOS DO SISTEMA
+common.954	②CONCLUIR
+common.955	Quer sair da edição do personagem sem salvar?
+common.956	Salvando...
+common.957	Voltar ao menu principal.\nQuer salvar o seu progresso?
+common.958	O progresso não salvo será perdido. \nTem certeza de que quer voltar ao menu principal?
+common.959	Dan está esperando você no parque.
+common.960	Dan está esperando você no parque.
+common.961	Inglês
+common.962	Alemão
+common.963	Francês
+common.964	Espanhol
+common.965	Italiano
+common.966	Holandês
+common.967	Português
+common.968	Idioma
+common.969	⑥Editar deck
+common.972	Você ganhou 100.000 BP!
+common.973	Você ganhou 500.000 BP!
+common.974	Escolha do torneio
+common.975	Boas-vindas ao UBT. \nOs desafiantes aqui são os melhores dos melhores; venha com um deck forte.
+common.976	Apagando.\nNão aperte o botão POWER nem RESET.
+common.977	Copiando.\nNão aperte o botão POWER nem RESET.
+common.978	Deck atual
+common.979	Guie o seu Bakugan com ⑫ . Use também ⑬ para curvas mais fechadas. Puxe ⑪ para acelerar e ⑩ para frear.
+common.980	Guie o seu Bakugan segurando ⑪ e usando ⑫ . Use também ⑬ para curvas mais fechadas.
+common.981	Batalhe com até 4 jogadores.
+common.982	Não há controles suficientes conectados. \nQuer que todos os jogadores usem um único controle?
+common.983	Conecte mais controles.{F100}
+common.985	Mire com ⑫ e aperte ① .
+common.986	Aperte ① para escolher o Bakugan que vai lançar.
+common.987	Aperte ① para escolher o Bakugan que vai lançar.
+common.988	Puxe ⑪ para acelerar. Puxe ⑩ para frear. Puxe ⑪ e ⑩ ao mesmo tempo para dar meia-volta.
+common.990	④ Detalhes
+common.992	Use ⑫ ⑦ + ① para colocar
+common.994	⑧ ⑨ Tipo de lançamento
+common.995	① PARAR
+common.996	Selecionar carta ⑧ ⑨
+common.997	⑫ + ① para escolher
+common.998	Aperte ① para usar a \nAbility Card atual.
+common.999	Aperte ①
+common.1000	④ Detalhes
+common.1001	⑫ Mirar  ① Travar mira  ⑲ Zoom
+common.1002	Escolha uma Gate Card para colocar no campo de batalha. ⑧ ⑨ Selecionar carta  ⑫ Selecionar o lugar  ① Colocar a carta  ④ Detalhes
+common.1003	Você pode atirar no Bakugan do oponente durante o lançamento dele. Mire com ⑫ e puxe ⑪ para atirar.
+common.1004	APERTE ① PARA CONTINUAR
+common.1006	Aumente o G-Power movendo ⑫ e ⑬ bem rápido para cima e para baixo ou para os lados!
+common.1007	P* APERTE ①
+common.1008	⑥ Apagar
+common.1009	Mova ⑫ como os ícones da tela!
+common.1010	Puxe ⑪ para acelerar o seu Bakugan. Puxe ⑩ para frear.
+common.1011	① OK  ② VOLTAR
+common.1012	Se é a sua primeira vez em Bakugan: Battle Brawlers, experimente antes o modo Tutorial. \n① OK
+common.1014	① Ver  ② Pular
+common.1015	① Batalhar  ② Pular batalha
+common.1016	① ou ④ VOLTAR
+common.1017	⑫ + ①:Selecionar Bakugan
+common.1018	Mire com ⑫ e aperte ① .
+common.1019	O G-Power do seu Bakugan mudou por causa da Gate Card! ① Continuar  ④ Detalhes
+common.1020	Você pode usar uma Ability Card para levar vantagem! ⑯ Selecionar  ① Confirmar  ④ Detalhes
+common.1021	⑥ Armazenamento  ① OK  ④ Apagar
+common.1022	① Selecionar  ② Cancelar
+common.1023	Mova ⑫ e ⑬ como os ícones da tela!
+common.1024	Mova ⑫ e ⑬ como os ícones da tela!
+common.1025	Para cima e para baixo ou para os lados!
+common.1026	Pare!
+common.1027	Para os lados!
+common.1028	Para cima e para baixo!
+common.1029	Em círculo!
+common.1030	① OK  ② VOLTAR ③ Aleatório
+common.1031	APERTE ①
+common.1032	③ Aleatório ④ Editar deck
+common.1033	④ Trocar deck
+common.1034	③ Opções do jogo
+common.1035	③ OPÇÕES DO JOGADOR
+common.1036	O Medidor de Força enche sozinho. Puxe ⑪ para escolher a força. Para lançar, solte ⑪ quando os anéis da mira estiverem alinhados.
+common.1037	O Medidor de Força enche sozinho. Puxe ⑪ para escolher a força.
+common.1038	Para lançar, solte ⑪ quando os anéis da mira estiverem alinhados.
+common.1039	② VOLTAR
+common.1040	② Cancelar ③ ④ Mover o cursor ⑤ Acentos ⑥ Maiúsculas
+common.1041	⑧ ⑨ Mudar dificuldade
+common.1042	② Concluir
+common.1043	④ Editar deck
+common.1044	VIBRAÇÃO
+common.1045	⑥ ARMAZENAMENTO
+common.1046	⑥ ENTRAR NA BATALHA
+common.1047	Mirar
+common.1048	Atirar
+common.1049	⑪ DEFINIR FORÇA  ② VOLTAR
+common.1050	⑪ LANÇAR  ② VOLTAR
+common.1051	① PULAR
+common.1052	① ou ④ VOLTAR
+common.1054	① Pular texto
+common.1055	① Pular texto  ② Voltar
+common.1056	② VOLTAR
+common.1057	① DETALHES  ② VOLTAR
+common.1058	① ou ② CONTINUAR
+common.1059	⑯ PÁGINA ANTERIOR/SEGUINTE  ② VOLTAR
+common.1060	⑯ Selecionar  ① OK  ② VOLTAR
+common.1061	⑯ ALTERNAR  ① OK  ② VOLTAR
+common.1062	① OK  ② CONCLUIR  ⑥ DETALHES
+common.1063	⑥ DETALHES
+common.1064	⑯ Selecionar  ① OK  ② VOLTAR
+common.1065	Aperte ① no controle que você quer usar.
+common.1066	⑬ Girar
+common.1067	Apagando o jogo. Não desligue o console.
+common.1068	Tem certeza de que quer apagar este jogo?
+common.1069	Você vai voltar à cidade. \nTudo bem?
+common.1070	Sair
+common.1071	Dificuldade
+common.1072	Castanho-escuro
+common.1073	Tem certeza de que quer sair para o menu do tutorial? O progresso não salvo será perdido.
+common.1074	Tem certeza de que quer sair para o menu principal? O progresso não salvo será perdido.
+common.1075	Pequeno
+common.1076	Grande
+common.1077	BATALHA EM EQUIPE
+common.1078	Atire no símbolo do atributo do seu Bakugan com o gatilho direito para ganhar G-Power!
+common.1079	Aja na hora certa com os símbolos em movimento, apertando os botões ou movendo o analógico esquerdo, para ganhar G-Power!
+common.1082	Tempo de jogo
+common.1083	Batalhas
+common.1084	Vitória(s)
+common.1085	Derrotas
+common.1086	Menor número de turnos
+common.1087	% de vitórias
+common.1088	⑧ ⑨ Tipo de lançamento ⑫ Selecionar Bakugan ① OK ② Voltar
+common.1089	Escolha o dispositivo de armazenamento
+common.1090	Continuar sem salvar
+common.1091	Tem certeza de que quer sair para o menu principal? O progresso não salvo será perdido.
+common.1092	Quer terminar de editar o seu personagem?
+common.1093	Puxe
+common.1094	VAZIO
+common.1095	Vitória(s)
+common.1096	⑥ Armazenamento
+common.1097	Controles que ainda faltam conectar:
+common.1098	Desbloqueie no modo História.
+common.1099	Preto
+common.1100	Tem certeza de que quer sair? O progresso não salvo será perdido.
+common.1101	Tem certeza de que quer mudar as opções e sair? O progresso não salvo será perdido.
+common.1102	Tem certeza de que quer recomeçar?  O progresso não salvo será perdido.
+common.1103	P1
+common.1104	P2
+common.1105	P3
+common.1106	P4
+common.1110	O progresso não salvo será perdido. Tem certeza de que quer voltar ao menu principal?
+common.1111	Batalha de jogadores
+
+card.1	Gargonoid recebe o bônus da Gate em dobro!
+card.5	Manion recebe o bônus da Gate em dobro!
+card.9	Terrorclaw recebe o bônus da Gate em dobro!
+card.13	Cycloid recebe o bônus da Gate em dobro!
+card.17	Gorem recebe o bônus da Gate em dobro!
+card.21	Ravenoid recebe o bônus da Gate em dobro!
+card.25	Warius recebe o bônus da Gate em dobro!
+card.29	Monarus recebe o bônus da Gate em dobro!
+card.33	Harpus recebe o bônus da Gate em dobro!
+card.37	Fortress recebe o bônus da Gate em dobro!
+card.41	Sirenoid recebe o bônus da Gate em dobro!
+card.45	Dragonoid recebe o bônus da Gate em dobro!
+card.49	Delta Dragonoid ⑭ recebe o bônus da Gate em dobro!
+card.53	Tigrerra recebe o bônus da Gate em dobro!
+card.57	Blade Tigrerra recebe o bônus da Gate em dobro!
+card.61	Preyas recebe o bônus da Gate em dobro!
+card.65	Preyas ⑭ Angelos/Diablos recebe o bônus da Gate em dobro!
+card.69	Hammer Gorem recebe o bônus da Gate em dobro!
+card.73	Skyress recebe o bônus da Gate em dobro!
+card.77	Storm Skyress recebe o bônus da Gate em dobro!
+card.81	Hydranoid recebe o bônus da Gate em dobro!
+card.85	Dual Hydranoid recebe o bônus da Gate em dobro!
+card.89	Reaper recebe o bônus da Gate em dobro!
+card.93	Tentaclear recebe o bônus da Gate em dobro!
+card.97	Juggernoid recebe o bônus da Gate em dobro!
+card.101	Robotallion recebe o bônus da Gate em dobro!
+card.105	Saurus recebe o bônus da Gate em dobro!
+card.109	Serpenoid recebe o bônus da Gate em dobro!
+card.113	Falconeer recebe o bônus da Gate em dobro!
+card.117	Stinglash recebe o bônus da Gate em dobro!
+card.121	Griffon recebe o bônus da Gate em dobro!
+card.125	Laserman recebe o bônus da Gate em dobro!
+card.129	Centipoid recebe o bônus da Gate em dobro!
+card.133	Fear Ripper recebe o bônus da Gate em dobro!
+card.137	Siege recebe o bônus da Gate em dobro!
+card.269	O Bakugan com o menor G-Power impresso recebe o dobro do bônus de G-Power.
+card.273	O Bakugan com o maior G-Power impresso recebe o dobro do bônus de G-Power.
+card.277	Cada Bakugan de um jogador que usa só atributos diferentes ganha +200 G-Power.
+card.281	Cada Bakugan de um jogador que usa só atributos diferentes ganha +100 G-Power.
+card.285	Cada Bakugan ganha +100 G-Power por Gate Card que o seu dono venceu.
+card.289	Cada Bakugan ganha +200 G-Power por Gate Card que o seu dono venceu.
+card.293	Os Bakugan trocam de G-Power entre si.
+card.297	Os Bakugan trocam de G-Power entre si.
+card.301	O Bakugan do jogador com menos Gate Cards ganha +200 G-Power.
+card.305	Nenhuma Ability Card pode ser usada.
+card.309	O Bakugan do jogador com mais Gate Cards ganha +200 G-Power.
+card.313	Depois da batalha, todos os jogadores recuperam todas as Ability Cards.
+card.317	O jogador com o maior G-Power impresso não pode usar Ability Cards.
+card.321	O jogador com o menor G-Power impresso não pode usar Ability Cards.
+card.325	Cada Bakugan Subterra e Aquos ganha +100 G-Power.
+card.329	O Bakugan que ficou de pé primeiro nesta carta ganha +100 G-Power.
+card.333	Cada Bakugan Aquos ganha +200 G-Power.
+card.337	Cada Bakugan Haos ganha +200 G-Power.
+card.341	Cada Bakugan Ventus ganha +200 G-Power.
+card.345	O Bakugan que ficou de pé por último nesta carta ganha +200 G-Power.
+card.349	O jogador com menos Gate Cards recupera todas as Ability Cards usadas.
+card.353	O Bakugan que ficou de pé primeiro nesta carta perde metade do seu G-Power impresso.
+card.357	Cada Bakugan Pyrus ganha +200 G-Power.
+card.361	Cada Bakugan Darkus ganha +200 G-Power.
+card.365	O jogador com menos Gate Cards recupera todas as Ability Cards usadas.
+card.369	O Bakugan do jogador com menos Gate Cards ganha +100 G-Power.
+card.373	O Bakugan do jogador com mais Gate Cards ganha +100 G-Power.
+card.377	Cada Bakugan Ventus e Haos ganha +100 G-Power.
+card.381	Cada Bakugan Subterra ganha +200 G-Power.
+card.385	O Bakugan que ficou de pé primeiro nesta carta ganha +200 G-Power.
+card.389	Cada Bakugan Pyrus e Darkus ganha +100 G-Power.
+card.393	Durante a batalha. +50 G-Power.
+card.397	Durante a batalha. +50 G-Power.
+card.401	Durante a batalha. +100 G-Power.
+card.405	Durante a batalha. +50 G-Power.
+card.409	Durante a batalha. +100 G-Power.
+card.413	Durante a batalha. +100 G-Power.
+card.417	Durante a batalha. +50 G-Power.
+card.421	Durante a batalha. +50 G-Power.
+card.425	Durante a batalha. +50 G-Power.
+card.429	Durante a batalha. +100 G-Power.
+card.433	Durante a batalha. +100 G-Power.
+card.437	Se o atributo do seu Bakugan for diferente do atributo do oponente, o seu Bakugan ganha +50 G-Power.
+card.441	Se o atributo do seu Bakugan for diferente do atributo do oponente, o seu Bakugan ganha +100 G-Power.
+card.445	Durante a batalha. +100 G-Power.
+card.449	Destrói o Battle Item do seu oponente.
+card.453	Durante a batalha. +50 G-Power por Gate Card que o seu oponente venceu.
+card.457	Durante a batalha. +100 G-Power se o inimigo for Subterra, Haos ou Darkus.
+card.461	Durante a batalha. +200 G-Power se o oponente for Pyrus, Aquos ou Ventus.
+card.465	Durante a batalha. +100 G-Power se você tiver Tigrerra ou Blade Tigrerra na mão.
+card.469	Durante a batalha. +100 G-Power se o inimigo for Aquos, Ventus ou Haos.
+card.473	Durante a batalha. +150 G-Power se o inimigo tiver mais G-Power.
+card.477	Durante a batalha. +200 G-Power se o oponente for Pyrus, Ventus ou Darkus.
+card.481	Gorem ganha +200 G-Power.
+card.485	Hydranoid ganha +200 G-Power.
+card.489	Dual Hydranoid ganha +400 G-Power.
+card.493	Dragonoid ganha +200 G-Power.
+card.497	Delta Dragonoid ⑭ ganha +400 G-Power.
+card.501	Storm Skyress ganha +400 G-Power.
+card.505	Tentaclear ganha +200 G-Power.
+card.509	Tigrerra ganha +200 G-Power.
+card.513	Blade Tigrerra ganha +400 G-Power.
+card.517	Preyas ganha +200 G-Power.
+card.521	Hammer Gorem ganha +400 G-Power.
+card.525	Skyress ganha +200 G-Power.
+card.529	Cycloid ganha +200 G-Power.
+card.533	Sirenoid ganha +200 G-Power.
+card.537	Fortress ganha +200 G-Power.
+card.541	Harpus ganha +200 G-Power.
+card.545	Durante a batalha. +100 G-Power se o inimigo for Aquos, Subterra ou Haos.
+card.549	Durante a batalha. +50 G-Power.
+card.553	Durante a batalha. +60 G-Power.
+card.557	Durante a batalha. +60 G-Power.
+card.561	Durante a batalha. +80 G-Power.
+card.565	Durante a batalha na sua Gate Card, +100 G-Power.
+card.569	Durante a batalha numa Gate Card inimiga. +150 G-Power.
+card.573	Durante a batalha numa Gate Card inimiga. +150 G-Power.
+card.577	Durante a batalha. +100 G-Power.
+card.581	Durante a batalha. +50 G-Power.
+card.585	Durante a batalha. +100 G-Power.
+card.589	Durante a batalha. +60 G-Power.
+card.593	Durante a batalha. +60 G-Power.
+card.597	Durante a batalha. +80 G-Power.
+card.601	Durante a batalha numa Gate Card inimiga. +150 G-Power.
+card.605	Durante a batalha na sua Gate Card. +100 G-Power.
+card.609	Durante a batalha numa Gate Card inimiga. +150 G-Power.
+card.613	Durante a batalha. +60 G-Power.
+card.617	Durante a batalha. +50 G-Power por Gate Card que você venceu.
+card.621	Durante a batalha. +50 G-Power por Gate Card que você venceu.
+card.625	Durante a batalha. +100 G-Power se o inimigo tiver G-Power impresso maior.
+card.629	Durante a batalha. +120 G-Power se o inimigo tiver G-Power impresso maior.
+card.633	Durante a batalha. +120 G-Power se o inimigo tiver G-Power impresso maior.
+card.637	Se você tiver Bakugan Pyrus e Darkus na mão, o Bakugan em batalha ganha +200 G-Power.
+card.641	Se você tiver Bakugan Ventus e Haos na mão, o Bakugan em batalha ganha +200 G-Power.
+card.645	Se você tiver Bakugan Subterra e Aquos na mão, o Bakugan em batalha ganha +200 G-Power.
+card.649	Se o Bakugan do oponente for Subterra e o seu for Pyrus, o seu Bakugan ganha +200 G-Power.
+card.653	Se o Bakugan do oponente for Haos e o seu for Subterra, o seu Bakugan ganha +200 G-Power.
+card.657	Se o Bakugan do oponente for Darkus e o seu for Haos, o seu Bakugan ganha +200 G-Power.
+card.661	Se o Bakugan do oponente for Aquos e o seu for Darkus, o seu Bakugan ganha +200 G-Power.
+card.665	Se o Bakugan do oponente for Ventus e o seu for Aquos, o seu Bakugan ganha +200 G-Power.
+card.669	Se o Bakugan do oponente for Pyrus e o seu for Ventus, o seu Bakugan ganha +200 G-Power.
+card.673	Se os Bakugan na sua mão forem Pyrus, Aquos e Haos, o seu Bakugan em batalha ganha +400 G-Power.
+card.677	Se os Bakugan na sua mão forem Subterra, Ventus e Darkus, o seu Bakugan em batalha ganha +400 G-Power.
+card.681	Leonidas recebe o bônus da Gate em dobro!
+card.685	Omega Leonidas recebe o bônus da Gate em dobro!
+card.689	Vladitor recebe o bônus da Gate em dobro!
+card.693	Battle Ax Vladitor recebe o bônus da Gate em dobro!
+card.697	Leonidas ganha +200 G-Power.
+card.701	Omega Leonidas ganha +400 G-Power.
+card.705	Vladitor ganha +200 G-Power.
+card.709	Battle Ax Vladitor ganha +400 G-Power.
+card.713	O seu Bakugan ganha o G-Power que sair na roleta. (máx. 100)
+card.717	O seu Bakugan ganha o G-Power que sair na roleta. (máx. 200)
+card.721	O seu Bakugan ganha o G-Power que sair na roleta. (máx. 400)
+card.725	Durante a batalha. +150 G-Power.
+card.729	Durante a batalha. +150 G-Power.
+card.733	Durante a batalha. +150 G-Power.
+card.737	Durante a batalha. +150 G-Power.
+card.741	Durante a batalha. +150 G-Power.
+card.745	Durante a batalha. +150 G-Power.
+card.749	Se o atributo do seu Bakugan for diferente do atributo do oponente, o seu Bakugan ganha +150 G-Power.
+card.753	Permite escolher uma Shooting Battle.
+card.757	Permite escolher uma Power Battle.
+card.761	Permite escolher uma Timing Battle.
+
+DecksetName.0	DECK 1 DE DAN
+DecksetName.1	DECK 2 DE DAN
+DecksetName.2	DECK 3 DE DAN
+DecksetName.3	DECK 4 DE DAN
+DecksetName.4	DECK 5 DE DAN
+DecksetName.5	DECK 6 DE DAN
+DecksetName.6	DECK 1 DE RUNO
+DecksetName.7	DECK 2 DE RUNO
+DecksetName.8	DECK 3 DE RUNO
+DecksetName.9	DECK 4 DE RUNO
+DecksetName.10	DECK 5 DE RUNO
+DecksetName.11	DECK 6 DE RUNO
+DecksetName.12	DECK 1 DE MARUCHO
+DecksetName.13	DECK 2 DE MARUCHO
+DecksetName.14	DECK 3 DE MARUCHO
+DecksetName.15	DECK 4 DE MARUCHO
+DecksetName.16	DECK 5 DE MARUCHO
+DecksetName.17	DECK 6 DE MARUCHO
+DecksetName.18	DECK 1 DE SHUN
+DecksetName.19	DECK 2 DE SHUN
+DecksetName.20	DECK 3 DE SHUN
+DecksetName.21	DECK 4 DE SHUN
+DecksetName.22	DECK 5 DE SHUN
+DecksetName.23	DECK 6 DE SHUN
+DecksetName.24	DECK 1 DE JULIE
+DecksetName.25	DECK 2 DE JULIE
+DecksetName.26	DECK 3 DE JULIE
+DecksetName.27	DECK 4 DE JULIE
+DecksetName.28	DECK 5 DE JULIE
+DecksetName.29	DECK 6 DE JULIE
+DecksetName.30	DECK 1 DE MASQUERADE
+DecksetName.31	DECK 2 DE MASQUERADE
+DecksetName.32	DECK 3 DE MASQUERADE
+DecksetName.33	DECK 4 DE MASQUERADE
+DecksetName.34	DECK 5 DE MASQUERADE
+DecksetName.35	DECK 6 DE MASQUERADE
+DecksetName.36	DECK 1 DE BILLY
+DecksetName.37	DECK 2 DE BILLY
+DecksetName.38	DECK 3 DE BILLY
+DecksetName.39	DECK 4 DE BILLY
+DecksetName.40	DECK 5 DE BILLY
+DecksetName.41	DECK 6 DE BILLY
+DecksetName.42	DECK 1 DE KLAUS
+DecksetName.43	DECK 2 DE KLAUS
+DecksetName.44	DECK 3 DE KLAUS
+DecksetName.45	DECK 4 DE KLAUS
+DecksetName.46	DECK 5 DE KLAUS
+DecksetName.47	DECK 6 DE KLAUS
+DecksetName.48	DECK 1 DE CHAN LEE
+DecksetName.49	DECK 2 DE CHAN LEE
+DecksetName.50	DECK 3 DE CHAN LEE
+DecksetName.51	DECK 4 DE CHAN LEE
+DecksetName.52	DECK 5 DE CHAN LEE
+DecksetName.53	DECK 6 DE CHAN LEE
+DecksetName.54	DECK 1 DE JULIO
+DecksetName.55	DECK 2 DE JULIO
+DecksetName.56	DECK 3 DE JULIO
+DecksetName.57	DECK 4 DE JULIO
+DecksetName.58	DECK 5 DE JULIO
+DecksetName.59	DECK 6 DE JULIO
+DecksetName.60	DECK 1 DE KOMBA
+DecksetName.61	DECK 2 DE KOMBA
+DecksetName.62	DECK 3 DE KOMBA
+DecksetName.63	DECK 4 DE KOMBA
+DecksetName.64	DECK 5 DE KOMBA
+DecksetName.65	DECK 6 DE KOMBA
+DecksetName.66	DECK 1 DE SHUJI
+DecksetName.67	DECK 2 DE SHUJI
+DecksetName.68	DECK 3 DE SHUJI
+DecksetName.69	DECK 4 DE SHUJI
+DecksetName.70	DECK 5 DE SHUJI
+DecksetName.71	DECK 6 DE SHUJI
+DecksetName.72	DECK 1 DE AKIRA
+DecksetName.73	DECK 2 DE AKIRA
+DecksetName.74	DECK 3 DE AKIRA
+DecksetName.75	DECK 4 DE AKIRA
+DecksetName.76	DECK 5 DE AKIRA
+DecksetName.77	DECK 6 DE AKIRA
+DecksetName.78	DECK 1 DE JEWLS
+DecksetName.79	DECK 2 DE JEWLS
+DecksetName.80	DECK 3 DE JEWLS
+DecksetName.81	DECK 4 DE JEWLS
+DecksetName.82	DECK 5 DE JEWLS
+DecksetName.83	DECK 6 DE JEWLS
+DecksetName.84	DECK 1 DE JENNY
+DecksetName.85	DECK 2 DE JENNY
+DecksetName.86	DECK 3 DE JENNY
+DecksetName.87	DECK 4 DE JENNY
+DecksetName.88	DECK 5 DE JENNY
+DecksetName.89	DECK 6 DE JENNY
+DecksetName.90	DECK 1 DE MARDUK
+DecksetName.91	DECK 2 DE MARDUK
+DecksetName.92	DECK 3 DE MARDUK
+DecksetName.93	DECK 4 DE MARDUK
+DecksetName.94	DECK 5 DE MARDUK
+DecksetName.95	DECK 6 DE MARDUK
+DecksetName.96	DECK 1 DO TUTORIAL
+DecksetName.97	DECK 2 DO TUTORIAL
+
+system.4	Não conecte nem retire o acessório do controle.
+system.5	Há um erro no Wii Remote. \nConsulte o manual do Wii.
+system.6	A memória do Wii Remote está sem dados ou danificada.
+system.7	A memória do Wii Remote tem dados de um jogo que não é Bakugan Battle Brawlers™. \nGravar por cima?
+system.8	A memória do Wii Remote tem dados de outro jogo. \nGravar por cima?
+system.9	A memória do Wii Remote já tem dados de Bakugan Battle Brawlers™. \nGravar por cima?
+system.10	A bateria está acabando.
+system.11	A comunicação com o Wii Remote foi interrompida.
+system.12	Aperte os botões 1 e 2 ao mesmo tempo.
+system.16	Salvando. Não aperte o botão POWER nem RESET.
+system.17	Não há espaço suficiente na memória do Wii. \nLibere 1 bloco movendo dados para um cartão SD ou apagando dados na tela de gerenciamento.
+system.18	Não há espaço suficiente na memória do Wii. \nMova dados para um cartão SD ou apague dados na tela de gerenciamento.
+system.19	O arquivo de Bakugan Battle Brawlers não pode ser usado porque está danificado.
+system.20	A memória do Wii está danificada.\nConsulte o manual do Wii.
+system.22	Não foi possível acessar a memória do Wii.\nConsulte o manual do Wii.
+system.23	Houve um erro ao acessar a memória do Wii.\nConsulte o manual do Wii.
+system.26	Bakugan Battle Brawlers™\nDados salvos
+system.28	Último save:{F103}/{F102}/{F101}
+system.29	Tempo de jogo:{F101}:{F102}:{F103}
+system.30	Nenhum dispositivo de armazenamento escolhido.  \nÉ preciso escolher um para salvar o progresso.\nContinuar sem salvar?
+system.31	O dispositivo de armazenamento não tem espaço livre para salvar. \nSão necessários [No0] KB livres.
+system.32	O dispositivo de armazenamento não tem espaço livre para salvar.
+system.33	Acessando o dispositivo de armazenamento.  Não desligue nem retire o dispositivo.
+system.34	O dispositivo de armazenamento escolhido não está disponível. \nEscolha outro.
+system.35	O dispositivo de armazenamento escolhido não está disponível.\nEscolha outro.
+system.36	O dispositivo de armazenamento escolhido parece estar danificado e não pode ser usado.
+system.37	O dispositivo de armazenamento escolhido não está disponível.
+system.38	Ligar o salvamento automático?
+system.39	Desligar o salvamento automático?
+system.40	Salvando o jogo.  \nNão desligue o console.
+system.41	Não foi possível salvar.
+system.42	Tem certeza de que quer carregar? O progresso não salvo será perdido.
+system.43	Carregando o jogo.  Não desligue o console.
+system.44	Não foi possível carregar.
+system.45	Salvando o jogo.  Não desligue o console.
+system.46	Não foi possível salvar.
+system.47	Tem certeza de que quer sair?  Todo o progresso não salvo será perdido.
+system.48	Tem certeza de que quer gravar por cima deste jogo?
+system.49	Salvando o jogo.  Não desligue o console.
+system.50	O jogo salvo parece estar danificado e não pode ser usado. Você pode apagá-lo e começar outro.
+system.51	Não foi possível ler o disco.
+system.52	Você não entrou com um perfil de jogador.  Para salvar o progresso e ganhar conquistas, é preciso entrar com um perfil.\nContinuar sem salvar?
+system.53	Nenhum jogo salvo encontrado. Criar um novo?
+system.54	O perfil de jogador em uso mudou. Voltando à tela de título.
+system.55	O perfil de jogador em uso mudou. Voltando à tela de título.
+system.57	Não há jogo salvo de Bakugan Battle Brawlers™.\n\nCriar um novo?
+system.58	Você não poderá salvar o progresso do jogo.  Continuar sem salvar?
+system.59	Não há jogo salvo de Bakugan Battle Brawlers™.\n\nCriar um novo?
+system.60	Você não poderá salvar o progresso do jogo.  Continuar sem salvar?
+system.61	Não foi possível salvar: sem acesso \nao dispositivo escolhido.  Quer escolher outro dispositivo de armazenamento?
+system.62	Parado
+system.63	Jogando o modo História.
+system.64	Jogando o modo Battle Arena.
+system.65	Em batalha.
+system.66	No menu principal.
+system.67	No menu principal
+system.68	Jogando o Tutorial
+system.69	No Meu Quarto, pronto para a batalha!
+system.70	No Parque.
+system.71	Na loja.
+system.72	No Torneio Neo Challengers.
+system.73	No Torneio Supreme Tag Team.
+system.74	No Torneio Brave Battlers Championship.
+system.75	No Torneio Maximum Championship.
+system.76	No Torneio Bakugan Masters Cup.
+system.77	No Torneio Ultimate Battle.
+system.78	Na Final Battle.
+system.79	No campo de batalha Pyrus.
+system.80	No campo de batalha Aquos.
+system.81	No campo de batalha Subterra.
+system.82	No campo de batalha Ventus.
+system.83	No campo de batalha Haos.
+system.84	No campo de batalha Darkus.
+system.85	No campo de batalha padrão.
+system.86	No campo de batalha Battle Arena.
+system.87	Não foi possível acessar o dispositivo de armazenamento.  Verifique se ele está bem conectado.
+system.88	Um convidado não pode escolher o dispositivo de armazenamento.
+system.89	Entrar
+system.90	Continuar sem salvar
+system.91	Apagando o jogo. Não desligue o console
+system.92	Escolha um dispositivo de armazenamento.
+system.93	Não é possível salvar sem um perfil de jogador em uso.

@@ -57,7 +57,7 @@ Summary lines that matter:
   LB 0100, RB 0200. Times are seconds from process start; the pad holds the last value.
 - `tools\scripts\test\sheet.ps1 -Dirs … -Out x.png` — contact sheet of several runs side by side (e.g. native vs xenia).
 - Regenerate recompiled code after editing `config\bakugan.toml`:
-  `tools\XenonRecomp\build\XenonRecomp\XenonRecomp.exe config\bakugan.toml ppc\ppc_context.h`, then `-Build` (~5 min).
+  `tools\XenonRecomp\build\XenonRecomp\XenonRecomp.exe config\bakugan.toml tools\XenonRecomp\XenonUtils\ppc_context.h`, then `-Build` (~5 min).
 
 ## 4. Notes
 

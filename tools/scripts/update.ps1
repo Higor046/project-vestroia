@@ -78,7 +78,7 @@ if ($changed | Where-Object { $_ -match '^config/(bakugan|switch_tables)\.toml$'
     $recomp = Join-Path $root "tools\XenonRecomp\build\XenonRecomp\XenonRecomp.exe"
     if (-not (Test-Path $recomp)) { Finish 1 "XenonRecomp.exe não encontrado ($recomp)." }
     if (-not (Test-Path (Join-Path $root "game\default.xex"))) { Finish 1 "game\default.xex não encontrado: instale o jogo pelo launcher primeiro." }
-    & $recomp config\bakugan.toml ppc\ppc_context.h
+    & $recomp config\bakugan.toml tools\XenonRecomp\XenonUtils\ppc_context.h
     if ($LASTEXITCODE -ne 0) { Finish 1 "XenonRecomp falhou." }
 }
 

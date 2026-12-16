@@ -107,3 +107,42 @@ registers = ["r11", "r10"]
 name = "XmaRegisterStoreHook"
 address = 0x824004EC
 registers = ["r11", "r10"]
+
+# Lost wake-up in the game's two loading threads (file reader sub_82134720, model/texture builder sub_8212FA48).
+# With nothing to do they clear their event and then wait on it without a time limit; a request made between their
+# last look at the request flag and that clear was never seen: "Now Loading" for ever. Right before the wait, look
+# at the flag again and go back to the loop if there is a request (runtime/kernel/sync.cpp).
+[[midasm_hook]]
+name = "BuilderHasRequestHook"
+address = 0x8212FC18
+registers = ["r31"]
+jump_address_on_true = 0x8212FC24
+
+[[midasm_hook]]
+name = "ReaderHasRequestHook"
+address = 0x821348E0
+registers = ["r31"]
+jump_address_on_true = 0x821348EC
+
+# Same threads, the other half: the requester signals and then marks the thread as busy. If it is interrupted between
+# the two, the thread can finish and go to sleep first; the mark stays and every later request skips the signal
+# ("it is busy, it will look"). Always signal instead: a signal too many only costs one more turn of the loop.
+[[midasm_hook]]
+name = "AlwaysWakeHook"
+address = 0x8212FFE8
+registers = ["r31"]
+
+[[midasm_hook]]
+name = "AlwaysWakeHook"
+address = 0x8212FE4C
+registers = ["r30"]
+
+[[midasm_hook]]
+name = "AlwaysWakeHook"
+address = 0x82134C9C
+registers = ["r6"]
+
+[[midasm_hook]]
+name = "AlwaysWakeHook"
+address = 0x82134B14
+registers = ["r30"]

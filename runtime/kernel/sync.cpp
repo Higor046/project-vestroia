@@ -388,3 +388,34 @@ GUEST_IMPORT(RtlLeaveCriticalSection)
     if (rec == 0)
         GuestAtomic32(cs + 0x18).store(0, std::memory_order_release);
 }
+
+// ---------------------------------------------------------------------------
+// Mid-asm hooks (config/bakugan.toml): lost wake-up in the game's loading threads
+// ---------------------------------------------------------------------------
+// Both threads loop over: take a request if the flag is set, else NtClearEvent + infinite wait. The requester sets
+// the flag, then signals the event, so a signal that comes right before the clear is wiped and the thread sleeps on
+// a request it never saw. The hooks run between the clear and the wait, with the same test as the loop: a request
+// made before the clear is seen here, one made after it signals the event.
+static std::atomic<int> s_savedWakes{ 0 };
+
+static bool HasRequest(uint32_t self, uint32_t request, uint32_t busy, uint32_t quit, const char* name)
+{
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (r8(self + quit) == 1)
+        return true;
+    if (r8(self + busy) != 0 || r8(self + request) != 1)
+        return false;
+    int n = ++s_savedWakes;
+    if (n <= 5 || n % 100 == 0)
+        LOGI("Loading: %s had a request right before sleeping (%d so far)", name, n);
+    return true;
+}
+
+bool BuilderHasRequestHook(PPCRegister& self) { return HasRequest(self.u32, 76, 77, 79, "builder thread"); }
+bool ReaderHasRequestHook(PPCRegister& self) { return HasRequest(self.u32, 77, 78, 80, "reader thread"); }
+
+// `busy` was just read from the thread's "busy" mark, which can be stale: signal it anyway.
+void AlwaysWakeHook(PPCRegister& busy)
+{
+    busy.u64 = 0;
+}

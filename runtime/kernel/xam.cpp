@@ -1,4 +1,5 @@
 // XAM imports: users, input (host pads via vestroia::pad), content (saves), system UI, notifications, misc.
+#include "game_achievements.h"
 #include "objects.h"
 #include "text_prompt.h"
 #include "thread.h"
@@ -1023,7 +1024,19 @@ GUEST_IMPORT(XamParseGamerTileKey) { ctx.r3.u64 = ERROR_FILE_NOT_FOUND; }
 GUEST_IMPORT(XamWriteGamerTile) { ctx.r3.u64 = ERROR_FUNCTION_FAILED; }
 GUEST_IMPORT(XamReadString) { ctx.r3.u64 = ERROR_NOT_FOUND; }
 
-GUEST_IMPORT(XMsgStartIORequest) { ctx.r3.u64 = CompleteOverlapped(ctx.r5.u32, ERROR_NOT_FOUND); }
-GUEST_IMPORT(XMsgStartIORequestEx) { ctx.r3.u64 = CompleteOverlapped(ctx.r5.u32, ERROR_NOT_FOUND); }
+// XMsgStartIORequest(app, message, overlapped, buffer, length)
+static uint32_t StartIORequest(PPCContext& ctx)
+{
+    uint32_t app = ctx.r3.u32, message = ctx.r4.u32;
+    if (app == 0xFB && message == 0x000B0008) // XUserWriteAchievements
+    {
+        achievements::OnWriteAchievements(ctx.r6.u32, ctx.r7.u32);
+        return CompleteOverlapped(ctx.r5.u32, ERROR_SUCCESS);
+    }
+    LOGT("XMsgStartIORequest(%X, %08X): not supported", app, message);
+    return CompleteOverlapped(ctx.r5.u32, ERROR_NOT_FOUND);
+}
+GUEST_IMPORT(XMsgStartIORequest) { ctx.r3.u64 = StartIORequest(ctx); }
+GUEST_IMPORT(XMsgStartIORequestEx) { ctx.r3.u64 = StartIORequest(ctx); }
 GUEST_IMPORT(XMsgInProcessCall) { ctx.r3.u64 = ERROR_NOT_FOUND; }
 GUEST_IMPORT(XMsgSystemProcessCall) { ctx.r3.u64 = ERROR_NOT_FOUND; }

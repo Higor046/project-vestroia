@@ -158,7 +158,7 @@ exit $code
                 }
                 std::wstring range = Widen(p.from) + L".." + Widen(p.to);
                 if (!present)
-                    p.error = allowFetch ? "commit nao encontrado no GitHub" : "versao nova ainda nao baixada";
+                    p.error = allowFetch ? vestroia::T("versão não encontrada no GitHub", "version not found on GitHub") : vestroia::T("a versão nova ainda não foi baixada", "the new version is not downloaded yet");
                 else if (update::Git(src, L"diff --name-only --no-renames " + Widen(p.from) + L" " + Widen(p.to), out, 60000) != 0)
                     p.error = "git diff falhou";
                 else

@@ -15,6 +15,7 @@ try {
         elseif ($f -match '^(game|ppc|shaders_pc|userdata[^/]*|build[^/]*|dist|test_runs|logs)/') { $reason = "generated / game-derived / player data folder" }
         elseif ($f -match '(^|/)image\.bin$') { $reason = "decrypted executable image" }
         elseif ($f -match 'ppc_recomp\.|ppc_func_mapping|shader_cache\.cpp|d3d_trace_gen\.cpp|stubs\.gen\.cpp') { $reason = "generated from the game" }
+        elseif ($f -match '\.xdbf$|(^|/)unlocked\.tsv$') { $reason = "achievements of the game / player data" }
         elseif ($f -match '(^|/)savegame') { $reason = "save file" }
         elseif ((Test-Path -LiteralPath $f) -and (Get-Item -LiteralPath $f).Length -gt 5MB) { $reason = "larger than 5 MB" }
         if ($reason) { $bad += "  $f  ($reason)" }

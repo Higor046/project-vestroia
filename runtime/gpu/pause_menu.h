@@ -4,6 +4,8 @@
 // host audio is silent and the emulated vblank stops.
 #pragma once
 
+struct ImFont;
+
 namespace rt::gpu::menu
 {
     // Read by the input, vblank and audio code.
@@ -25,6 +27,8 @@ namespace rt::gpu::menu
     bool Frame();
     // Fonts and style (ImGui context current).
     void Setup();
+    ImFont* BodyFont(); // after Setup
+    ImFont* BoldFont();
     // Feeds the controller to ImGui (before ImGui::NewFrame).
     void FeedGamepad();
     // "==== PLAYER MARK #n" in the log (F12 and the menu item); returns n.

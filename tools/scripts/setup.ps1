@@ -50,6 +50,20 @@ function InVs([string]$commandLine, [string]$what) {
     Check $what
 }
 
+# CMake and Ninja keep absolute paths: a build folder that came from another place (the install was moved to
+# another disk) is configured again from scratch. Only folders named "build" with a CMake cache are touched.
+function DropMovedBuild([string]$source, [string]$build) {
+    $cache = Join-Path $build "CMakeCache.txt"
+    if (-not (Test-Path $cache)) { return }
+    $line = Select-String -Path $cache -Pattern '^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$' | Select-Object -First 1
+    if (-not $line) { return }
+    $was = $line.Matches[0].Groups[1].Value.Replace('/', '\').TrimEnd('\')
+    $is = (Resolve-Path $source).Path.TrimEnd('\')
+    if ($was -ieq $is) { return }
+    Write-Host "$build veio de $was`: vai ser compilado de novo nesta pasta" -ForegroundColor Yellow
+    Remove-Item $build -Recurse -Force
+}
+
 # ---------------------------------------------------------------- 1. tools
 Step 1 "Conferindo as ferramentas de compilação"
 function FindVs {
@@ -157,6 +171,7 @@ Step 4 "Compilando os recompiladores (XenonRecomp, XenosRecomp)"
 $cfg = "-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl"
 foreach ($t in @(@{ Src = "tools\XenonRecomp"; Target = "XenonRecomp" }, @{ Src = "tools\XenosRecomp"; Target = "XenosRecomp" }, @{ Src = "tools\xexdump"; Target = "xexdump" })) {
     $b = Join-Path $t.Src "build"
+    DropMovedBuild (Join-Path $root $t.Src) (Join-Path $root $b)
     if (-not (Test-Path (Join-Path $b "build.ninja"))) { InVs "cmake -S `"$($t.Src)`" -B `"$b`" $cfg" "configurar $($t.Target)" }
     InVs "ninja -C `"$b`" $($t.Target)" "compilar $($t.Target)"
 }
@@ -261,6 +276,7 @@ if ((Test-Path "shaders_pc\hlsl") -and (StampOk $shStamp $shWant $xenosRev)) {
 
 # ---------------------------------------------------------------- 8. build + deploy
 Step 8 "Compilando o jogo (Bakugan.exe) - a parte mais demorada"
+DropMovedBuild $root (Join-Path $root "build")
 InVs "`"$root\build.cmd`" Bakugan" "compilar o jogo"
 $bin = Join-Path $root "build"
 if ($Deploy) {

@@ -2,6 +2,7 @@
 #include "../runtime/common.h"
 #include "../runtime/loader.h"
 #include "../runtime/memory.h"
+#include "../runtime/kernel/game_achievements.h"
 #include "../runtime/kernel/thread.h"
 #include "../runtime/xenia_glue/xe_glue.h"
 #include "../runtime/gpu/gpu.h"
@@ -270,6 +271,7 @@ int main(int argc, char** argv)
                        L"Could not load default.xex (corrupted file or a different version).");
         return 1;
     }
+    achievements::Init(g_userRoot);
     if (!(gpu::UseNative() ? gpu::Init("Project Vestroia - Bakugan: Battle Brawlers", 1280, 720)
                             : xegpu::Init("Project Vestroia - Bakugan: Battle Brawlers (Xenia GPU)", 1280, 720)))
     {

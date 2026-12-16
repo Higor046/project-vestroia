@@ -1,6 +1,9 @@
 // Project Vestroia in-game menu (see pause_menu.h). UI only; the presenter owns D3D12 / ImGui.
 #include "pause_menu.h"
+#include "achievement_toast.h"
+#include "achievement_ui.h"
 #include "button_icons.h"
+#include "../kernel/game_achievements.h"
 #include "../common.h"
 #include "gamepad.h"
 #include "pad_glyphs.h"
@@ -12,6 +15,7 @@
 #include <atomic>
 #include <filesystem>
 #include <string>
+#include <utility>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -49,9 +53,10 @@ namespace rt::gpu::menu
 
         std::atomic<bool> s_open{ false }, s_toggle{ false }, s_releaseWait{ false };
         std::atomic<uint64_t> s_closedAt{ 0 };
-        enum class Page { Main, Graphics, Options, Quit };
+        enum class Page { Main, Graphics, Options, Achievements, Quit };
         Page s_page = Page::Main;
         bool s_focusFirst = true;
+        bool s_colorsDirty = false; // ApplyColors at the start of the next menu frame
         vestroia::Settings s_settings;
         std::string s_status;
         uint64_t s_statusAt = 0;
@@ -59,10 +64,12 @@ namespace rt::gpu::menu
         ImFont* s_bold = nullptr;
         pad::State s_prev;
         bool s_padBack = false, s_padClose = false;
+        vestroia::achievements::Unlocked s_unlocked; // copy taken when the menu opens
+        int s_filter = 0;
 
         const ImVec4 kRed(0.843f, 0.098f, 0.125f, 1.0f);
-        const ImVec4 kInk(0.08f, 0.08f, 0.09f, 1.0f);
-        const ImVec4 kMuted(0.42f, 0.42f, 0.45f, 1.0f);
+        // Light / dark option (ApplyColors).
+        ImVec4 kInk, kMuted, kOk, kRedText;
 
         void SetPage(Page p)
         {
@@ -108,6 +115,42 @@ namespace rt::gpu::menu
             detail::RendererSetAntiAliasing(s_settings.aa);
             detail::RendererSetAnisotropy(s_settings.anisotropy);
             detail::RendererSetRenderScale(s_settings.renderScale);
+        }
+
+        void ApplyColors()
+        {
+            bool dark = vestroia::DarkTheme(s_settings.theme);
+            auto pick = [dark](ImVec4 light, ImVec4 night) { return dark ? night : light; };
+            kInk = pick(ImVec4(0.08f, 0.08f, 0.09f, 1), ImVec4(0.95f, 0.945f, 0.96f, 1));
+            kMuted = pick(ImVec4(0.42f, 0.42f, 0.45f, 1), ImVec4(0.65f, 0.635f, 0.685f, 1));
+            kOk = pick(ImVec4(0.10f, 0.55f, 0.25f, 1), ImVec4(0.33f, 0.815f, 0.525f, 1));
+            kRedText = pick(kRed, ImVec4(1.0f, 0.49f, 0.49f, 1));
+            ImGuiStyle& s = ImGui::GetStyle();
+            if (dark)
+                ImGui::StyleColorsDark(&s);
+            else
+                ImGui::StyleColorsLight(&s);
+            const ImVec4 hover = pick(ImVec4(1.0f, 0.86f, 0.86f, 1), ImVec4(0.36f, 0.16f, 0.185f, 1));
+            const ImVec4 press = pick(ImVec4(1.0f, 0.78f, 0.78f, 1), ImVec4(0.46f, 0.15f, 0.18f, 1));
+            ImVec4* c = s.Colors;
+            c[ImGuiCol_WindowBg] = pick(ImVec4(1, 1, 1, 0.97f), ImVec4(0.102f, 0.098f, 0.122f, 0.965f));
+            c[ImGuiCol_Text] = kInk;
+            c[ImGuiCol_TextDisabled] = kMuted;
+            c[ImGuiCol_Button] = pick(ImVec4(0.92f, 0.92f, 0.94f, 1), ImVec4(0.188f, 0.180f, 0.224f, 1));
+            c[ImGuiCol_ButtonHovered] = hover;
+            c[ImGuiCol_ButtonActive] = press;
+            c[ImGuiCol_FrameBg] = pick(ImVec4(0.895f, 0.895f, 0.92f, 1), ImVec4(0.165f, 0.157f, 0.196f, 1));
+            c[ImGuiCol_FrameBgHovered] = pick(ImVec4(1.0f, 0.93f, 0.93f, 1), ImVec4(0.235f, 0.160f, 0.190f, 1));
+            c[ImGuiCol_FrameBgActive] = pick(ImVec4(1.0f, 0.88f, 0.88f, 1), ImVec4(0.30f, 0.17f, 0.20f, 1));
+            c[ImGuiCol_CheckboxSelectedBg] = c[ImGuiCol_FrameBg];
+            c[ImGuiCol_CheckMark] = kRedText;
+            c[ImGuiCol_SliderGrab] = kRed;
+            c[ImGuiCol_SliderGrabActive] = ImVec4(0.650f, 0.060f, 0.090f, 1.0f);
+            c[ImGuiCol_Header] = pick(ImVec4(1.0f, 0.90f, 0.90f, 1), ImVec4(0.30f, 0.15f, 0.175f, 1));
+            c[ImGuiCol_HeaderHovered] = pick(ImVec4(1.0f, 0.84f, 0.84f, 1), hover);
+            c[ImGuiCol_HeaderActive] = press;
+            c[ImGuiCol_NavCursor] = kRedText;
+            c[ImGuiCol_PopupBg] = pick(ImVec4(1, 1, 1, 1), ImVec4(0.150f, 0.143f, 0.180f, 1));
         }
 
         void Save()
@@ -167,6 +210,9 @@ namespace rt::gpu::menu
         s_open = true;
         s_settings = vestroia::LoadSettings();
         s_settings.fullscreen = detail::PresenterFullscreen();
+        s_unlocked = achievements::GetUnlocked();
+        s_filter = 0;
+        s_colorsDirty = true; // the theme option may have changed
         SetPage(Page::Main);
         s_status.clear();
         HostAudioSetPaused(true);
@@ -182,6 +228,9 @@ namespace rt::gpu::menu
         HostAudioSetPaused(false);
         LOGI("Menu: closed (game resumed)");
     }
+
+    ImFont* BodyFont() { return s_body; }
+    ImFont* BoldFont() { return s_bold; }
 
     void Setup()
     {
@@ -203,30 +252,15 @@ namespace rt::gpu::menu
         if (!s_bold)
             s_bold = s_body;
         ImGuiStyle& s = ImGui::GetStyle();
-        ImGui::StyleColorsLight(&s);
         s.WindowRounding = 14;
         s.FrameRounding = 9;
         s.GrabRounding = 9;
         s.WindowBorderSize = 0;
         s.FramePadding = ImVec2(14, 9);
         s.ItemSpacing = ImVec2(10, 12);
+        s.ItemInnerSpacing = ImVec2(10, 6);
         s.WindowPadding = ImVec2(30, 26);
-        ImVec4* c = s.Colors;
-        c[ImGuiCol_WindowBg] = ImVec4(1, 1, 1, 0.97f);
-        c[ImGuiCol_Text] = kInk;
-        c[ImGuiCol_Button] = ImVec4(0.92f, 0.92f, 0.94f, 1);
-        c[ImGuiCol_ButtonHovered] = ImVec4(1.0f, 0.86f, 0.86f, 1);
-        c[ImGuiCol_ButtonActive] = ImVec4(1.0f, 0.78f, 0.78f, 1);
-        c[ImGuiCol_FrameBg] = ImVec4(0.95f, 0.95f, 0.96f, 1);
-        c[ImGuiCol_FrameBgHovered] = ImVec4(1.0f, 0.93f, 0.93f, 1);
-        c[ImGuiCol_FrameBgActive] = ImVec4(1.0f, 0.88f, 0.88f, 1);
-        c[ImGuiCol_CheckMark] = kRed;
-        c[ImGuiCol_SliderGrab] = kRed;
-        c[ImGuiCol_SliderGrabActive] = ImVec4(0.650f, 0.060f, 0.090f, 1.0f);
-        c[ImGuiCol_Header] = ImVec4(1.0f, 0.90f, 0.90f, 1);
-        c[ImGuiCol_HeaderHovered] = ImVec4(1.0f, 0.84f, 0.84f, 1);
-        c[ImGuiCol_NavCursor] = kRed;
-        c[ImGuiCol_PopupBg] = ImVec4(1, 1, 1, 1);
+        ApplyColors();
     }
 
     void FeedGamepad()
@@ -269,6 +303,8 @@ namespace rt::gpu::menu
         ImGuiIO& io = ImGui::GetIO();
         float scale = std::max(0.6f, io.DisplaySize.y / 720.0f);
         ImGui::GetStyle().FontScaleMain = scale;
+        if (std::exchange(s_colorsDirty, false))
+            ApplyColors();
         bool keep = true;
         if (s_toggle.exchange(false) || s_padClose)
             keep = false;
@@ -283,11 +319,12 @@ namespace rt::gpu::menu
         ImGui::Begin("##vestroia_menu", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                                 ImGuiWindowFlags_AlwaysAutoResize);
         ImGui::PushFont(s_bold, 0.0f);
-        ImGui::TextColored(kRed, "PROJECT VESTROIA");
+        ImGui::TextColored(kRedText, "PROJECT VESTROIA");
         ImGui::PopFont();
         ImGui::PushFont(s_bold, ImGui::GetStyle().FontSizeBase * 1.45f);
         ImGui::TextUnformatted(s_page == Page::Graphics  ? T("Gráficos", "Graphics")
                                : s_page == Page::Options ? T("Controles e som", "Controls and sound")
+                               : s_page == Page::Achievements ? T("Conquistas", "Achievements")
                                : s_page == Page::Quit    ? T("Sair do jogo?", "Quit the game?")
                                                          : T("Jogo pausado", "Game paused"));
         ImGui::PopFont();
@@ -304,6 +341,14 @@ namespace rt::gpu::menu
                 SetPage(Page::Graphics);
             if (BigButton(T("Controles e som", "Controls and sound")))
                 SetPage(Page::Options);
+            if (const auto& catalog = achievements::GetCatalog(); !catalog.items.empty())
+            {
+                int count = 0;
+                vestroia::achievements::UnlockedPoints(catalog, s_unlocked, &count);
+                std::string label = std::string(T("Conquistas", "Achievements")) + " (" + std::to_string(count) + T(" de ", " of ") + std::to_string(catalog.items.size()) + ")";
+                if (BigButton(label.c_str()))
+                    SetPage(Page::Achievements);
+            }
             if (BigButton(T("Marcar um problema no log", "Mark a problem in the log")))
             {
                 int n = MarkProblem();
@@ -456,10 +501,79 @@ namespace rt::gpu::menu
                 HostAudioSetFollowVideo(s_settings.followFps);
                 changed = true;
             }
+            if (ImGui::Checkbox(T("Avisar quando ganhar uma conquista", "Show a notice for each achievement"), &s_settings.achievementPopup))
+            {
+                toast::SetEnabled(s_settings.achievementPopup);
+                changed = true;
+            }
+            ImGui::SetNextItemWidth(comboW);
+            if (ImGui::BeginCombo(T("Idioma das conquistas", "Achievement language"), vestroia::achievements::LanguageName(s_settings.achievementLanguage)))
+            {
+                for (int i = 0; i <= vestroia::achievements::kLanguages; i++)
+                    if (ImGui::Selectable(vestroia::achievements::LanguageName(i), i == s_settings.achievementLanguage))
+                    {
+                        s_settings.achievementLanguage = i;
+                        toast::SetLanguage(i);
+                        changed = true;
+                    }
+                ImGui::EndCombo();
+            }
+            const char* themes[] = { T("Automático (tema do Windows)", "Automatic (Windows theme)"), T("Claro", "Light"), T("Escuro", "Dark") };
+            ImGui::SetNextItemWidth(comboW);
+            if (ImGui::Combo(T("Tema do menu", "Menu theme"), &s_settings.theme, themes, 3))
+                changed = s_colorsDirty = true;
             if (changed)
                 Save();
             ImGui::Spacing();
             if (BigButton(T("Voltar", "Back")) || (s_padBack && !ImGui::IsAnyItemActive()))
+                SetPage(Page::Main);
+            break;
+        }
+
+        case Page::Achievements:
+        {
+            namespace va = vestroia::achievements;
+            const va::Catalog& catalog = achievements::GetCatalog();
+            va::UiStyle st;
+            st.ink = kInk, st.muted = kMuted, st.ok = kOk, st.red = kRed;
+            st.track = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+            st.line = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+            st.rowHover = ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered);
+            st.bold = s_bold;
+            st.scale = scale;
+            st.icon = 50;
+            va::DrawSummary(catalog, s_unlocked, st);
+            // LB / RB (L1 / R1) change the filter.
+            int before = s_filter;
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false))
+                s_filter = (s_filter + 2) % 3;
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false))
+                s_filter = (s_filter + 1) % 3;
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.82f);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(kMuted, "%s", ps ? "L1" : "LB");
+            ImGui::SameLine(0, 8 * scale);
+            va::DrawFilter(s_filter, catalog, s_unlocked, st, 0);
+            ImGui::SameLine(0, 8 * scale);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(kMuted, "%s", ps ? "R1" : "RB");
+            if (s_filter != before)
+                s_focusFirst = true;
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10 * scale);
+            if (ImGui::BeginChild("##list", ImVec2(0, 330 * scale), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened))
+            {
+                if (s_focusFirst)
+                    ImGui::SetScrollY(0);
+                FocusFirst();
+                va::DrawList(catalog, s_unlocked, toast::GameIcons(), s_filter, va::ResolveLanguage(s_settings.achievementLanguage), st);
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+            if (BigButton(T("Voltar", "Back")) || s_padBack)
                 SetPage(Page::Main);
             break;
         }
@@ -484,7 +598,7 @@ namespace rt::gpu::menu
         if (!s_status.empty() && GetTickCount64() - s_statusAt < 6000)
         {
             ImGui::Spacing();
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.10f, 0.55f, 0.25f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, kOk);
             ImGui::TextWrapped("%s", s_status.c_str());
             ImGui::PopStyleColor();
         }

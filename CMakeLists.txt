@@ -41,6 +41,7 @@ execute_process(COMMAND ${BUILD_INFO_CMD})
 add_custom_target(VestroiaBuildInfo COMMAND ${BUILD_INFO_CMD} BYPRODUCTS ${BUILD_INFO_CPP} VERBATIM)
 
 add_library(VestroiaCommon STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/achievements.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/common/common.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/common/gamepad.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/common/iso.cpp
@@ -48,7 +49,7 @@ add_library(VestroiaCommon STATIC
     ${BUILD_INFO_CPP})
 add_dependencies(VestroiaCommon VestroiaBuildInfo)
 target_include_directories(VestroiaCommon PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/common)
-target_link_libraries(VestroiaCommon PRIVATE miniz SDL3::SDL3-static)
+target_link_libraries(VestroiaCommon PRIVATE miniz SDL3::SDL3-static windowscodecs ole32)
 target_compile_definitions(VestroiaCommon PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 
 set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
@@ -60,9 +61,9 @@ target_include_directories(ImGui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 target_compile_definitions(ImGui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_OBSOLETE_FUNCTIONS PRIVATE UNICODE _UNICODE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
 
 enable_language(RC)
-add_executable(ProjectVestroia WIN32 ${CMAKE_CURRENT_SOURCE_DIR}/launcher/main.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/update.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/rebuild.cpp
+add_executable(ProjectVestroia WIN32 ${CMAKE_CURRENT_SOURCE_DIR}/launcher/main.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/update.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/rebuild.cpp ${CMAKE_CURRENT_SOURCE_DIR}/launcher/relocate.cpp
                ${CMAKE_CURRENT_SOURCE_DIR}/launcher/launcher.rc)
-target_link_libraries(ProjectVestroia PRIVATE VestroiaCommon ImGui d3d11 dxgi d3dcompiler comdlg32 shell32 ole32 winhttp)
+target_link_libraries(ProjectVestroia PRIVATE VestroiaCommon ImGui d3d11 dxgi d3dcompiler comdlg32 shell32 ole32 winhttp dwmapi)
 target_compile_definitions(ProjectVestroia PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(ProjectVestroia PRIVATE /EHsc /Z7)
 target_link_options(ProjectVestroia PRIVATE /DEBUG)

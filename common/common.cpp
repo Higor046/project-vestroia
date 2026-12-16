@@ -142,6 +142,7 @@ namespace vestroia
         s.icons = std::clamp(get(L"input", L"icons", s.icons), 0, 2);
         s.mergePads = get(L"input", L"merge_pads", s.mergePads) != 0;
         s.language = std::clamp(get(L"general", L"language", 0), 0, 2);
+        s.theme = std::clamp(get(L"general", L"theme", s.theme), 0, 2);
         s.upscaler = std::clamp(get(L"graphics", L"upscaler", s.upscaler), 0, 1);
         s.sharpness = std::clamp(get(L"graphics", L"sharpness", s.sharpness), 0, 100);
         s.aa = std::clamp(get(L"graphics", L"aa", s.aa), 0, 2);
@@ -150,8 +151,20 @@ namespace vestroia
         s.fps60 = get(L"graphics", L"fps60", s.fps60) != 0;
         s.preset = std::clamp(get(L"graphics", L"preset", s.preset), 0, 4);
         s.fpsCounter = get(L"graphics", L"fps_counter", s.fpsCounter) != 0;
+        s.achievementLanguage = std::clamp(get(L"game", L"achievement_language", s.achievementLanguage), 0, 6);
+        s.achievementPopup = get(L"game", L"achievement_popup", s.achievementPopup) != 0;
         SetLanguage(s.language);
         return s;
+    }
+
+    bool DarkTheme(int theme)
+    {
+        if (theme != 0)
+            return theme == 2;
+        DWORD light = 1, size = sizeof(light);
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
+                     RRF_RT_REG_DWORD, nullptr, &light, &size);
+        return light == 0;
     }
 
     void ApplyGraphicsPreset(Settings& s, int preset)
@@ -205,6 +218,7 @@ namespace vestroia
         put(L"input", L"icons", std::to_wstring(s.icons));
         put(L"input", L"merge_pads", s.mergePads ? L"1" : L"0");
         put(L"general", L"language", std::to_wstring(s.language));
+        put(L"general", L"theme", std::to_wstring(s.theme));
         put(L"graphics", L"upscaler", std::to_wstring(s.upscaler));
         put(L"graphics", L"sharpness", std::to_wstring(s.sharpness));
         put(L"graphics", L"aa", std::to_wstring(s.aa));
@@ -213,6 +227,8 @@ namespace vestroia
         put(L"graphics", L"fps60", s.fps60 ? L"1" : L"0");
         put(L"graphics", L"preset", std::to_wstring(s.preset));
         put(L"graphics", L"fps_counter", s.fpsCounter ? L"1" : L"0");
+        put(L"game", L"achievement_language", std::to_wstring(s.achievementLanguage));
+        put(L"game", L"achievement_popup", s.achievementPopup ? L"1" : L"0");
         SetLanguage(s.language);
     }
 }

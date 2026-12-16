@@ -4,6 +4,7 @@
 // size) by postfx.cpp: bilinear or FSR 1, letterboxed to 16:9.
 #include "gpu.h"
 #include "../common.h"
+#include "achievement_toast.h"
 #include "pause_menu.h"
 #include "postfx.h"
 #include "vestroia.h"
@@ -15,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -96,6 +98,8 @@ namespace rt::gpu::detail
         bool s_imguiReady = false;
         ComPtr<ID3D12DescriptorHeap> s_rtvHeap, s_srvHeap;
         UINT s_rtvIncrement = 0, s_srvIncrement = 0, s_srvNext = 0;
+        constexpr UINT kSrvCount = 64;
+        std::vector<UINT> s_srvFree;
         constexpr UINT WM_APP_FULLSCREEN = WM_APP + 1; // wParam = on (from other threads)
 
         // Borderless fullscreen on the window's monitor (Alt+Enter / F11): the swap chain follows the
@@ -730,11 +734,19 @@ namespace rt::gpu::detail
     {
         void SrvAlloc(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu)
         {
-            UINT i = s_srvNext++;
+            // Dear ImGui recreates its font texture as it grows: freed slots are used again.
+            UINT i;
+            if (s_srvFree.empty())
+                i = std::min<UINT>(s_srvNext++, kSrvCount - 1);
+            else
+                i = s_srvFree.back(), s_srvFree.pop_back();
             cpu->ptr = s_srvHeap->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(i) * s_srvIncrement;
             gpu->ptr = s_srvHeap->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(i) * s_srvIncrement;
         }
-        void SrvFree(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_GPU_DESCRIPTOR_HANDLE) {}
+        void SrvFree(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D12_GPU_DESCRIPTOR_HANDLE)
+        {
+            s_srvFree.push_back(UINT((cpu.ptr - s_srvHeap->GetCPUDescriptorHandleForHeapStart().ptr) / s_srvIncrement));
+        }
 
         // Created the first time the menu opens.
         bool EnsureImGui()
@@ -747,7 +759,7 @@ namespace rt::gpu::detail
             failed = true;
             D3D12_DESCRIPTOR_HEAP_DESC hd = {};
             hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-            hd.NumDescriptors = 64;
+            hd.NumDescriptors = kSrvCount;
             hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
             if (FAILED(s_device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&s_srvHeap))))
                 return false;
@@ -792,8 +804,9 @@ namespace rt::gpu::detail
             s_list->Reset(s_allocator.Get(), nullptr);
         }
 
-        // Frame rate overlay, top-left corner of the window (Dear ImGui, same context as the menu).
-        void DrawFpsOverlay(D3D12_CPU_DESCRIPTOR_HANDLE rtv)
+        // Over the game (Dear ImGui, same context as the menu): frame rate in the top-left corner of the window
+        // and the "achievement unlocked" notice.
+        void DrawOverlay(D3D12_CPU_DESCRIPTOR_HANDLE rtv, bool fps, bool notice)
         {
             std::lock_guard lock(s_imguiMutex);
             ImGuiIO& io = ImGui::GetIO();
@@ -807,16 +820,24 @@ namespace rt::gpu::detail
             io.DisplaySize = ImVec2(cw, ch);
             io.DisplayFramebufferScale = ImVec2(float(s_outW) / cw, float(s_outH) / ch);
             ImGui::NewFrame();
-            ImGui::SetNextWindowPos(ImVec2(8, 8));
-            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.05f, 0.08f, 0.70f));
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
-            ImGui::Begin("##fps", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
-                                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
-            ImGui::Text("%s %2.0f fps", vestroia::T("Jogo", "Game"), s_fpsGame);
-            ImGui::Text("%s %2.0f fps", vestroia::T("Tela", "Screen"), s_fpsScreen);
-            ImGui::End();
-            ImGui::PopStyleColor(3);
+            if (fps)
+            {
+                ImGui::SetNextWindowPos(ImVec2(8, 8));
+                ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.05f, 0.08f, 0.70f));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+                ImGui::Begin("##fps", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
+                                               ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+                ImGui::Text("%s %2.0f fps", vestroia::T("Jogo", "Game"), s_fpsGame);
+                ImGui::Text("%s %2.0f fps", vestroia::T("Tela", "Screen"), s_fpsScreen);
+                ImGui::End();
+                ImGui::PopStyleColor(3);
+            }
+            if (notice)
+            {
+                float pw = std::min(cw, ch * s_frameW / s_frameH), ph = std::min(ch, cw * s_frameH / s_frameW); // the picture, without the bars
+                toast::Draw((cw - pw) / 2, (ch - ph) / 2, pw, ph, menu::BodyFont(), menu::BoldFont());
+            }
             ImGui::Render();
             io.ConfigFlags = flags;
             s_list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
@@ -882,8 +903,9 @@ namespace rt::gpu::detail
             }
             else
             {
-                if (s_showFps && EnsureImGui())
-                    DrawFpsOverlay(rtv);
+                bool fps = s_showFps, notice = toast::Active();
+                if ((fps || notice) && EnsureImGui())
+                    DrawOverlay(rtv, fps, notice);
                 if (s_queryHeap)
                     s_list->ResolveQueryData(s_queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, s_queryReadback.Get(), 0);
             }

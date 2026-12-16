@@ -66,6 +66,7 @@ namespace vestroia
         bool checkUpdates = true; // launcher looks for a newer version on GitHub
         bool autoUpdate = true;   // source checkout: install a new version by itself (game closed)
         int language = 0;         // 0 auto, 1 Portuguese, 2 English
+        int theme = 2;            // launcher and in-game menu: 0 auto (the Windows app theme), 1 light, 2 dark
         int icons = 0;            // button icons: 0 auto (controller in use), 1 Xbox, 2 PlayStation
         bool mergePads = true;    // every controller drives player 1 (no double input with DS4Windows)
         // [graphics] (runtime/gpu: presenter/postfx, renderer)
@@ -77,6 +78,9 @@ namespace vestroia
         bool fps60 = false;       // 60 fps by interpolation (game logic stays at 30)
         int preset = 4;           // 0 low, 1 medium, 2 high, 3 ultra, 4 custom
         bool fpsCounter = false;  // frame rate overlay (game / screen), F3 in game
+        // [game] (achievements.h)
+        int achievementLanguage = 0;  // 0 auto, 1 PT, 2 EN, 3 DE, 4 FR, 5 ES, 6 IT
+        bool achievementPopup = true; // notice on screen when one is unlocked
     };
     fs::path SettingsPath();
     Settings LoadSettings();
@@ -86,6 +90,8 @@ namespace vestroia
     void ApplyGraphicsPreset(Settings& s, int preset);
     const char* GraphicsPresetName(int preset); // translated
     void SaveSettings(const Settings& s);
+    // Settings::theme resolved: true = dark.
+    bool DarkTheme(int theme);
 
     // ---- bug report ----
     struct ReportResult { fs::path zip; std::string error; int files = 0; };

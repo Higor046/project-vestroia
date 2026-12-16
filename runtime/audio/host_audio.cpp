@@ -52,6 +52,27 @@ namespace rt
         std::atomic<int64_t> s_frameTimes[kFrameRing] = {}; // QPC of the last VdSwaps
         std::atomic<uint32_t> s_frameCount{ 0 };
 
+        // ---- achievement notice: a short rising arpeggio of our own, mixed over the game ----
+        std::atomic<bool> s_chimeStart{ false };
+        std::vector<float> s_chime; // mono; made on the render thread the first time
+        size_t s_chimePos = 0;
+        bool s_chimeOn = false;
+
+        void MakeChime()
+        {
+            s_chime.assign(kRate * 9 / 10, 0.0f);
+            const struct { double hz, at; } notes[] = { { 784, 0 }, { 1175, 0.09 }, { 1568, 0.18 } };
+            for (auto& n : notes)
+                for (size_t i = size_t(n.at * kRate); i < s_chime.size(); i++)
+                {
+                    double t = double(i) / kRate - n.at, w = 6.283185307179586 * n.hz * t;
+                    double envelope = std::min(t / 0.01, 1.0) * std::exp(-t * 8.5);
+                    s_chime[i] += float(0.13 * envelope * (std::sin(w) - std::sin(3 * w) / 9 + std::sin(5 * w) / 25)); // soft triangle
+                }
+            for (size_t i = 0; i < 960; i++) // no click at the end
+                s_chime[s_chime.size() - 1 - i] *= float(i) / 960;
+        }
+
         constexpr int kGrain = 1024;      // WSOLA window (frames, 21 ms)
         constexpr int kHop = kGrain / 2;  // output hop
         constexpr int kTolerance = 256;   // search +-5 ms around the nominal position
@@ -325,6 +346,20 @@ namespace rt
                         s_st.prevStart -= int64_t(keep / 2);
                     }
                 }
+                if (s_chimeStart.exchange(false))
+                {
+                    if (s_chime.empty())
+                        MakeChime();
+                    s_chimePos = 0;
+                    s_chimeOn = true;
+                }
+                if (s_chimeOn)
+                {
+                    for (UINT32 i = 0; i < total && s_chimePos < s_chime.size(); i++, s_chimePos++)
+                        for (int c = 0; c < 2; c++)
+                            outStart[i * 2 + c] = std::clamp(outStart[i * 2 + c] + s_chime[s_chimePos], -1.0f, 1.0f);
+                    s_chimeOn = s_chimePos < s_chime.size();
+                }
                 float volume = s_volume.load();
                 if (volume < 0.999f)
                     for (UINT32 i = 0; i < total * 2; i++)
@@ -363,6 +398,7 @@ namespace rt
     }
     void HostAudioSetFollowVideo(bool on) { s_followSetting = on; }
     void HostAudioSetPaused(bool paused) { s_paused = paused; }
+    void HostAudioPlayChime() { s_chimeStart = true; }
     void HostAudioLoadSettings()
     {
         vestroia::Settings s = vestroia::LoadSettings();

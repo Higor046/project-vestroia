@@ -3,13 +3,17 @@
 //   ProjectVestroia.exe                       the launcher
 //   ProjectVestroia.exe --extract-iso <iso> <dir>   extraction only (setup scripts), exit code 0/1
 //   ProjectVestroia.exe --report <out.txt> <description> [--saves]   builds the report zip, writes its path to out.txt
-//   ProjectVestroia.exe --page <home|install|options|report>   opens on that page
+//   ProjectVestroia.exe --page <home|achievements|install|options|report>   opens on that page
+//   ProjectVestroia.exe --install-iso <iso>   starts the install right away (launcher reopened in the chosen folder)
+//   ProjectVestroia.exe --moved-from <dir>    after the install was copied to this folder (relocate.h)
 // Updates: launcher/update.cpp checks GitHub at start and every 15 min (Options: check_updates).
 // Controllers (Xbox, DualShock 4, DualSense...) come through vestroia::pad (SDL3), read only while
 // the launcher window has the focus.
+#include "achievement_ui.h"
 #include "gamepad.h"
 #include "pad_glyphs.h"
 #include "rebuild.h"
+#include "relocate.h"
 #include "update.h"
 #include "vestroia.h"
 #include "resource.h"
@@ -26,6 +30,7 @@
 #include <commdlg.h>
 #include <tlhelp32.h>
 #include <shellapi.h>
+#include <dwmapi.h>
 #include <shlobj.h>
 
 #include <algorithm>
@@ -122,29 +127,50 @@ namespace
             g_logoSize = ImVec2(float(w), float(h));
     }
 
+    Settings g_settings;
+    HWND g_hwnd = nullptr;
+
     // ---- theme (colors of the logo: red, white, black) ----
     const ImVec4 kRed(0.843f, 0.098f, 0.125f, 1.0f);      // #D71920
     const ImVec4 kRedHover(0.925f, 0.200f, 0.220f, 1.0f);
     const ImVec4 kRedActive(0.650f, 0.060f, 0.090f, 1.0f);
-    const ImVec4 kInk(0.08f, 0.08f, 0.09f, 1.0f);
-    const ImVec4 kMuted(0.42f, 0.42f, 0.45f, 1.0f);
-    const ImVec4 kOk(0.10f, 0.55f, 0.25f, 1.0f);
-    const ImVec4 kAmber(0.90f, 0.58f, 0.05f, 1.0f);
-    const ImVec4 kPageBg(0.953f, 0.953f, 0.965f, 1.0f);   // content area
-    const ImVec4 kCardBorder(0.885f, 0.885f, 0.905f, 1.0f);
-    const ImVec4 kSideBg(0.086f, 0.086f, 0.106f, 1.0f);   // sidebar (#16161B)
     const ImVec4 kSideHover(0.15f, 0.15f, 0.18f, 1.0f);
     const ImVec4 kSideSelected(0.20f, 0.11f, 0.125f, 1.0f);
     const ImVec4 kSideText(0.91f, 0.91f, 0.93f, 1.0f);
     const ImVec4 kSideMuted(0.58f, 0.58f, 0.63f, 1.0f);
+    // These follow the light / dark option (ApplyTheme).
+    bool g_dark = false, g_themeChanged = false;
+    ImVec4 kInk, kMuted, kOk, kAmber;
+    ImVec4 kRedText;               // red text and icons on a card (lighter on dark)
+    ImVec4 kPageBg, kCard, kCardBorder;
+    ImVec4 kSideBg;
+    ImVec4 kKeyTop, kKeyEdge, kKeyBorder; // keycaps
     ImFont* g_fontBody = nullptr;
     ImFont* g_fontBold = nullptr;
     float g_dpi = 1.0f;
 
     void ApplyTheme()
     {
+        bool dark = g_dark = DarkTheme(g_settings.theme);
+        auto pick = [dark](ImVec4 light, ImVec4 night) { return dark ? night : light; };
+        kInk = pick(ImVec4(0.08f, 0.08f, 0.09f, 1), ImVec4(0.95f, 0.945f, 0.96f, 1));
+        kMuted = pick(ImVec4(0.42f, 0.42f, 0.45f, 1), ImVec4(0.65f, 0.635f, 0.685f, 1));
+        kOk = pick(ImVec4(0.10f, 0.55f, 0.25f, 1), ImVec4(0.33f, 0.815f, 0.525f, 1));
+        kAmber = pick(ImVec4(0.90f, 0.58f, 0.05f, 1), ImVec4(0.96f, 0.68f, 0.20f, 1));
+        kRedText = pick(kRed, ImVec4(1.0f, 0.49f, 0.49f, 1));
+        kPageBg = pick(ImVec4(0.953f, 0.953f, 0.965f, 1), ImVec4(0.090f, 0.086f, 0.106f, 1));
+        kCard = pick(ImVec4(1, 1, 1, 1), ImVec4(0.129f, 0.122f, 0.153f, 1));
+        kCardBorder = pick(ImVec4(0.885f, 0.885f, 0.905f, 1), ImVec4(0.204f, 0.196f, 0.239f, 1));
+        kSideBg = pick(ImVec4(0.086f, 0.086f, 0.106f, 1), ImVec4(0.051f, 0.047f, 0.063f, 1));
+        kKeyTop = pick(ImVec4(0.975f, 0.975f, 0.98f, 1), ImVec4(0.225f, 0.215f, 0.265f, 1));
+        kKeyEdge = pick(ImVec4(0.80f, 0.80f, 0.84f, 1), ImVec4(0.10f, 0.095f, 0.12f, 1));
+        kKeyBorder = pick(ImVec4(0.74f, 0.74f, 0.78f, 1), ImVec4(0.34f, 0.33f, 0.39f, 1));
         ImGuiStyle& s = ImGui::GetStyle();
-        ImGui::StyleColorsLight(&s);
+        s = ImGuiStyle(); // called again when the theme changes: ScaleAllSizes below is not cumulative
+        if (dark)
+            ImGui::StyleColorsDark(&s);
+        else
+            ImGui::StyleColorsLight(&s);
         s.WindowRounding = 0;
         s.ChildRounding = 10;
         s.FrameRounding = 8;
@@ -153,37 +179,57 @@ namespace
         s.ItemSpacing = ImVec2(10, 10);
         s.WindowPadding = ImVec2(24, 24);
         ImVec4* c = s.Colors;
-        c[ImGuiCol_WindowBg] = ImVec4(1, 1, 1, 1);
-        c[ImGuiCol_ChildBg] = ImVec4(0.955f, 0.955f, 0.960f, 1);
+        const ImVec4 hover = pick(ImVec4(1.0f, 0.86f, 0.86f, 1), ImVec4(0.36f, 0.16f, 0.185f, 1));
+        const ImVec4 press = pick(ImVec4(1.0f, 0.78f, 0.78f, 1), ImVec4(0.46f, 0.15f, 0.18f, 1));
+        const ImVec4 softHover = pick(ImVec4(1.0f, 0.93f, 0.93f, 1), ImVec4(0.235f, 0.160f, 0.190f, 1));
+        c[ImGuiCol_WindowBg] = kPageBg;
+        c[ImGuiCol_ChildBg] = kPageBg;
         c[ImGuiCol_Text] = kInk;
         c[ImGuiCol_TextDisabled] = kMuted;
-        c[ImGuiCol_Border] = ImVec4(0.85f, 0.85f, 0.87f, 1);
-        c[ImGuiCol_FrameBg] = ImVec4(1, 1, 1, 1);
-        c[ImGuiCol_FrameBgHovered] = ImVec4(1.0f, 0.93f, 0.93f, 1);
-        c[ImGuiCol_FrameBgActive] = ImVec4(1.0f, 0.88f, 0.88f, 1);
-        c[ImGuiCol_CheckMark] = kRed;
+        c[ImGuiCol_Border] = pick(ImVec4(0.85f, 0.85f, 0.87f, 1), ImVec4(0.39f, 0.375f, 0.45f, 1));
+        c[ImGuiCol_FrameBg] = pick(ImVec4(1, 1, 1, 1), ImVec4(0.165f, 0.157f, 0.196f, 1));
+        c[ImGuiCol_FrameBgHovered] = softHover;
+        c[ImGuiCol_FrameBgActive] = pick(ImVec4(1.0f, 0.88f, 0.88f, 1), ImVec4(0.30f, 0.17f, 0.20f, 1));
+        c[ImGuiCol_CheckboxSelectedBg] = c[ImGuiCol_FrameBg];
+        c[ImGuiCol_CheckMark] = pick(kRed, kRedText);
         c[ImGuiCol_SliderGrab] = kRed;
-        c[ImGuiCol_SliderGrabActive] = kRedActive;
-        c[ImGuiCol_Button] = ImVec4(0.90f, 0.90f, 0.92f, 1);
-        c[ImGuiCol_ButtonHovered] = ImVec4(1.0f, 0.86f, 0.86f, 1);
-        c[ImGuiCol_ButtonActive] = ImVec4(1.0f, 0.78f, 0.78f, 1);
-        c[ImGuiCol_Header] = ImVec4(1.0f, 0.90f, 0.90f, 1);
-        c[ImGuiCol_HeaderHovered] = ImVec4(1.0f, 0.84f, 0.84f, 1);
+        c[ImGuiCol_SliderGrabActive] = pick(kRedActive, kRedHover);
+        c[ImGuiCol_Button] = pick(ImVec4(0.90f, 0.90f, 0.92f, 1), ImVec4(0.196f, 0.188f, 0.235f, 1));
+        c[ImGuiCol_ButtonHovered] = hover;
+        c[ImGuiCol_ButtonActive] = press;
+        c[ImGuiCol_Header] = pick(ImVec4(1.0f, 0.90f, 0.90f, 1), ImVec4(0.30f, 0.15f, 0.175f, 1));
+        c[ImGuiCol_HeaderHovered] = pick(ImVec4(1.0f, 0.84f, 0.84f, 1), hover);
+        c[ImGuiCol_HeaderActive] = press;
         c[ImGuiCol_PlotHistogram] = kRed;
-        c[ImGuiCol_NavCursor] = kRed;
-        c[ImGuiCol_Tab] = ImVec4(0.905f, 0.905f, 0.92f, 1);
-        c[ImGuiCol_TabHovered] = ImVec4(1.0f, 0.88f, 0.88f, 1);
-        c[ImGuiCol_TabSelected] = ImVec4(1, 1, 1, 1);
+        c[ImGuiCol_NavCursor] = pick(kRed, kRedText);
+        c[ImGuiCol_Tab] = pick(ImVec4(0.905f, 0.905f, 0.92f, 1), ImVec4(0.145f, 0.137f, 0.170f, 1));
+        c[ImGuiCol_TabHovered] = pick(ImVec4(1.0f, 0.88f, 0.88f, 1), hover);
+        c[ImGuiCol_TabSelected] = pick(ImVec4(1, 1, 1, 1), ImVec4(0.196f, 0.188f, 0.235f, 1));
         c[ImGuiCol_TabSelectedOverline] = kRed;
-        c[ImGuiCol_TabDimmedSelected] = ImVec4(1, 1, 1, 1);
+        c[ImGuiCol_TabDimmedSelected] = c[ImGuiCol_TabSelected];
         c[ImGuiCol_TabDimmedSelectedOverline] = kRed;
-        c[ImGuiCol_PopupBg] = ImVec4(1, 1, 1, 1);
+        c[ImGuiCol_PopupBg] = pick(ImVec4(1, 1, 1, 1), ImVec4(0.150f, 0.143f, 0.180f, 1));
+        c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+        c[ImGuiCol_TextSelectedBg] = pick(ImVec4(1.0f, 0.72f, 0.72f, 1), ImVec4(0.55f, 0.16f, 0.19f, 1));
         s.TabRounding = 8;
         s.TabBarBorderSize = 0;
         s.TabBarOverlineSize = 3;
         s.FrameBorderSize = 1;
         s.ScaleAllSizes(g_dpi);
         s.FontScaleDpi = g_dpi;
+        BOOL title = dark; // the window's title bar follows (Windows 10 2004 and later, ignored before)
+        DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &title, sizeof(title));
+    }
+
+    // Once a second: the option changed or, on automatic, Windows switched its theme.
+    void TickTheme(bool now)
+    {
+        static uint64_t last = 0;
+        if (!now && GetTickCount64() - last < 1000)
+            return;
+        last = GetTickCount64();
+        if (DarkTheme(g_settings.theme) != g_dark)
+            ApplyTheme();
     }
 
     bool Button(const char* label, ImVec2 size, bool primary = false, bool enabled = true)
@@ -226,19 +272,24 @@ namespace
     constexpr const char* kIcoKeyboard = "\uE765";
     constexpr const char* kIcoVolume = "\uE767";
     constexpr const char* kIcoDisplay = "\uE7F4";
+    constexpr const char* kIcoDisk = "\uEDA2";
+    constexpr const char* kIcoFolder = "\uE838";
+    constexpr const char* kIcoStar = "\uE734";
 
     ImU32 Col(const ImVec4& c, float alpha = 1.0f) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, c.w * alpha)); }
 
-    // White card with a thin border and an optional colored stripe on the left; grows with its content.
+    // Card with a thin border and an optional colored stripe on the left; grows with its content.
     std::vector<ImVec4> g_cardAccents;
     void BeginCard(const char* id, ImVec4 accent = ImVec4(0, 0, 0, 0))
     {
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(1, 1, 1, 1));
+        const ImVec4 frameBorder = ImGui::GetStyleColorVec4(ImGuiCol_Border);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
         ImGui::PushStyleColor(ImGuiCol_Border, kCardBorder);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12 * g_dpi);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2((accent.w > 0 ? 24 : 20) * g_dpi, 16 * g_dpi));
-        ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_Borders);
+        ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_Borders);
+        ImGui::PushStyleColor(ImGuiCol_Border, frameBorder); // checkboxes, lists... inside keep their own border
         g_cardAccents.push_back(accent);
     }
 
@@ -255,6 +306,7 @@ namespace
             dl->AddRectFilled(a, b, Col(accent), 12 * g_dpi, ImDrawFlags_RoundTopLeft | ImDrawFlags_RoundBottomLeft);
             dl->PopClipRect();
         }
+        ImGui::PopStyleColor();
         ImGui::EndChild();
         ImGui::PopStyleVar(3);
         ImGui::PopStyleColor(2);
@@ -282,9 +334,9 @@ namespace
         ImVec2 size(std::max(ts.x + 18 * g_dpi, h), h);
         ImVec2 p = ImGui::GetCursorScreenPos();
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), Col(ImVec4(0.80f, 0.80f, 0.84f, 1)), 6 * g_dpi);
-        dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y - 3 * g_dpi), Col(ImVec4(0.975f, 0.975f, 0.98f, 1)), 6 * g_dpi);
-        dl->AddRect(p, ImVec2(p.x + size.x, p.y + size.y), Col(ImVec4(0.74f, 0.74f, 0.78f, 1)), 6 * g_dpi);
+        dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), Col(kKeyEdge), 6 * g_dpi);
+        dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y - 3 * g_dpi), Col(kKeyTop), 6 * g_dpi);
+        dl->AddRect(p, ImVec2(p.x + size.x, p.y + size.y), Col(kKeyBorder), 6 * g_dpi);
         dl->AddText(ImVec2(p.x + (size.x - ts.x) / 2, p.y + (size.y - 3 * g_dpi - ts.y) / 2), Col(kInk), text);
         ImGui::Dummy(size);
     }
@@ -347,8 +399,8 @@ namespace
     {
         ImVec2 p = ImGui::GetCursorScreenPos();
         float w = ImGui::GetContentRegionAvail().x;
-        bool pressed = ImGui::InvisibleButton(label, ImVec2(w, height));
-        bool hovered = ImGui::IsItemHovered();
+        bool pressed = ImGui::InvisibleButton(label, ImVec2(w, height), ImGuiButtonFlags_EnableNav);
+        bool hovered = ImGui::IsItemHovered() || (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImVec2 q(p.x + w, p.y + height);
         if (selected)
@@ -379,15 +431,13 @@ namespace
     }
 
     // ---- state ----
-    enum class Page { Home, Install, Options, Report };
+    enum class Page { Home, Achievements, Install, Options, Report };
     Page g_page = Page::Home;
     fs::path g_root;              // game root (empty: not installed)
     enum class Version { Missing, Checking, Ok, Mismatch };
     std::atomic<Version> g_version{ Version::Missing };
-    Settings g_settings;
     std::string g_message;        // last status line (UTF-8)
     bool g_messageError = false;
-    HWND g_hwnd = nullptr;
 
     // Game executable compiled on this PC (rebuild.h); refreshed with CheckInstall.
     bool g_gamePresent = false;
@@ -426,7 +476,7 @@ namespace
             g_messageError = true;
             return;
         }
-        if (rebuild::Poll() == rebuild::State::Running)
+        if (rebuild::Poll() == rebuild::State::Running || relocate::Running())
             return;
         std::wstring cmd = L"\"" + exe.wstring() + L"\"";
         STARTUPINFOW si = { sizeof(si) };
@@ -537,6 +587,12 @@ namespace
         }).detach();
     }
 
+    // ---- install folder (relocate.h) ----
+    bool Installing() { return g_install && g_install->state == 1; }
+    // Extracting the ISO or copying the install: no update, build or game start meanwhile.
+    bool FilesBusy() { return Installing() || relocate::Running(); }
+    fs::path g_movedFrom; // --moved-from: folder the install was copied from
+
     // ---- updates ----
     constexpr uint64_t kUpdateEveryMs = 15 * 60 * 1000;
     constexpr uint64_t kAutoUpdateDelayMs = 10 * 1000;
@@ -576,6 +632,8 @@ namespace
 
     void DoUpdate()
     {
+        if (FilesBusy())
+            return;
         if (CanSelfUpdate())
         {
             update::InstallAsync();
@@ -617,7 +675,7 @@ namespace
         if (u.state == update::State::Installing || u.state == update::State::Installed)
         {
             BeginCard("update", kRed);
-            CardTitle(kIcoSync, T("Baixando a versão nova do launcher...", "Downloading the new launcher..."), kRed);
+            CardTitle(kIcoSync, T("Baixando a versão nova do launcher...", "Downloading the new launcher..."), kRedText);
             EndCard();
             return;
         }
@@ -629,15 +687,15 @@ namespace
             char title[128];
             snprintf(title, sizeof(title), T("Nova versão disponível! (%d %s)", "New version available! (%d %s)"), u.behind,
                      u.behind == 1 ? T("mudança", "change") : T("mudanças", "changes"));
-            CardTitle(kIcoSync, title, kRed);
+            CardTitle(kIcoSync, title, kRedText);
         }
         else
-            CardTitle(kIcoSync, T("Nova versão disponível!", "New version available!"), kRed);
+            CardTitle(kIcoSync, T("Nova versão disponível!", "New version available!"), kRedText);
         if (g_autoUpdateAt)
         {
             uint64_t now = GetTickCount64();
             int left = g_autoUpdateAt > now ? int((g_autoUpdateAt - now + 999) / 1000) : 0;
-            ImGui::TextColored(kRed, T("Atualizando automaticamente em %d s...", "Updating automatically in %d s..."), left);
+            ImGui::TextColored(kRedText, T("Atualizando automaticamente em %d s...", "Updating automatically in %d s..."), left);
         }
         size_t shown = std::min<size_t>(u.changes.size(), 5);
         for (size_t i = 0; i < shown; ++i)
@@ -674,7 +732,7 @@ namespace
             ImGui::TextColored(kOk, "%s", T("Você está na versão mais nova.", "You have the newest version."));
             break;
         case update::State::Available:
-            ImGui::TextColored(kRed, T("Nova versão disponível: %s", "New version available: %s"), u.remote.c_str());
+            ImGui::TextColored(kRedText, T("Nova versão disponível: %s", "New version available: %s"), u.remote.c_str());
             UpdateButton();
             break;
         case update::State::Installing:
@@ -706,6 +764,8 @@ namespace
 
     void StartRebuild()
     {
+        if (FilesBusy())
+            return;
         g_rebuildAt = 0;
         g_rebuildSkipped = BuildCommit(); // one automatic attempt per launcher version
         std::string error;
@@ -780,7 +840,7 @@ namespace
     // game_build.txt to the new commit.
     void TickPlan()
     {
-        if (!GameOutdated() || Building())
+        if (!GameOutdated() || Building() || FilesBusy())
             return;
         rebuild::Plan p = rebuild::GetPlan();
         if (p.status == rebuild::Plan::Status::Checking)
@@ -826,7 +886,7 @@ namespace
         else if (!update::RepoRoot().empty())
             ImGui::TextColored(kMuted, "%s", T("Compilado na pasta de desenvolvimento (build.cmd).", "Compiled in the development folder (build.cmd)."));
         if (Building())
-            ImGui::TextColored(kRed, "%s", T("Recompilando agora...", "Building now..."));
+            ImGui::TextColored(kRedText, "%s", T("Recompilando agora...", "Building now..."));
         else if (!GameOutdated())
             ImGui::TextColored(kOk, "%s", T("Em dia com o launcher: nada para recompilar.", "Up to date with the launcher: nothing to rebuild."));
         else
@@ -861,7 +921,7 @@ namespace
         if (installed && !g_gamePresent)
         {
             BeginCard("rebuild", kRed);
-            CardTitle(kIcoBuild, T("Falta compilar o jogo neste PC", "The game is not compiled on this PC yet"), kRed);
+            CardTitle(kIcoBuild, T("Falta compilar o jogo neste PC", "The game is not compiled on this PC yet"), kRedText);
             Paragraph(T("O Project Vestroia não distribui o jogo: o código dele é recompilado aqui, a partir da SUA pasta game. Na "
                         "primeira vez são instaladas as ferramentas de compilação (Visual Studio Build Tools, LLVM, CMake, Ninja, Python e "
                         "Git: ~8 GB no disco C:; o Windows pode pedir permissão de administrador) e leva de 15 a 40 minutos. Depois, as "
@@ -904,7 +964,7 @@ namespace
             {
                 uint64_t now = GetTickCount64();
                 int left = g_rebuildAt > now ? int((g_rebuildAt - now + 999) / 1000) : 0;
-                ImGui::TextColored(kRed, T("Recompilando automaticamente em %d s...", "Rebuilding automatically in %d s..."), left);
+                ImGui::TextColored(kRedText, T("Recompilando automaticamente em %d s...", "Rebuilding automatically in %d s..."), left);
             }
             ImGui::Spacing();
             if (Button(T("Recompilar agora", "Rebuild now"), ImVec2(230 * g_dpi, 44 * g_dpi), true))
@@ -924,7 +984,8 @@ namespace
 
     // ---- pages ----
     void TempFolderWarning();
-    bool CanPlay() { return (g_version == Version::Ok || g_version == Version::Mismatch) && g_gamePresent && !Building(); }
+    void MovedCard();
+    bool CanPlay() { return (g_version == Version::Ok || g_version == Version::Mismatch) && g_gamePresent && !Building() && !FilesBusy(); }
 
     // Home: game files, compiled game and controller at a glance.
     void StatusCard()
@@ -935,7 +996,7 @@ namespace
         switch (g_version.load())
         {
         case Version::Missing:
-            StatusRow(kIcoWarning, kRed, T("Jogo não instalado", "Game not installed"),
+            StatusRow(kIcoWarning, kRedText, T("Jogo não instalado", "Game not installed"),
                       T("Use \"Instalar jogo\" e escolha a sua ISO (versão americana).", "Use \"Install game\" and pick your ISO (USA version)."));
             break;
         case Version::Checking:
@@ -956,7 +1017,7 @@ namespace
         if (Building())
             StatusRow(kIcoSync, kAmber, T("Recompilando o jogo...", "Building the game..."), T("Acompanhe na janela do PowerShell.", "Follow it in the PowerShell window."));
         else if (!g_gamePresent)
-            StatusRow(kIcoBuild, kRed, T("Jogo ainda não compilado neste PC", "Game not compiled on this PC yet"),
+            StatusRow(kIcoBuild, kRedText, T("Jogo ainda não compilado neste PC", "Game not compiled on this PC yet"),
                       T("O código do jogo é recompilado aqui a partir da sua pasta game.", "The game's code is recompiled here from your game folder."));
         else if (GameOutdated())
             StatusRow(kIcoBuild, kAmber, T("Atualização do jogo pendente", "Game update pending"), version);
@@ -1007,6 +1068,7 @@ namespace
 
     void PageHome()
     {
+        MovedCard();
         UpdateBanner();
         if (InTempFolder(ExeDir()))
             TempFolderWarning();
@@ -1021,14 +1083,204 @@ namespace
     void TempFolderWarning()
     {
         BeginCard("temp", kRed);
-        CardTitle(kIcoWarning, T("Pasta temporária", "Temporary folder"), kRed);
+        CardTitle(kIcoWarning, T("Pasta temporária", "Temporary folder"), kRedText);
         Paragraph(T("Este launcher está rodando de uma pasta temporária (aberto direto pelo navegador ou de dentro do .zip). "
-                    "Essa pasta é apagada sozinha, junto com o jogo e os saves. Feche o launcher, mova o ProjectVestroia.exe "
-                    "para uma pasta fixa (ex.: C:\\Jogos\\ProjectVestroia) e abra de lá.",
+                    "Essa pasta é apagada sozinha, junto com o jogo e os saves. Escolha outra pasta em \"Instalar jogo\".",
                     "This launcher is running from a temporary folder (opened straight from the browser or from inside the .zip). "
-                    "That folder is cleaned automatically, taking the game and your saves with it. Close the launcher, move "
-                    "ProjectVestroia.exe to a permanent folder (e.g. C:\\Games\\ProjectVestroia) and open it from there."));
+                    "That folder is cleaned automatically, taking the game and your saves with it. Choose another folder in "
+                    "\"Install game\"."));
         ImGui::TextColored(kMuted, "%s", (std::string(T("Pasta atual: ", "Current folder: ")) + Narrow(ExeDir().wstring())).c_str());
+        EndCard();
+    }
+
+    // ---- "Where to install" ----
+    std::vector<relocate::Volume> g_volumes;
+    uint64_t g_volumesAt = 0;
+    fs::path g_customFolder; // "Another folder..."
+    fs::path g_chosen;       // empty: the launcher's folder
+
+    std::string Gigabytes(uint64_t bytes) { return std::to_string(bytes >> 30) + " GB"; }
+
+    std::string FolderLabel(const fs::path& folder, const relocate::Volume& v)
+    {
+        return Narrow(folder.wstring()) + "   (" + (v.label.empty() ? "" : v.label + ", ") + Gigabytes(v.freeBytes) + T(" livres)", " free)");
+    }
+
+    // Disk/folder choice. Returns the folder to use, empty for the launcher's own.
+    void FolderChoice()
+    {
+        if (!g_volumesAt || GetTickCount64() - g_volumesAt > 5000)
+        {
+            g_volumes = relocate::Volumes();
+            g_volumesAt = GetTickCount64();
+        }
+        fs::path here = ExeDir();
+        std::string current = std::string(T("Pasta atual: ", "Current folder: ")) + FolderLabel(here, relocate::VolumeOf(here));
+        std::string shown = g_chosen.empty() ? current : FolderLabel(g_chosen, relocate::VolumeOf(g_chosen));
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##folder", shown.c_str(), ImGuiComboFlags_HeightLarge))
+        {
+            if (ImGui::Selectable(current.c_str(), g_chosen.empty()))
+                g_chosen.clear();
+            for (const relocate::Volume& v : g_volumes)
+            {
+                fs::path folder = v.root / "ProjectVestroia";
+                if (relocate::SameFolder(folder, here))
+                    continue;
+                std::string label = FolderLabel(folder, v);
+                if (!v.usable)
+                    label += " - " + v.fileSystem + T(": não serve, precisa ser NTFS", ": cannot be used, it must be NTFS");
+                if (ImGui::Selectable(label.c_str(), g_chosen == folder, v.usable ? 0 : ImGuiSelectableFlags_Disabled))
+                    g_chosen = folder;
+            }
+            if (!g_customFolder.empty() && ImGui::Selectable(FolderLabel(g_customFolder, relocate::VolumeOf(g_customFolder)).c_str(), g_chosen == g_customFolder))
+                g_chosen = g_customFolder;
+            ImGui::EndCombo();
+        }
+        if (Button(WithIcon(kIcoFolder, T("Outra pasta...", "Another folder...")).c_str(), ImVec2(220 * g_dpi, 0)))
+        {
+            fs::path folder;
+            if (relocate::PickFolder(g_hwnd, folder))
+            {
+                bool same = relocate::SameFolder(folder, here);
+                g_chosen = same ? fs::path() : folder;
+                g_customFolder = g_chosen;
+            }
+        }
+    }
+
+    void Fail(const char* what, const std::string& error)
+    {
+        g_message = what + error;
+        g_messageError = true;
+    }
+
+    bool UpdateInProgress()
+    {
+        update::State s = update::Get().state;
+        return s == update::State::Installing || s == update::State::Installed;
+    }
+
+    // Nothing installed here yet: continue in the chosen folder (with the ISO, if one was picked).
+    void ContinueInFolder(const fs::path& iso)
+    {
+        std::string error;
+        std::wstring args = iso.empty() ? std::wstring(L"--page home") : L"--install-iso \"" + iso.wstring() + L"\"";
+        uint64_t need = relocate::HasInstall(g_chosen) ? 0 : relocate::kInstallBytes;
+        if (UpdateInProgress())
+            Fail(T("Espere o launcher terminar de se atualizar.", "Wait for the launcher to finish updating."), "");
+        else if (relocate::Prepare(g_chosen, need, error) && relocate::CopyLauncher(g_chosen, error) && relocate::StartAt(g_chosen, args, error))
+            PostQuitMessage(0);
+        else
+            Fail(T("Não foi possível instalar nessa pasta: ", "Could not install in that folder: "), error);
+    }
+
+    // Already installed: copy everything to another disk.
+    void MoveCard()
+    {
+        relocate::Progress& job = relocate::Job();
+        BeginCard("move", kAmber);
+        CardTitle(kIcoDisk, T("Levar o jogo para outro disco", "Take the game to another disk"), kAmber);
+        if (job.state == 1)
+        {
+            uint64_t done = job.done, total = job.total;
+            char overlay[64];
+            if (total)
+                snprintf(overlay, sizeof(overlay), "%llu / %llu MB", (unsigned long long)(done >> 20), (unsigned long long)(total >> 20));
+            else
+                snprintf(overlay, sizeof(overlay), "%s", T("Contando os arquivos...", "Counting files..."));
+            ImGui::TextColored(kMuted, "%s%s", T("Copiando para ", "Copying to "), Narrow(job.target.wstring()).c_str());
+            ImGui::ProgressBar(total ? float(double(done) / double(total)) : 0.0f, ImVec2(-1, 34 * g_dpi), overlay);
+            std::string current;
+            {
+                std::lock_guard lock(job.mutex);
+                current = job.current;
+            }
+            ImGui::TextColored(kMuted, "%s", current.c_str());
+            if (Button(T("Cancelar", "Cancel"), ImVec2(180 * g_dpi, 0)))
+                job.cancel = true;
+            EndCard();
+            return;
+        }
+        Paragraph(T("Copia o jogo, os saves e o que já foi compilado para a pasta escolhida, e o launcher passa a abrir de lá. A pasta "
+                    "antiga não é apagada.",
+                    "Copies the game, your saves and what is already compiled to the chosen folder, and the launcher opens from there. "
+                    "The old folder is not deleted."),
+                  kMuted);
+        FolderChoice();
+        bool taken = !g_chosen.empty() && relocate::HasInstall(g_chosen);
+        if (taken)
+            Paragraph(T("Essa pasta já tem uma instalação do jogo. Escolha outra.", "That folder already has an install of the game. Choose another one."), kRedText);
+        bool can = !g_chosen.empty() && !taken && !FilesBusy() && !Building() && !UpdateInProgress();
+        if (Button(WithIcon(kIcoDisk, T("Copiar para lá", "Copy there")).c_str(), ImVec2(260 * g_dpi, 48 * g_dpi), true, can))
+        {
+            std::string error;
+            if (GameRunning())
+                Fail(T("Feche o jogo antes de copiar.", "Close the game before copying."), "");
+            else if (relocate::Prepare(g_chosen, 0, error))
+                relocate::CopyAsync(g_root, g_chosen), g_message.clear();
+            else
+                Fail(T("Não foi possível usar essa pasta: ", "Could not use that folder: "), error);
+        }
+        Paragraph(T("As ferramentas de compilação (Visual Studio etc.) continuam no disco do Windows. A próxima atualização que mexer no jogo "
+                    "recompila tudo uma vez (15 a 40 minutos).",
+                    "The build tools (Visual Studio etc.) stay on the Windows disk. The next update that changes the game rebuilds everything "
+                    "once (15 to 40 minutes)."),
+                  kMuted);
+        EndCard();
+    }
+
+    // Every frame: the copy ended, reopen the launcher in the new folder.
+    void TickMove()
+    {
+        relocate::Progress& job = relocate::Job();
+        int state = job.state;
+        if (state != 2 && state != 3)
+            return;
+        std::string error;
+        {
+            std::lock_guard lock(job.mutex);
+            error = job.error;
+        }
+        job.state = 0;
+        if (state == 2)
+        {
+            std::wstring old = ExeDir().wstring();
+            if (!old.empty() && old.back() == L'\\')
+                old += L'.'; // "C:\" would escape the closing quote
+            if (relocate::StartAt(job.target, L"--moved-from \"" + old + L"\"", error))
+                PostQuitMessage(0);
+            else
+                Fail(T("Tudo foi copiado, mas o launcher não abriu na pasta nova: ", "Everything was copied, but the launcher did not open in the new folder: "), error);
+        }
+        else if (error == "cancelled")
+        {
+            g_message = T("Cópia cancelada: nada mudou.", "Copy cancelled: nothing changed.");
+            g_messageError = false;
+        }
+        else
+            Fail(T("A cópia falhou e nada mudou: ", "The copy failed and nothing changed: "), error);
+    }
+
+    // Home, after the copy: the old files are the player's to delete.
+    void MovedCard()
+    {
+        if (g_movedFrom.empty())
+            return;
+        BeginCard("moved", kOk);
+        CardTitle(kIcoCheck, T("O jogo agora está nesta pasta", "The game is now in this folder"), kOk);
+        ImGui::TextColored(kMuted, "%s", Narrow(ExeDir().wstring()).c_str());
+        std::string text = std::string(T("A cópia antiga continua em ", "The old copy is still in ")) + Narrow(g_movedFrom.wstring()) +
+                           T(". Depois de abrir o jogo e conferir o seu save aqui, você pode liberar espaço apagando de lá as pastas game, source, "
+                             "shaders_pc, cache, logs e userdata.",
+                             ". After opening the game and checking your save here, you can free space by deleting the folders game, source, "
+                             "shaders_pc, cache, logs and userdata from there.");
+        Paragraph(text.c_str(), kMuted);
+        if (Button(WithIcon(kIcoFolder, T("Abrir a pasta antiga", "Open the old folder")).c_str(), ImVec2(260 * g_dpi, 0)))
+            OpenFolder(g_movedFrom);
+        ImGui::SameLine();
+        if (Button("OK", ImVec2(100 * g_dpi, 0)))
+            g_movedFrom.clear();
         EndCard();
     }
 
@@ -1057,15 +1309,44 @@ namespace
             }
             state = 0;
         }
-        bool temp = InTempFolder(InstallRoot());
+        bool repo = !update::RepoRoot().empty(), installed = relocate::HasInstall(ExeDir()) || !g_root.empty();
+        bool temp = InTempFolder(InstallRoot()) && (g_chosen.empty() || installed);
         if (temp)
             TempFolderWarning();
+        bool there = false; // the chosen folder already has the game
+        bool full = false;  // not enough space there
+        if (!installed && !repo && state != 1)
+        {
+            BeginCard("where", kRed);
+            CardTitle(kIcoDisk, T("Onde instalar", "Where to install"), kRedText);
+            Paragraph(T("O jogo, os saves e a compilação ficam nessa pasta (cerca de 6 GB). As ferramentas de compilação (~8 GB) vão sempre "
+                        "para o disco do Windows.",
+                        "The game, your saves and the compiled files stay in that folder (about 6 GB). The build tools (~8 GB) always go to "
+                        "the Windows disk."),
+                      kMuted);
+            FolderChoice();
+            there = !g_chosen.empty() && relocate::HasInstall(g_chosen);
+            if (there)
+            {
+                Paragraph(T("O jogo já está instalado nessa pasta.", "The game is already installed in that folder."), kOk);
+                if (Button(T("Abrir o launcher de lá", "Open the launcher there"), ImVec2(260 * g_dpi, 48 * g_dpi), true))
+                    ContinueInFolder({});
+            }
+            else if (relocate::VolumeOf(g_chosen.empty() ? ExeDir() : g_chosen).freeBytes < relocate::kInstallBytes)
+            {
+                full = true;
+                Paragraph(T("Esse disco não tem espaço livre suficiente (são necessários 6 GB). Escolha outro.",
+                            "That disk does not have enough free space (it takes 6 GB). Choose another one."),
+                          kRedText);
+            }
+            EndCard();
+        }
         BeginCard("iso", kRed);
-        CardTitle(kIcoInstall, T("Sua cópia do jogo (ISO)", "Your copy of the game (ISO)"), kRed);
+        CardTitle(kIcoInstall, T("Sua cópia do jogo (ISO)", "Your copy of the game (ISO)"), kRedText);
         Paragraph(T("O Project Vestroia usa a SUA cópia de Bakugan: Battle Brawlers (Xbox 360, versão americana). "
-                    "Escolha o arquivo .iso do jogo: os arquivos (~3,2 GB) serão extraídos para a pasta \"game\" ao lado do launcher.",
+                    "Escolha o arquivo .iso do jogo: os arquivos (~3,2 GB) são extraídos para a pasta da instalação.",
                     "Project Vestroia uses YOUR copy of Bakugan: Battle Brawlers (Xbox 360, USA version). "
-                    "Pick the game's .iso file: its files (~3.2 GB) are extracted into the \"game\" folder next to the launcher."),
+                    "Pick the game's .iso file: its files (~3.2 GB) are extracted into the install folder."),
                   kMuted);
         ImGui::Spacing();
         if (state == 1)
@@ -1085,11 +1366,17 @@ namespace
         }
         else
         {
-            if (Button(WithIcon(kIcoInstall, T("Escolher a ISO...", "Choose the ISO...")).c_str(), ImVec2(260 * g_dpi, 52 * g_dpi), true, !temp))
+            if (Button(WithIcon(kIcoInstall, T("Escolher a ISO...", "Choose the ISO...")).c_str(), ImVec2(260 * g_dpi, 52 * g_dpi), true,
+                       !temp && !there && !full && !relocate::Running() && !Building()))
             {
                 fs::path iso;
                 if (PickIso(iso))
-                    StartInstall(iso);
+                {
+                    if (g_chosen.empty() || installed)
+                        StartInstall(iso);
+                    else
+                        ContinueInFolder(iso);
+                }
             }
             if (!g_root.empty())
             {
@@ -1099,13 +1386,15 @@ namespace
             }
         }
         EndCard();
+        if (installed && !repo && state != 1)
+            MoveCard();
     }
 
     bool OptionsVideo()
     {
         bool changed = false;
         BeginCard("display");
-        CardTitle(kIcoDisplay, T("Tela", "Display"), kRed);
+        CardTitle(kIcoDisplay, T("Tela", "Display"), kRedText);
         changed |= ImGui::Checkbox(T("Tela cheia", "Fullscreen"), &g_settings.fullscreen);
         ImGui::SameLine(0, 40 * g_dpi);
         changed |= ImGui::Checkbox(T("VSync (sincronia vertical)", "VSync"), &g_settings.vsync);
@@ -1126,7 +1415,7 @@ namespace
         changed |= ImGui::Checkbox(T("Mostrar contador de FPS no jogo (F3 liga/desliga)", "Show the FPS counter in game (F3 toggles)"), &g_settings.fpsCounter);
         EndCard();
         BeginCard("quality");
-        CardTitle(kIcoSettings, T("Qualidade gráfica", "Graphics quality"), kRed);
+        CardTitle(kIcoSettings, T("Qualidade gráfica", "Graphics quality"), kRedText);
         {
             // Quality presets: set resolution, scaling, anti-aliasing and filtering together; touching one of
             // those options afterwards makes it "Custom".
@@ -1202,14 +1491,14 @@ namespace
     {
         bool changed = false;
         BeginCard("audio");
-        CardTitle(kIcoVolume, T("Áudio", "Audio"), kRed);
+        CardTitle(kIcoVolume, T("Áudio", "Audio"), kRedText);
         ImGui::SetNextItemWidth(320 * g_dpi);
         changed |= ImGui::SliderInt(T("Volume", "Volume"), &g_settings.volume, 0, 100, "%d%%");
         changed |= ImGui::Checkbox(T("Áudio acompanha o FPS (sem cortes quando o jogo fica lento)", "Audio follows the frame rate (no gaps when the game slows down)"),
                                    &g_settings.followFps);
         EndCard();
         BeginCard("controls");
-        CardTitle(kIcoPad, T("Controles", "Controllers"), kRed);
+        CardTitle(kIcoPad, T("Controles", "Controllers"), kRedText);
         const char* iconNames[] = { T("Automático (pelo controle em uso)", "Automatic (controller in use)"), "Xbox (A B X Y)", "PlayStation" };
         ImGui::SetNextItemWidth(320 * g_dpi);
         changed |= ImGui::Combo(T("Ícones dos botões (launcher e jogo)", "Button icons (launcher and game)"), &g_settings.icons, iconNames, 3);
@@ -1244,10 +1533,14 @@ namespace
     {
         bool changed = false;
         BeginCard("general");
-        CardTitle(kIcoSettings, T("Geral", "General"), kRed);
+        CardTitle(kIcoSettings, T("Geral", "General"), kRedText);
         const char* languages[] = { T("Automático (idioma do Windows)", "Automatic (Windows language)"), "Português (Brasil)", "English" };
         ImGui::SetNextItemWidth(320 * g_dpi);
         changed |= ImGui::Combo(T("Idioma", "Language"), &g_settings.language, languages, 3);
+        const char* themes[] = { T("Automático (tema do Windows)", "Automatic (Windows theme)"), T("Claro", "Light"), T("Escuro", "Dark") };
+        ImGui::SetNextItemWidth(320 * g_dpi);
+        if (ImGui::Combo(T("Tema (launcher e menu do jogo)", "Theme (launcher and in-game menu)"), &g_settings.theme, themes, 3))
+            changed = g_themeChanged = true;
         changed |= ImGui::Checkbox(T("Fechar o launcher ao abrir o jogo", "Close the launcher when the game starts"), &g_settings.closeOnPlay);
         if (ImGui::Checkbox(T("Procurar atualizações automaticamente (ao abrir e a cada 15 min)", "Check for updates automatically (at start and every 15 min)"),
                             &g_settings.checkUpdates))
@@ -1260,11 +1553,11 @@ namespace
                                    &g_settings.autoUpdate);
         EndCard();
         BeginCard("updates");
-        CardTitle(kIcoSync, T("Atualizações", "Updates"), kRed);
+        CardTitle(kIcoSync, T("Atualizações", "Updates"), kRedText);
         UpdateStatus();
         EndCard();
         BeginCard("gamebuild");
-        CardTitle(kIcoBuild, T("Jogo compilado neste PC", "Game compiled on this PC"), kRed);
+        CardTitle(kIcoBuild, T("Jogo compilado neste PC", "Game compiled on this PC"), kRedText);
         GameBuildStatus();
         EndCard();
         return changed;
@@ -1302,6 +1595,82 @@ namespace
                   kMuted);
     }
 
+    // The list comes from the copy of the game's resource written by Bakugan.exe (achievements.h); progress is read
+    // again when the file changes, so the page follows a game that is running.
+    void PageAchievements()
+    {
+        namespace va = vestroia::achievements;
+        static va::Catalog catalog;
+        static va::Unlocked unlocked;
+        static va::Icons icons;
+        static fs::file_time_type stamp;
+        static uint64_t lastCheck = 0;
+        static int filter = 0;
+        const fs::path userdata = (g_root.empty() ? InstallRoot() : g_root) / "userdata";
+        if (!lastCheck || GetTickCount64() - lastCheck > 1000)
+        {
+            bool first = !lastCheck;
+            lastCheck = GetTickCount64();
+            if (catalog.items.empty() && va::LoadCatalog(userdata, catalog))
+                icons.Create(va::BuildAtlas(catalog));
+            std::error_code ec;
+            fs::file_time_type now = fs::last_write_time(va::UnlockedPath(userdata), ec);
+            if (ec)
+                now = {};
+            if (first || now != stamp)
+                stamp = now, unlocked = va::LoadUnlocked(userdata);
+        }
+        if (catalog.items.empty())
+        {
+            BeginCard("none", kAmber);
+            CardTitle(kIcoStar, T("Abra o jogo uma vez para carregar as conquistas", "Start the game once to load the achievements"), kAmber);
+            Paragraph(T("A lista, os textos e os ícones vêm da sua cópia do jogo. Depois da primeira abertura eles aparecem aqui.",
+                        "The list, texts and icons come from your own copy of the game. They show up here after the first start."), kMuted);
+            EndCard();
+            return;
+        }
+        va::UiStyle st;
+        st.ink = kInk, st.muted = kMuted, st.ok = kOk, st.red = kRed;
+        st.track = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+        st.line = kCardBorder;
+        st.rowHover = ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered);
+        st.bold = g_fontBold;
+        st.scale = g_dpi;
+        BeginCard("summary");
+        va::DrawSummary(catalog, unlocked, st);
+        EndCard();
+        va::DrawFilter(filter, catalog, unlocked, st, 0);
+
+        // The list scrolls by itself between the filter and the options.
+        static int shown = 0;
+        float options = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+        float height = std::max(ImGui::GetContentRegionAvail().y - options, 220 * g_dpi);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
+        ImGui::PushStyleColor(ImGuiCol_Border, kCardBorder);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(1, 1));
+        ImGui::BeginChild("list", ImVec2(0, height), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
+        if (shown != filter)
+            shown = filter, ImGui::SetScrollY(0);
+        va::DrawList(catalog, unlocked, icons, filter, va::ResolveLanguage(g_settings.achievementLanguage), st);
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(2);
+
+        bool changed = false;
+        ImGui::SetNextItemWidth(230 * g_dpi);
+        if (ImGui::BeginCombo(T("Idioma das conquistas", "Achievement language"), va::LanguageName(g_settings.achievementLanguage)))
+        {
+            for (int i = 0; i <= va::kLanguages; i++)
+                if (ImGui::Selectable(va::LanguageName(i), i == g_settings.achievementLanguage))
+                    g_settings.achievementLanguage = i, changed = true;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine(0, 28 * g_dpi);
+        changed |= ImGui::Checkbox(T("Avisar no jogo", "Notice in the game"), &g_settings.achievementPopup);
+        if (changed)
+            SaveSettings(g_settings);
+    }
+
     char g_reportText[4096] = {};
     bool g_reportSaves = false;
     fs::path g_lastReport;
@@ -1309,7 +1678,7 @@ namespace
     void PageReport()
     {
         BeginCard("report", kRed);
-        CardTitle(kIcoBug, T("O que aconteceu?", "What happened?"), kRed);
+        CardTitle(kIcoBug, T("O que aconteceu?", "What happened?"), kRedText);
         Paragraph(T("Descreva o que aconteceu: o que você estava fazendo (modo história? qual batalha? menu?), o que deu errado e se acontece de novo. "
                     "Dica: no jogo, aperte F12 na hora do problema para marcar o momento no log.",
                     "Describe what happened: what you were doing (story mode? which battle? a menu?), what went wrong and whether it happens again. "
@@ -1346,6 +1715,9 @@ namespace
         EndCard();
     }
 
+    bool g_focusSidebar = false; // move the focus to the open page's entry
+    bool g_focusPage = false;    // ... or to the first item of the page
+
     // Dark sidebar: logo, pages, then folders and quit at the bottom, launcher version last.
     void Sidebar(float width)
     {
@@ -1353,7 +1725,7 @@ namespace
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * g_dpi, 18 * g_dpi));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * g_dpi, 4 * g_dpi));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
-        ImGui::BeginChild("side", ImVec2(width, 0), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::BeginChild("side", ImVec2(width, 0), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         float inner = ImGui::GetContentRegionAvail().x;
         float itemH = 44 * g_dpi, smallH = 38 * g_dpi;
         // Line, 3 small entries, gap, version line.
@@ -1363,7 +1735,7 @@ namespace
             // Logo sized to leave room for the pages and the bottom block.
             // The logo has a white background: it sits on a white rounded panel.
             float pad = 10 * g_dpi;
-            float room = ImGui::GetContentRegionAvail().y - bottom - 4 * itemH - 40 * g_dpi - 2 * pad;
+            float room = ImGui::GetContentRegionAvail().y - bottom - 5 * itemH - 44 * g_dpi - 2 * pad;
             float h = std::clamp(room, 90 * g_dpi, (inner - 2 * pad) * g_logoSize.y / g_logoSize.x);
             float w = h * g_logoSize.x / g_logoSize.y;
             ImVec2 p = ImGui::GetCursorScreenPos();
@@ -1376,10 +1748,18 @@ namespace
         ImGui::Dummy(ImVec2(0, 14 * g_dpi));
         bool installed = !g_root.empty();
         auto page = [&](const char* icon, const char* label, Page p) {
-            if (NavItem(icon, label, g_page == p, itemH))
+            bool pressed = NavItem(icon, label, g_page == p, itemH);
+            if (g_focusSidebar && g_page == p)
+            {
+                g_focusSidebar = false;
+                ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+                ImGui::SetNavCursorVisible(true);
+            }
+            if (pressed)
                 g_page = p, g_message.clear();
         };
         page(kIcoHome, T("Início", "Home"), Page::Home);
+        page(kIcoStar, T("Conquistas", "Achievements"), Page::Achievements);
         page(kIcoInstall, installed ? T("Reinstalar jogo", "Reinstall game") : T("Instalar jogo", "Install game"), Page::Install);
         page(kIcoSettings, T("Opções", "Options"), Page::Options);
         page(kIcoBug, T("Relatar problema", "Report a problem"), Page::Report);
@@ -1410,7 +1790,7 @@ namespace
     {
         if (g_message.empty())
             return;
-        ImVec4 color = g_messageError ? kRed : kOk;
+        ImVec4 color = g_messageError ? kRedText : kOk;
         BeginCard("message", color);
         if (g_hasIcons)
         {
@@ -1452,10 +1832,10 @@ namespace
     {
         if (height <= 0)
             return;
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(1, 1, 1, 1));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(32 * g_dpi, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
-        ImGui::BeginChild("footer", ImVec2(0, height), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+        ImGui::BeginChild("footer", ImVec2(0, height), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoScrollbar);
         ImVec2 p = ImGui::GetWindowPos();
         ImGui::GetWindowDrawList()->AddLine(p, ImVec2(p.x + ImGui::GetWindowWidth(), p.y), Col(kCardBorder), 1.0f);
         if (g_page == Page::Home)
@@ -1512,10 +1892,18 @@ namespace
         ImGui::Begin("Project Vestroia", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                                    ImGuiWindowFlags_NoBringToFrontOnFocus);
         ImGui::PopStyleColor();
+        // Up / down stays in the column that has the focus (ImGui would jump between the sidebar and the page to the
+        // nearest item); left / right changes column.
+        ImGuiContext& nav = *ImGui::GetCurrentContext();
+        bool vertical = nav.NavMoveSubmitted && (nav.NavMoveDir == ImGuiDir_Up || nav.NavMoveDir == ImGuiDir_Down);
+        bool inSidebar = nav.NavWindow && strstr(nav.NavWindow->Name, "/side_");
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, vertical && !inSidebar);
         Sidebar(290 * g_dpi);
+        ImGui::PopItemFlag();
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, vertical && inSidebar);
         ImGui::SameLine(0, 0);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, kPageBg);
-        ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::PopStyleColor();
         ImGui::PopStyleVar(3); // the pages use the normal spacing
         bool installed = !g_root.empty();
@@ -1524,6 +1912,9 @@ namespace
         case Page::Home:
             PageHeader(T("Bem-vindo, Brawler!", "Welcome, Brawler!"),
                        T("Bakugan: Battle Brawlers (Xbox 360) rodando nativo no PC.", "Bakugan: Battle Brawlers (Xbox 360) running natively on PC."));
+            break;
+        case Page::Achievements:
+            PageHeader(T("Conquistas", "Achievements"), T("Os objetivos do jogo que você já cumpriu e os que faltam.", "The goals of the game you have met and the ones still missing."));
             break;
         case Page::Install:
             PageHeader(installed ? T("Reinstalar o jogo", "Reinstall the game") : T("Instalar o jogo", "Install the game"),
@@ -1540,12 +1931,20 @@ namespace
         }
         float footer = g_page == Page::Home ? 88 * g_dpi : g_padConnected ? 56 * g_dpi : 0.0f;
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(32 * g_dpi, 20 * g_dpi));
-        ImGui::BeginChild("content", ImVec2(0, -footer), ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::BeginChild("content", ImVec2(0, -footer), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
         ImGui::PopStyleVar();
+        if (g_focusPage)
+        {
+            g_focusPage = false;
+            ImGui::FocusWindow(ImGui::GetCurrentWindow());
+            ImGui::NavInitWindow(ImGui::GetCurrentWindow(), true);
+            ImGui::SetNavCursorVisible(true);
+        }
         MessageCard();
         switch (g_page)
         {
         case Page::Home: PageHome(); break;
+        case Page::Achievements: PageAchievements(); break;
         case Page::Install: PageInstall(); break;
         case Page::Options: PageOptions(); break;
         case Page::Report: PageReport(); break;
@@ -1553,9 +1952,16 @@ namespace
         ImGui::EndChild();
         Footer(footer);
         ImGui::EndChild();
+        ImGui::PopItemFlag();
+        // Left / right with nothing on that row: change column anyway.
+        if (nav.NavMoveSubmitted && !nav.NavMoveResultLocal.ID && !nav.NavMoveResultOther.ID && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
+        {
+            g_focusSidebar = nav.NavMoveDir == ImGuiDir_Left && !inSidebar;
+            g_focusPage = nav.NavMoveDir == ImGuiDir_Right && inSidebar;
+        }
         ImGui::End();
         bool installed2 = CanPlay();
-        bool busy = g_install && g_install->state == 1;
+        bool busy = FilesBusy();
         if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) && !busy)
         {
             if (g_padBack && g_page != Page::Home)
@@ -1623,6 +2029,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     // After a self-update: wait for the old launcher, delete its .old file; never auto-install the same
     // commit twice (if the downloaded exe were not that commit, this would loop).
     g_autoUpdateSkipped = update::Startup(argc, argv);
+    // The install was taken to another disk: this old launcher opens that one.
+    {
+        bool direct = false;
+        for (int i = 1; i < argc; ++i)
+            direct |= std::wstring(argv[i]) == L"--install-iso" || std::wstring(argv[i]) == L"--moved-from";
+        if (!direct && update::RepoRoot().empty() && relocate::ForwardToMoved())
+            return 0;
+    }
     // Single instance: bring the existing launcher to the front.
     CreateMutexW(nullptr, TRUE, L"ProjectVestroiaLauncher");
     if (GetLastError() == ERROR_ALREADY_EXISTS)
@@ -1695,23 +2109,27 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             g_hasIcons = true;
             break;
         }
+    g_settings = LoadSettings();
     ApplyTheme();
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_device.Get(), g_context.Get());
     LoadLogo();
 
-    g_settings = LoadSettings();
     pad::Start(g_settings.mergePads);
     CheckInstall();
     if (g_root.empty())
         g_page = Page::Install;
-    // --page <home|install|options|report>: open on a given page (screenshots/tests).
+    // --page <home|achievements|install|options|report>: open on a given page (screenshots/tests).
     for (int i = 1; i + 1 < argc; ++i)
         if (std::wstring(argv[i]) == L"--page")
         {
             std::wstring p = argv[i + 1];
-            g_page = p == L"install" ? Page::Install : p == L"options" ? Page::Options : p == L"report" ? Page::Report : Page::Home;
+            g_page = p == L"achievements" ? Page::Achievements : p == L"install" ? Page::Install : p == L"options" ? Page::Options : p == L"report" ? Page::Report : Page::Home;
         }
+        else if (std::wstring(argv[i]) == L"--moved-from")
+            g_movedFrom = argv[i + 1], g_page = Page::Home;
+        else if (std::wstring(argv[i]) == L"--install-iso")
+            StartInstall(argv[i + 1]), g_page = Page::Install;
 
     bool done = false;
     while (!done)
@@ -1749,6 +2167,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                 }
             }
         }
+        TickTheme(g_themeChanged);
+        g_themeChanged = false;
+        TickMove();
         TickPlan();
         if (g_settings.checkUpdates)
         {
@@ -1768,11 +2189,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             }
             // Automatic install: source checkout (pull + build) or package (download the new launcher).
             bool wantAuto = g_settings.autoUpdate && u.state == update::State::Available && u.remote != g_autoUpdateSkipped &&
-                            (!update::RepoRoot().empty() || !u.sha256.empty()) && !Building();
+                            (!update::RepoRoot().empty() || !u.sha256.empty()) && !Building() && !FilesBusy();
             // The launcher updated itself: rebuild the game for that commit (after the launcher is current).
             bool wantRebuild = g_settings.autoUpdate && !wantAuto && u.state != update::State::Available && u.state != update::State::Installing &&
                                u.state != update::State::Installed && GameOutdated() && PlanSettled() && BuildCommit() != g_rebuildSkipped &&
-                               !Building();
+                               !Building() && !FilesBusy();
             static uint64_t lastGameCheck = 0;
             static bool gameRunning = false;
             if ((wantAuto || wantRebuild) && GetTickCount64() - lastGameCheck > 2000)
@@ -1833,7 +2254,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         ImGui::NewFrame();
         Frame();
         ImGui::Render();
-        const float clear[4] = { 1, 1, 1, 1 };
+        const float clear[4] = { kPageBg.x, kPageBg.y, kPageBg.z, 1 };
         ID3D11RenderTargetView* rtv = g_rtv.Get();
         g_context->OMSetRenderTargets(1, &rtv, nullptr);
         g_context->ClearRenderTargetView(rtv, clear);
@@ -1844,6 +2265,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     {
         g_install->progress.cancel = true;
         while (g_install->state == 1)
+            Sleep(20);
+    }
+    if (relocate::Running()) // stops and removes the partial copy
+    {
+        ShowWindow(g_hwnd, SW_HIDE);
+        relocate::Job().cancel = true;
+        while (relocate::Running())
             Sleep(20);
     }
     ImGui_ImplDX11_Shutdown();

@@ -28,7 +28,7 @@ acham o Visual Studio pelo `vswhere` (`tools\scripts\vsenv.cmd`). Passos à mão
    `find_helpers.py`, `find_setjmp.py`
 5. **Funções fora do .pdata com switch** → bloco `functions = [...]` do toml:
    `fix_switch_functions.py config\image.bin config\switch_tables.toml`
-6. **Recompilar**: `tools\XenonRecomp\build\XenonRecomp\XenonRecomp.exe config\bakugan.toml ppc\ppc_context.h`
+6. **Recompilar**: `tools\XenonRecomp\build\XenonRecomp\XenonRecomp.exe config\bakugan.toml tools\XenonRecomp\XenonUtils\ppc_context.h`
    Esperado no log: nenhuma "Unrecognized instruction", nenhum "Switch case ... outside function".
 7. **Compilar**: `build.cmd BakuganPPC`
 
@@ -236,9 +236,8 @@ Próximos passos:
 - **Lock de contexto XMA respeitado (2026-11-13):** o jogo escreve o registrador de lock (0x690+) antes de
   alterar um contexto; ignorávamos isso e o decodificador podia regravar o contexto ao mesmo tempo (perdendo
   um "input buffer valid" do jogo → fala que nunca termina). Agora o hook do lock espera a passada em
-  andamento (`s_xmaMutex`) e descarta kicks enfileirados antes do lock. Suspeita de ser a causa do
-  "Now Loading" infinito visto 1× após a 1ª cena da história (o loading espera a fala da cena acabar);
-  não reproduziu em 4 rodadas depois.
+  andamento (`s_xmaMutex`) e descarta kicks enfileirados antes do lock. Na época era a
+  suspeita para o "Now Loading" infinito; a causa real era outra (ver "Travamento no Now Loading").
 
 ## Pendências conhecidas
 - GPU: sem desenho (Marco 3); 4 KB physical allocations usam a janela 0xA0000000 (ver acima).
@@ -295,7 +294,7 @@ Meta: jogar história + versus em todas as arenas, sem Xenia, com áudio/input/s
       terminado" do XAudio2); picotes no modo nativo. Investigar juntos: provavelmente o mesmo mecanismo
       de streaming/fim de buffer.
 - [ ] **4. Modo história completo** — 2026-11-13: do início até a 1ª batalha (arena Toy) no renderizador
-      nativo, com música e falas. "Now Loading" infinito após a 1ª cena visto 1× (ver Áudio → lock XMA);
+      nativo, com música e falas. "Now Loading" infinito: corrigido em 2026-12-16;
       a cena dura ~26 s (o loading espera a fala acabar; BACK pula). Teste:
       `BAKUGAN_INPUT_SCRIPT` = START 45/48/52 s, A 57 s (save), A 64 s (STORY), A a cada 3 s;
       `BAKUGAN_PLAYER_NAME=Teste`, `BAKUGAN_PROMPT_AUTO=500` → batalha ~238 s. Backup do save em `userdata_backup\`.
@@ -574,6 +573,70 @@ arquivos do código do jogo. Agora só o que mudou é refeito:
 - Teste do launcher sem publicar nada: uma pasta com `ProjectVestroia.exe`, `source\` (clone do repositório),
   `game_build.txt` com um commit antigo e `settings.ini` com `auto_update=0`.
 
+## Travamento no "Now Loading" (2026-12-16)
+**Sintoma:** às vezes, sobretudo com o PC ocupado, a tela "Now Loading" nunca terminava (nada no log, o jogo
+continuava desenhando). Era o caso visto uma única vez em 2026-11-13; a suspeita do lock XMA estava errada.
+
+**Causa:** aviso perdido nas duas threads de carregamento do próprio jogo (monta: `sub_8212FA48`; lê:
+`sub_82134720`). Cada uma tem as marcas "pedido", "em andamento" e "ocupada" e um evento de reset manual.
+No Xbox 360 a janela era de poucos ciclos; no PC, com mais threads que núcleos livres, ela acontece:
+1. Quem pede acorda a thread e só depois grava "ocupada". Se for interrompido entre as duas coisas, a thread
+   termina e dorme antes; a marca atrasada fica valendo, e os pedidos seguintes não a acordam mais.
+2. A thread limpa o evento logo depois de chegar um pedido e dorme com ele pendente.
+
+**Correção** (ganchos em `config/bakugan.toml`, código em `runtime/kernel/sync.cpp`): quem pede sempre acorda a
+thread (`AlwaysWakeHook`, 4 lugares) e a thread olha o pedido de novo antes de dormir (`BuilderHasRequestHook`
+em 0x8212FC18, `ReaderHasRequestHook` em 0x821348E0). Cada aviso salvo aparece no log:
+`Loading: ... had a request right before sleeping`.
+
+**Prova:** com uma pausa de 60 ms posta de propósito no ponto 1, travava em 2 de 2 rodadas sem a correção e
+passava por todas as telas com ela. Na versão final, 3 de 3 rodadas carregaram com 8 processos ocupando a CPU,
+e uma partida de 15 min carregou a segunda partida normalmente.
+
+## Instalar em outro disco (2026-12-16)
+A instalação continua inteira numa pasta só, a do launcher (`InstallRoot()`). Escolher outro disco é rodar o
+launcher de lá (`launcher/relocate.cpp`):
+- **Instalação nova:** o cartão "Onde instalar" lista os discos. Só NTFS/ReFS são aceitos, porque o `setup.ps1`
+  usa junctions. Ao escolher a ISO, o launcher se copia para `<disco>:\ProjectVestroia` (ou outra pasta), reabre
+  lá com `--install-iso` e a extração começa sozinha.
+- **Já instalado:** "Copiar para este disco" copia uma lista conhecida de itens, nunca a pasta inteira (pode ser
+  Downloads). Vai para uma subpasta provisória, renomeada no fim. Não segue junctions, não copia as pastas
+  `build` e não apaga a cópia antiga.
+- O `settings.ini` antigo guarda `[launcher] moved_to`: o launcher velho abre o novo. Se o destino sumir, ele
+  funciona normalmente.
+- Atualizar, recompilar, jogar e reinstalar ficam bloqueados durante a cópia e durante a extração.
+- `setup.ps1`: se o `CMakeCache.txt` for de outra pasta, apaga só aquele `build` e configura de novo.
+- As ferramentas de compilação (~8 GB) continuam no C:.
+- Testado: instalação por ISO no D:, cópia com espaço e acento no nome, cancelamento, pasta sem permissão,
+  launcher antigo, `setup.ps1` numa pasta movida.
+
+## Tema escuro e navegação do launcher (2026-12-16)
+- `[general] theme`: 0 automático (Windows), 1 claro, 2 escuro (padrão). Vale para o launcher e para o menu de
+  pausa, e troca na hora (`vestroia::DarkTheme`).
+- O launcher inteiro pode ser usado pelo teclado ou controle: cima/baixo ficam na coluna, esquerda/direita passam
+  do menu lateral para a página.
+
+## Conquistas (2026-12-16)
+- **Quem decide é o jogo.** Evento → `sub_821BD5E0` (contadas) ou `sub_821BD4C8` (de uma vez) → fila
+  `sub_823B49D0` → `sub_823B4A18` → `sub_823B6A68` (índice → ID oficial) → `XMsgStartIORequest(0xFB, 0x000B0008)`.
+  Antes a resposta era "não encontrado"; agora `runtime/kernel/game_achievements.cpp` grava e avisa. O jogo não
+  manda nada quando ele mesmo desliga as conquistas (byte `obj+8`).
+- **Lista:** recurso XDBF do `default.xex` (48 conquistas, 1000 G, ícones, 5 idiomas), lido por
+  `common/achievements.cpp`. O jogo grava uma cópia em `userdata\achievements\game.xdbf` ao abrir, e o launcher lê
+  dali. **Nada disso vai para o repositório** (`check_repo.ps1` recusa `*.xdbf` e `unlocked.tsv`). Os textos em
+  português são nossos (`common/achievements_pt.inc`).
+- **Progresso:** `userdata\achievements\unlocked.tsv` (ID e data); repetidas são ignoradas.
+- **Aviso** (`runtime/gpu/achievement_toast.cpp`): no alto, no centro. Uma esfera cai, abre, mostra o ícone, e a
+  barra traz nome e pontos. Há fila, e o som é próprio (`HostAudioPlayChime`, segue o volume).
+- **Launcher e menu de pausa:** página "Conquistas" com resumo, filtro e lista (`common/achievement_ui.h`).
+- **Opções:** `[game] achievement_popup` e `achievement_language` (0 automático, 1 PT, 2 EN, 3 DE, 4 FR, 5 ES, 6 IT).
+- **Teste sem gravar:** `BAKUGAN_ACHIEVEMENT_TEST=<segundos>:<id>[,<id>...]`.
+- **Verificado:** três conquistas postas na fila do próprio jogo chegaram ao arquivo e à tela, e a repetida não
+  duplicou; aviso em 720p e 1440p, 30 e 60 fps, com o contador; leitor testado com 7.333 arquivos cortados ou
+  danificados sob ASan/UBSan. **Falta ver:** uma conquista ganha jogando (nenhum objetivo foi cumprido nas
+  partidas automáticas).
+- As cumpridas antes desta versão não foram gravadas; só aparecem se o jogo as enviar de novo.
+
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
 
@@ -753,7 +816,7 @@ Só começar depois que o jogo estiver estável e jogável do início ao fim. Or
     no upload de textura do renderizador nativo; hooks de código C++ substituindo `sub_XXXXXXXX`.
 13. **Save states** — snapshot do bloco fixo de 4 GB do guest + estado das threads/objetos do kernel e da
     GPU. Difícil (threads no meio de chamadas nativas); útil para testes. Baixa prioridade.
-14. **Conquistas** — mapear as conquistas do jogo (chamadas XAM de achievements) para um overlay próprio.
+14. **Conquistas** — feito em 2026-12-16 (ver seção "Conquistas").
 15. **Pós-paridade (técnico)** — remover a dependência do Xenia; cache de pipelines/shaders pré-compilados
     (sem travadas na 1ª vez de cada efeito); otimizar funções quentes apontadas pelo profiler;
     instalador que extrai a partir da ISO do próprio usuário (distribuir só o executável).
@@ -948,10 +1011,11 @@ esses comandos, sem mexer no código do jogo (exceto 60 fps). Detalhes do render
 
   Mexer à mão numa dessas opções muda para "Personalizado". 60 fps, VSync e tela cheia ficam fora dos
   presets (escolha do jogador).
-- **Menu de pausa:** Continuar / Gráficos / Controles e som / Marcar problema / Sair.
+- **Menu de pausa:** Continuar / Gráficos / Controles e som / Conquistas / Marcar problema / Sair.
   - **Gráficos:** qualidade, resolução interna, AA, anisotrópico, escala, nitidez, 60 fps, contador,
     tela cheia, VSync; tudo vale na hora.
-  - **Controles e som:** ícones dos botões, controles = jogador 1, volume, áudio acompanha o FPS.
+  - **Controles e som:** ícones dos botões, controles = jogador 1, volume, áudio acompanha o FPS, aviso e
+    idioma das conquistas, tema do menu.
   - A janela tem altura máxima de 96% da tela, e páginas maiores rolam.
 - **Ícones ao vivo:** trocar "Ícones dos botões" (Automático / Xbox / PlayStation) muda na hora as dicas do
   menu e os ícones nas texturas do jogo. As texturas de ícones são conferidas a cada quadro com

@@ -13,6 +13,7 @@
 // immediately instead of being queued into the command stream.
 // TODO(milestone 3): revisit once the GPU actually samples these textures.
 #include "../common.h"
+#include "subtitles.h"
 #include "../kernel/thread.h"
 
 using namespace rt;
@@ -27,6 +28,8 @@ PPC_FUNC(sub_8263FE18)
     // Still needed with Xenia's GPU: without it the player deadlocks after the intro movie
     // (BAKUGAN_MOVIE_QUEUED_RELEASE=1 restores the queued behavior for experiments).
     static const bool queued = getenv("BAKUGAN_MOVIE_QUEUED_RELEASE") != nullptr;
+    if (ctx.r5.u32 == kMovieTextureReleaseCallback)
+        voices::MoviePicture();
     if (!queued && ctx.r5.u32 == kMovieTextureReleaseCallback)
     {
         CallGuest(kMovieTextureReleaseCallback, { ctx.r6.u32 });

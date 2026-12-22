@@ -1314,6 +1314,7 @@ float4 main(float4 p : SV_Position) : SV_Target
             uint64_t checkedFrame = UINT64_MAX;
             uint32_t swizzle = 0;
             uint32_t levels = 1;
+            uint64_t atlasOf = 0, atlas = 0; // content known to be this icon atlas under another layout
             uint32_t pixelChecks = 0; // icon-atlas pixel comparisons that failed (stops at 3)
             uint32_t scale = 1;       // host pixels per guest pixel (sharp_words.h)
             // Like the scaled copies: the scale (x 4) rides in bits 20+ (shader_compiler.cpp TexDims).
@@ -1735,8 +1736,8 @@ float4 main(float4 p : SV_Position) : SV_Target
                 if (iconTexture)
                     contentId = sharpImage->icons;
             }
-            if (iconTexture || atlasSized)
-                hash ^= icons::ModeSalt();
+            if (iconTexture || (atlasSized && t.atlasOf == contentId)) // the atlas found below in an earlier frame
+                hash ^= icons::ModeSalt(iconTexture ? contentId : t.atlas);
             if (t.resource && hash == t.contentHash)
                 return t.Index();
             if (texLog)
@@ -1781,6 +1782,9 @@ float4 main(float4 p : SV_Position) : SV_Target
                         if (logged.fetch_add(1) < 32)
                             LOGI("[icons] texture %016llX has the pixels of %016llX (other fetch layout)", (unsigned long long)contentId,
                                  (unsigned long long)atlas);
+                        t.atlasOf = contentId;
+                        t.atlas = atlas;
+                        hash ^= icons::ModeSalt(atlas);
                         contentId = atlas;
                         iconTexture = true;
                     }
@@ -1790,9 +1794,16 @@ float4 main(float4 p : SV_Position) : SV_Target
                         if (!sharpImage)
                             patched.push_back(std::move(rgba));
                     }
-                    if (sharpImage)
+                    std::vector<sharp::Rect> keyRects;
+                    if (iconTexture)
+                        keyRects = icons::KeyRects(contentId, hostW, hostH, swizzle, rgba);
+                    if (sharpImage || !keyRects.empty())
                     {
-                        patched = sharp::Build(*sharpImage, rgba, hostW, hostH);
+                        sharp::Image image;
+                        if (sharpImage)
+                            image.words = sharpImage->words;
+                        image.words.insert(image.words.end(), std::make_move_iterator(keyRects.begin()), std::make_move_iterator(keyRects.end()));
+                        patched = sharp::Build(image, rgba, hostW, hostH);
                         scale = sharp::kScale;
                     }
                 }
@@ -3490,6 +3501,24 @@ float4 main(float4 p : SV_Position) : SV_Target
         // scene change / camera cut are not interpolated.
         std::vector<uint64_t> s_prevKeys;
         std::vector<float> s_prevConsts; // 1024 floats per draw
+        // Per draw of the previous frame, how much each constant had moved since the one before (1024 floats per draw;
+        // 0 for a draw without a match). A register is blended only while it moves steadily - same direction, about the
+        // same step as last time (camera, characters walking). A value that jumps between pictures - the mouth picked
+        // from a sheet of mouths while talking, a sprite frame - would show half-way between two of them.
+        std::vector<float> s_prevDelta;
+        // A value on a sheet's grid (a multiple of 1/32) that moves to another one by a whole cell or more: the picture
+        // was swapped (the mouth's place on the sheet of mouths goes 0.5, 0.25, 0 while talking: steps, not motion).
+        bool OnGrid(float v) { return std::fabs(v) <= 4 && std::fabs(v * 32 - std::round(v * 32)) < 2e-3f; }
+        bool Swapped(float from, float to) { return std::fabs(to - from) > 1.0f / 32 - 1e-4f && OnGrid(from) && OnGrid(to); }
+        bool Steady(float now, float before)
+        {
+            if (now == 0)
+                return true;
+            if (before == 0 || (now > 0) != (before > 0))
+                return false;
+            const float r = now / before;
+            return r > 0.4f && r < 2.5f;
+        }
         ComPtr<ID3D12CommandAllocator> s_restoreAllocator;
         ComPtr<ID3D12GraphicsCommandList> s_restoreList;
         ComPtr<ID3D12Fence> s_fence;
@@ -3589,6 +3618,7 @@ float4 main(float4 p : SV_Position) : SV_Target
             if (s_frameLists.empty() || !s_frameLists[0])
             {
                 s_prevKeys.clear();
+                s_prevDelta.clear();
                 return false;
             }
             if (!s_restoreList)
@@ -3665,6 +3695,7 @@ float4 main(float4 p : SV_Position) : SV_Target
                 prevByKey[s_prevKeys[j]].push_back(j);
             std::unordered_map<uint64_t, uint32_t> used;
             std::vector<int32_t> blend(n, -1);
+            std::vector<float> delta(n * 1024, 0.0f);
             size_t matched = 0, jumps = 0;
             for (size_t i = 0; i < n; i++)
             {
@@ -3693,6 +3724,9 @@ float4 main(float4 p : SV_Position) : SV_Target
                     changed |= d > 0;
                     jump |= m > 1e-6f && d > 0.75f * m; // a register that changes by most of its size: discontinuity
                 }
+                for (uint32_t k = 0; k < 1024; k++)
+                    if (std::isfinite(a[k]) && std::isfinite(b[k]))
+                        delta[i * 1024 + k] = b[k] - a[k];
                 if (jump)
                     jumps++;
                 else if (changed)
@@ -3706,6 +3740,7 @@ float4 main(float4 p : SV_Position) : SV_Target
                 s_ipStats.cuts++;
                 s_prevKeys.swap(keys);
                 s_prevConsts.swap(real);
+                s_prevDelta.swap(delta);
                 return false;
             }
             size_t blended = 0;
@@ -3715,14 +3750,31 @@ float4 main(float4 p : SV_Position) : SV_Target
                     continue;
                 const float* a = &s_prevConsts[size_t(blend[i]) * 1024];
                 const float* b = &real[i * 1024];
-                float* out = s_drawConstants[i].vs;
-                for (uint32_t k = 0; k < 1024; k++)
-                    out[k] = std::isfinite(a[k]) && std::isfinite(b[k]) ? a[k] + (b[k] - a[k]) * 0.5f : b[k];
-                blended++;
+                float* out = s_drawConstants[i].vs; // holds b
+                const float* now = &delta[i * 1024];
+                const float* before = size_t(blend[i] + 1) * 1024 <= s_prevDelta.size() ? &s_prevDelta[size_t(blend[i]) * 1024] : nullptr;
+                bool any = false;
+                for (uint32_t reg = 0; reg < 256; reg++)
+                {
+                    bool moved = false, steady = before != nullptr;
+                    for (uint32_t k = reg * 4; k < reg * 4 + 4 && steady; k++)
+                    {
+                        moved |= now[k] != 0;
+                        steady = Steady(now[k], before[k]) && !Swapped(a[k], b[k]);
+                    }
+                    if (!moved || !steady) // still, or jumping: the new value
+                        continue;
+                    for (uint32_t k = reg * 4; k < reg * 4 + 4; k++)
+                        if (std::isfinite(a[k]) && std::isfinite(b[k]))
+                            out[k] = a[k] + (b[k] - a[k]) * 0.5f;
+                    any = true;
+                }
+                blended += any;
             }
             s_ipStats.blended += blended;
             s_prevKeys.swap(keys);
             s_prevConsts.swap(real);
+            s_prevDelta.swap(delta);
 
             s_ipStats.blendMs += since(tb);
             // Second execution: every resource back to its state at the start of the frame, then the same lists.
@@ -4074,6 +4126,7 @@ float4 main(float4 p : SV_Position) : SV_Target
         }
         SlabEndFrame(); // the frame ended with a GPU wait: blocks freed during it are reusable now
         s_frame++;
+        icons::NewFrame();
         s_logFrame = s_frame >= s_logFrom && s_frame <= s_logTo;
         if (s_logAtSeconds >= 0 && (GetTickCount64() - s_startTick) / 1000.0 >= s_logAtSeconds)
         {

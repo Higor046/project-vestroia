@@ -38,12 +38,14 @@ namespace vestroia::pad
             bool anyConnected = false;
             uint16_t rumble[4][2] = {};
             Kind lastKind = Kind::None;
+            uint64_t usedAt = 0;
             int count = 0;
             std::string describe;
         };
 
         Shared s_shared;
         std::atomic<bool> s_started{ false }, s_stop{ false }, s_merge{ true };
+        std::atomic<int> s_first{ 0 };
         std::once_flag s_once;
         std::atomic<void (*)(const char*)> s_log{ nullptr };
 
@@ -201,7 +203,8 @@ namespace vestroia::pad
                     }
                 }
 
-                bool merge = s_merge;
+                const bool merge = s_merge;
+                const int first = s_first;
                 State users[4], merged;
                 bool connected[4] = {};
                 Kind used = Kind::None;
@@ -213,7 +216,7 @@ namespace vestroia::pad
                         used = d.kind;
                     d.state = s;
                     MergeInto(merged, s);
-                    int slot = merge ? 0 : int(i);
+                    int slot = first + (merge ? 0 : int(i));
                     if (slot < 4)
                     {
                         MergeInto(users[slot], s);
@@ -236,7 +239,10 @@ namespace vestroia::pad
                     s_shared.merged = merged;
                     s_shared.anyConnected = !devices.empty();
                     if (used != Kind::None)
+                    {
                         s_shared.lastKind = used;
+                        s_shared.usedAt = GetTickCount64();
+                    }
                     else if (changedList && s_shared.lastKind == Kind::None && !devices.empty())
                         s_shared.lastKind = devices.front().kind;
                     if (changedList)
@@ -261,7 +267,7 @@ namespace vestroia::pad
                 for (size_t i = 0; i < devices.size(); ++i)
                 {
                     Device& d = devices[i];
-                    int slot = merge ? 0 : int(i);
+                    int slot = first + (merge ? 0 : int(i));
                     uint16_t low = slot < 4 ? rumble[slot][0] : 0, high = slot < 4 ? rumble[slot][1] : 0;
                     bool change = low != d.rumbleLow || high != d.rumbleHigh;
                     if (change || ((low || high) && now - d.rumbleSentAt > 1000))
@@ -348,6 +354,15 @@ namespace vestroia::pad
         std::lock_guard lock(s_shared.mutex);
         return s_shared.lastKind;
     }
+
+    uint64_t LastUsedAt()
+    {
+        std::lock_guard lock(s_shared.mutex);
+        return s_shared.usedAt;
+    }
+
+    void Merge(State& into, const State& s) { MergeInto(into, s); }
+    void SetFirstPlayer(int player) { s_first = std::clamp(player, 0, 3); }
 
     int ConnectedCount()
     {

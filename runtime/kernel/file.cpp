@@ -1,6 +1,7 @@
 ﻿// File system: Nt*File imports backed by host files.
 #include "objects.h"
 #include "thread.h"
+#include "../hooks/subtitles.h"
 #include "translation.h"
 #include "../memory.h"
 
@@ -254,6 +255,7 @@ namespace rt
             return STATUS_OBJECT_PATH_NOT_FOUND;
         }
         p = translation::Redirect(p);
+        voices::FileOpened(p);
 
         HostInfo info = QueryHost(p);
         bool wantDir = (options & 0x1) != 0;    // FILE_DIRECTORY_FILE

@@ -5,7 +5,9 @@
 #include "gpu.h"
 #include "../common.h"
 #include "achievement_toast.h"
+#include "subtitle_overlay.h"
 #include "pause_menu.h"
+#include "../input/kbm.h"
 #include "postfx.h"
 #include "vestroia.h"
 
@@ -94,7 +96,7 @@ namespace rt::gpu::detail
 
         // In-game menu (pause_menu.cpp): ImGui on the presenter's swap chain. The window thread
         // feeds it messages and the GPU thread builds/draws frames, so both hold s_imguiMutex.
-        std::mutex s_imguiMutex;
+        std::recursive_mutex s_imguiMutex; // recursive: letting go of the mouse sends the window another message at once
         bool s_imguiReady = false;
         ComPtr<ID3D12DescriptorHeap> s_rtvHeap, s_srvHeap;
         UINT s_rtvIncrement = 0, s_srvIncrement = 0, s_srvNext = 0;
@@ -133,12 +135,16 @@ namespace rt::gpu::detail
 
         LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
+            if (vestroia::keys::CaptureMessage(msg, wp, lp)) // "press the new key"
+                return 0;
             if (menu::IsOpen())
             {
                 std::lock_guard lock(s_imguiMutex);
                 if (s_imguiReady && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp))
                     return 1;
             }
+            if (int64_t result = 0; kbm::WindowMessage(hwnd, msg, wp, lp, result))
+                return LRESULT(result);
             switch (msg)
             {
             case WM_CLOSE:
@@ -537,10 +543,19 @@ namespace rt::gpu::detail
             LOGI("Display options: window %ldx%ld (scale %.2f), fullscreen %s, vsync %s", rc.right - rc.left, rc.bottom - rc.top, scale,
                  settings.fullscreen ? "on" : "off", settings.vsync ? "on" : "off");
             std::wstring wtitle(titleCopy.begin(), titleCopy.end());
-            s_hwnd = CreateWindowExW(0, wc.lpszClassName, wtitle.c_str(), WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            // BAKUGAN_TEST_BACKGROUND (unattended test runs): the window opens behind the others, without the focus.
+            const bool background = getenv("BAKUGAN_TEST_BACKGROUND") != nullptr;
+            s_hwnd = CreateWindowExW(0, wc.lpszClassName, wtitle.c_str(), WS_OVERLAPPEDWINDOW | (background ? 0 : WS_VISIBLE),
                                      CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
                                      nullptr, nullptr, wc.hInstance, nullptr);
+            if (s_hwnd && background)
+            {
+                ShowWindow(s_hwnd, SW_SHOWNOACTIVATE);
+                SetWindowPos(s_hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
             bool ok = s_hwnd && CreateDeviceObjects();
+            if (ok)
+                kbm::AttachWindow(s_hwnd);
             s_scaler = settings.upscaler;
             s_sharpness = settings.sharpness;
             RendererSetAnisotropy(settings.anisotropy);
@@ -805,8 +820,8 @@ namespace rt::gpu::detail
         }
 
         // Over the game (Dear ImGui, same context as the menu): frame rate in the top-left corner of the window
-        // and the "achievement unlocked" notice.
-        void DrawOverlay(D3D12_CPU_DESCRIPTOR_HANDLE rtv, bool fps, bool notice)
+        // and, over the picture, the subtitles and the "achievement unlocked" notice.
+        void DrawOverlay(D3D12_CPU_DESCRIPTOR_HANDLE rtv, bool fps, bool notice, bool subtitles)
         {
             std::lock_guard lock(s_imguiMutex);
             ImGuiIO& io = ImGui::GetIO();
@@ -833,10 +848,13 @@ namespace rt::gpu::detail
                 ImGui::End();
                 ImGui::PopStyleColor(3);
             }
-            if (notice)
+            if (notice || subtitles)
             {
                 float pw = std::min(cw, ch * s_frameW / s_frameH), ph = std::min(ch, cw * s_frameH / s_frameW); // the picture, without the bars
-                toast::Draw((cw - pw) / 2, (ch - ph) / 2, pw, ph, menu::BodyFont(), menu::BoldFont());
+                if (subtitles)
+                    subtitle::Draw((cw - pw) / 2, (ch - ph) / 2, pw, ph);
+                if (notice)
+                    toast::Draw((cw - pw) / 2, (ch - ph) / 2, pw, ph, menu::BodyFont(), menu::BoldFont());
             }
             ImGui::Render();
             io.ConfigFlags = flags;
@@ -903,9 +921,9 @@ namespace rt::gpu::detail
             }
             else
             {
-                bool fps = s_showFps, notice = toast::Active();
-                if ((fps || notice) && EnsureImGui())
-                    DrawOverlay(rtv, fps, notice);
+                bool fps = s_showFps, notice = toast::Active(), subtitles = subtitle::Active();
+                if ((fps || notice || subtitles) && EnsureImGui())
+                    DrawOverlay(rtv, fps, notice, subtitles);
                 if (s_queryHeap)
                     s_list->ResolveQueryData(s_queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, s_queryReadback.Get(), 0);
             }

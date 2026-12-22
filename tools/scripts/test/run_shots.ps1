@@ -32,6 +32,9 @@ $set = @{}
 if ($Renderer) { $set["BAKUGAN_RENDERER"] = $Renderer }
 if ($Script) { $set["BAKUGAN_INPUT_SCRIPT"] = $Script }
 if ($Release) { $set["BAKUGAN_INPUT_SCRIPT_RELEASE"] = "1" }
+# Unattended runs open the window behind the others, without taking the focus (the game only reads the
+# keyboard from its own window, so typing elsewhere does not reach it). Runs handed to the player do not.
+if (-not $Release -and -not $KeepOpen -and -not $Screen) { $set["BAKUGAN_TEST_BACKGROUND"] = "1" }
 foreach ($k in $Env.Keys) { $set[$k] = $Env[$k] }
 foreach ($k in $set.Keys) { Set-Item "Env:$k" $set[$k] }
 try {

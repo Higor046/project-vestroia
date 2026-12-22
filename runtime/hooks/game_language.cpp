@@ -11,6 +11,7 @@
 #include "../common.h"
 #include "vestroia.h" // common
 
+#include <atomic>
 #include <string>
 #include <utility>
 
@@ -49,6 +50,13 @@ namespace
     }
 }
 
+namespace rt
+{
+    // 1-7, the one chosen on the language screen (before it: the one that will be highlighted there).
+    static std::atomic<int> s_chosen{ 0 };
+    int GameLanguage() { return s_chosen ? int(s_chosen) : Preferred(); }
+}
+
 PPC_FUNC(sub_823B6AE0)
 {
     __imp__sub_823B6AE0(ctx, base);
@@ -64,6 +72,7 @@ PPC_FUNC(sub_822D79C0)
         return;
     const int chosen = int(r32(r32(kAppPtr) + 3640));
     LOGI("Game language: %d", chosen);
+    s_chosen = chosen;
     if (chosen >= kEnglish && chosen <= kPortuguese && chosen != Saved())
         WritePrivateProfileStringW(L"game", L"text_language", std::to_wstring(chosen).c_str(), vestroia::SettingsPath().c_str());
 }

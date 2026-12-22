@@ -8,6 +8,7 @@
 #include "../runtime/gpu/gpu.h"
 #include "first_run.h"
 #include "gamepad.h"
+#include "input/kbm.h"
 #include "vestroia.h"
 
 #include <chrono>
@@ -203,6 +204,7 @@ int main(int argc, char** argv)
         // Controllers (Xbox, DualShock 4, DualSense...) through SDL3; settings.ini [input] merge_pads.
         vestroia::Settings settings = vestroia::LoadSettings();
         vestroia::pad::SetLogCallback([](const char* text) { LOGI("%s", text); });
+        vestroia::pad::SetFirstPlayer(rt::kbm::Separate() ? 1 : 0);
         vestroia::pad::Start(settings.mergePads);
         HostAudioLoadSettings();
     }

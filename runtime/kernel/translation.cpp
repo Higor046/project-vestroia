@@ -401,6 +401,25 @@ namespace rt::translation
         }
     }
 
+    std::vector<uint8_t> GameFile(const fs::path& media, std::string_view name)
+    {
+        const std::vector<uint8_t> index = HostFile(media / "d00.bin").All();
+        if (index.size() < 0x20 || memcmp(index.data(), "PAA\0", 4) != 0)
+            return {};
+        const uint32_t count = Be32(&index[8]), records = Be32(&index[12]), offsets = Be32(&index[16]);
+        if (count > 0x10000 || uint64_t(records) + count * 16ull > index.size() || uint64_t(offsets) + count * 4ull > index.size())
+            return {};
+        for (uint32_t i = count; i-- > 0;) // the last of each name
+        {
+            const size_t at = Be32(&index[records + i * 16]), size = Be32(&index[records + i * 16 + 4]);
+            if (at + name.size() >= index.size() || memcmp(&index[at], name.data(), name.size()) != 0 || index[at + name.size()] || size >= 64u << 20)
+                continue;
+            auto data = ReadAt(HostFile(media / "d00.arc").h, Be32(&index[offsets + i * 4]), uint32_t(size));
+            return data.size() >= 4 && Be32(data.data()) == 0x0FF512EE ? Unpack(data) : data;
+        }
+        return {};
+    }
+
     static Overlay s_overlay;
     static std::once_flag s_once;
 

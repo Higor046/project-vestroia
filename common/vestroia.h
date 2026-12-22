@@ -67,7 +67,7 @@ namespace vestroia
         bool autoUpdate = true;   // source checkout: install a new version by itself (game closed)
         int language = 0;         // 0 auto, 1 Portuguese, 2 English
         int theme = 2;            // launcher and in-game menu: 0 auto (the Windows app theme), 1 light, 2 dark
-        int icons = 0;            // button icons: 0 auto (controller in use), 1 Xbox, 2 PlayStation
+        int icons = 0;            // button icons: 0 auto (what is in use), 1 Xbox, 2 PlayStation, 3 keyboard and mouse
         bool mergePads = true;    // every controller drives player 1 (no double input with DS4Windows)
         // [graphics] (runtime/gpu: presenter/postfx, renderer)
         int upscaler = 1;         // game frame -> window: 0 bilinear, 1 FSR 1 (EASU + RCAS)
@@ -81,6 +81,7 @@ namespace vestroia
         // [game] (achievements.h)
         int achievementLanguage = 0;  // 0 auto, 1 PT, 2 EN, 3 DE, 4 FR, 5 ES, 6 IT
         bool achievementPopup = true; // notice on screen when one is unlocked
+        int subtitles = 2;            // opening and cutscenes: 0 off, 1 small, 2 medium, 3 large
     };
     fs::path SettingsPath();
     Settings LoadSettings();

@@ -3,6 +3,7 @@
 // the Swedish entries are answered with a text file built in memory (the player's own English texts with the
 // translations of config\lang\pt-BR.txt on top) and with the English voices, videos and menu images.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <span>
@@ -39,4 +40,23 @@ namespace rt::translation
     bool HasWords(std::string_view name);
     bool PatchWords(std::string_view name, std::vector<uint8_t>& file, const std::vector<uint8_t>& font);
     std::vector<uint8_t> Unpack(std::span<const uint8_t> file); // XMemCompress; empty on error
+
+    // --- for the subtitles (gpu/subtitle_overlay.cpp) ---
+    // A file of the player's archive, unpacked. `media`: the folder with d00.bin. Empty if it is not there.
+    std::vector<uint8_t> GameFile(const std::filesystem::path& media, std::string_view name);
+    // The letters of the game's text font, enlarged with smooth edges and packed in one image: each letter and, to the
+    // right of it, its shadow. Sizes are in pixels of the image.
+    struct Letters
+    {
+        static constexpr int kMargin = 12; // around each letter
+        int width = 0, height = 0, capTop = 0, baseline = 0; // rows from the top of a letter's box
+        int boxHeight = 0, space = 0;
+        std::vector<uint8_t> alpha;
+        struct Glyph { int x = 0, y = 0, width = 0; }; // width 0: the font does not have it
+        std::array<Glyph, 256> glyphs{};
+        std::vector<int8_t> gaps; // 256 x 256, between one letter and the next
+    };
+    bool MakeLetters(const std::vector<uint8_t>& font, Letters& out);
+    // The drawing over the frame of the speech balloon (spani/window/window.dat): 0-255, w x h.
+    std::vector<uint8_t> BalloonPattern(const std::vector<uint8_t>& window, int& w, int& h);
 }

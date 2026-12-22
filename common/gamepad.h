@@ -42,6 +42,11 @@ namespace vestroia::pad
 
     // Kind of the controller that was used last (for button icons); None if none connected yet.
     Kind LastUsedKind();
+    uint64_t LastUsedAt(); // GetTickCount64 of that; 0 = never
+    // dst |= src: buttons of both, the stick / trigger pushed furthest.
+    void Merge(State& into, const State& s);
+    // First player driven by a controller (0; 1 when the keyboard is a player of its own).
+    void SetFirstPlayer(int player);
     int ConnectedCount();
     // "DualSense Wireless Controller (Bluetooth), Xbox 360 Controller" - for the log and launcher.
     std::string Describe();

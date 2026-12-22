@@ -15,10 +15,10 @@ REQUIREMENTS
 - DirectX 12 graphics card (up-to-date driver)
 - CPU with AVX (practically any from 2011 on)
 - ~3.5 GB free for the game files
-- A controller: Xbox, PS4 (DualShock 4) or PS5 (DualSense), over USB or Bluetooth - PlayStation
+- Keyboard and mouse, or a controller: Xbox, PS4 (DualShock 4) or PS5 (DualSense), over USB or Bluetooth - PlayStation
   pads work directly, no DS4Windows needed (DS4Windows/Steam Input also work). The launcher's
-  Options pick the button icons (Xbox or PlayStation; automatic follows the controller in use).
-  The keyboard does NOT control the game yet.
+  Options pick the button icons (Xbox, PlayStation or keyboard and mouse; automatic follows
+  what is in use).
 
 
 SETUP
@@ -35,11 +35,29 @@ A "different version" warning means your ISO is not the USA version this recomp 
 the game will most likely not work properly.
 
 
-KEYS
-----
+KEYBOARD AND MOUSE
+------------------
+The whole game works with keyboard and mouse, alone or together with a controller.
+- Title screen     : any key or button
+- Menus and cards  : point and click (right button goes back, wheel scrolls), or WASD/arrows,
+                     Enter confirms, Backspace goes back, R and F for X and Y, Q/E for LB/RB
+- Aiming           : move the mouse (hold the right button to zoom, left = lock), or WASD and Space;
+                     F or a wheel click opens the Gate Card
+- Gate Card        : click the arrows beside the card (or the card) to change it, or Q/E, wheel, Left/Right
+- Power            : pick the Bakugan and keep holding the left button (or Space); let go when the
+                     rings of the sight line up
+- Steering         : W accelerates, S brakes, A/D turn, Q/E sharp turn
+- Minigames        : each one can be played with the keyboard or the mouse, your choice
+Keys, sensitivity and keyboard/mouse per minigame: "Options > Keyboard and mouse" in the
+launcher, or Esc > "Keyboard and mouse" in the game. Players can be separated there too:
+keyboard = player 1, controllers = players 2 to 4.
+
+
+OTHER KEYS
+----------
 - Alt+Enter or F11 : fullscreen / windowed (saved in settings.ini)
 - F12              : marks the moment of a problem in the log (see below)
-- Esc, F1, the PS/Xbox button or SHARE+OPTIONS (BACK+START): pause menu (resume, options,
+- Esc, F1, the PS/Xbox button or SHARE+OPTIONS (BACK+START): pause menu and options
 - Close the window : quits (the game saves by itself at its own save points)
 
 

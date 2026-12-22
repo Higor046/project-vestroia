@@ -1,11 +1,14 @@
 // Project Vestroia in-game menu (see pause_menu.h). UI only; the presenter owns D3D12 / ImGui.
 #include "pause_menu.h"
 #include "achievement_toast.h"
+#include "subtitle_overlay.h"
 #include "achievement_ui.h"
 #include "button_icons.h"
 #include "../kernel/game_achievements.h"
 #include "../common.h"
+#include "../input/kbm.h"
 #include "gamepad.h"
+#include "input_ui.h"
 #include "pad_glyphs.h"
 #include "vestroia.h"
 
@@ -53,7 +56,7 @@ namespace rt::gpu::menu
 
         std::atomic<bool> s_open{ false }, s_toggle{ false }, s_releaseWait{ false };
         std::atomic<uint64_t> s_closedAt{ 0 };
-        enum class Page { Main, Graphics, Options, Achievements, Quit };
+        enum class Page { Main, Graphics, Options, Keyboard, Keys, Achievements, Quit };
         Page s_page = Page::Main;
         bool s_focusFirst = true;
         bool s_colorsDirty = false; // ApplyColors at the start of the next menu frame
@@ -66,6 +69,10 @@ namespace rt::gpu::menu
         bool s_padBack = false, s_padClose = false;
         vestroia::achievements::Unlocked s_unlocked; // copy taken when the menu opens
         int s_filter = 0;
+        namespace keys = vestroia::keys;
+        keys::Options s_input;
+        keys::Bindings s_keys;
+        vestroia::inputui::KeyList s_keyList;
 
         const ImVec4 kRed(0.843f, 0.098f, 0.125f, 1.0f);
         // Light / dark option (ApplyColors).
@@ -158,6 +165,24 @@ namespace rt::gpu::menu
             vestroia::SaveSettings(s_settings);
             icons::ReloadSettings();
         }
+
+        // Keyboard and mouse: saved and in effect at once.
+        void SaveInput()
+        {
+            keys::SaveOptions(s_input);
+            keys::Save(s_keys);
+            kbm::ReloadSettings();
+            pad::SetFirstPlayer(kbm::Separate() ? 1 : 0);
+        }
+
+        vestroia::inputui::Style InputStyle(float scale)
+        {
+            vestroia::inputui::Style st;
+            st.ink = kInk, st.muted = kMuted, st.ok = kOk, st.red = kRed;
+            st.bold = s_bold;
+            st.scale = scale;
+            return st;
+        }
     }
 
     bool IsOpen() { return s_open; }
@@ -212,6 +237,9 @@ namespace rt::gpu::menu
         s_settings.fullscreen = detail::PresenterFullscreen();
         s_unlocked = achievements::GetUnlocked();
         s_filter = 0;
+        s_input = keys::LoadOptions();
+        s_keys = keys::Load();
+        s_keyList.Cancel();
         s_colorsDirty = true; // the theme option may have changed
         SetPage(Page::Main);
         s_status.clear();
@@ -222,6 +250,7 @@ namespace rt::gpu::menu
 
     void OnClose()
     {
+        s_keyList.Cancel();
         s_open = false;
         s_closedAt = GetTickCount64();
         s_releaseWait = true;
@@ -312,7 +341,7 @@ namespace rt::gpu::menu
         // Dim the frozen game picture.
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 150));
 
-        float width = std::min(io.DisplaySize.x * 0.9f, 600.0f * scale);
+        float width = std::min(io.DisplaySize.x * 0.9f, (s_page == Page::Keyboard || s_page == Page::Keys ? 720.0f : 600.0f) * scale);
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(width, 0));
         ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, io.DisplaySize.y * 0.96f)); // taller pages scroll (focus follows)
@@ -324,6 +353,8 @@ namespace rt::gpu::menu
         ImGui::PushFont(s_bold, ImGui::GetStyle().FontSizeBase * 1.45f);
         ImGui::TextUnformatted(s_page == Page::Graphics  ? T("Gráficos", "Graphics")
                                : s_page == Page::Options ? T("Controles e som", "Controls and sound")
+                               : s_page == Page::Keyboard ? T("Teclado e mouse", "Keyboard and mouse")
+                               : s_page == Page::Keys    ? T("Trocar teclas", "Change keys")
                                : s_page == Page::Achievements ? T("Conquistas", "Achievements")
                                : s_page == Page::Quit    ? T("Sair do jogo?", "Quit the game?")
                                                          : T("Jogo pausado", "Game paused"));
@@ -331,6 +362,7 @@ namespace rt::gpu::menu
         ImGui::Spacing();
 
         bool ps = glyph::PlayStation(s_settings.icons);
+        const bool back = s_padBack || (!s_keyList.Waiting() && ImGui::IsKeyPressed(ImGuiKey_Backspace, false));
         switch (s_page)
         {
         case Page::Main:
@@ -341,6 +373,8 @@ namespace rt::gpu::menu
                 SetPage(Page::Graphics);
             if (BigButton(T("Controles e som", "Controls and sound")))
                 SetPage(Page::Options);
+            if (BigButton(T("Teclado e mouse", "Keyboard and mouse")))
+                SetPage(Page::Keyboard);
             if (const auto& catalog = achievements::GetCatalog(); !catalog.items.empty())
             {
                 int count = 0;
@@ -357,7 +391,7 @@ namespace rt::gpu::menu
             }
             if (BigButton(T("Sair do jogo", "Quit the game")))
                 SetPage(Page::Quit);
-            if (s_padBack)
+            if (back)
                 keep = false;
             break;
 
@@ -464,7 +498,7 @@ namespace rt::gpu::menu
                 s_settings.preset = 4; // a single option changed by hand: "Custom"
             if (changed || custom)
                 Save();
-            if (BigButton(T("Voltar", "Back")) || (s_padBack && !ImGui::IsAnyItemActive()))
+            if (BigButton(T("Voltar", "Back")) || (back && !ImGui::IsAnyItemActive()))
                 SetPage(Page::Main);
             ImGui::PopStyleVar();
             break;
@@ -475,9 +509,9 @@ namespace rt::gpu::menu
             bool changed = false;
             FocusFirst();
             float comboW = ImGui::GetContentRegionAvail().x * 0.55f;
-            const char* iconNames[] = { T("Automático (controle em uso)", "Automatic (controller in use)"), "Xbox", "PlayStation" };
+            const char* iconNames[] = { T("Automático (o que estiver em uso)", "Automatic (what is in use)"), "Xbox", "PlayStation", T("Teclado e mouse", "Keyboard and mouse") };
             ImGui::SetNextItemWidth(comboW);
-            if (ImGui::Combo(T("Ícones dos botões", "Button icons"), &s_settings.icons, iconNames, 3))
+            if (ImGui::Combo(T("Ícones dos botões", "Button icons"), &s_settings.icons, iconNames, 4))
             {
                 changed = true;
                 Status(T("Ícones trocados: o jogo já mostra os novos.", "Icons changed: the game shows the new ones now."));
@@ -500,6 +534,16 @@ namespace rt::gpu::menu
             {
                 HostAudioSetFollowVideo(s_settings.followFps);
                 changed = true;
+            }
+            if (subtitle::Available())
+            {
+                const char* sizes[] = { T("Desligadas", "Off"), T("Pequenas", "Small"), T("Médias", "Medium"), T("Grandes", "Large") };
+                ImGui::SetNextItemWidth(comboW);
+                if (ImGui::Combo(T("Legendas da história", "Story subtitles"), &s_settings.subtitles, sizes, 4))
+                {
+                    subtitle::SetMode(s_settings.subtitles);
+                    changed = true;
+                }
             }
             if (ImGui::Checkbox(T("Avisar quando ganhar uma conquista", "Show a notice for each achievement"), &s_settings.achievementPopup))
             {
@@ -525,8 +569,69 @@ namespace rt::gpu::menu
             if (changed)
                 Save();
             ImGui::Spacing();
-            if (BigButton(T("Voltar", "Back")) || (s_padBack && !ImGui::IsAnyItemActive()))
+            if (BigButton(T("Voltar", "Back")) || (back && !ImGui::IsAnyItemActive()))
                 SetPage(Page::Main);
+            break;
+        }
+
+        case Page::Keyboard:
+        {
+            const auto st = InputStyle(scale);
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10, 8));
+            FocusFirst();
+            bool changed = vestroia::inputui::General(s_input, ImGui::GetContentRegionAvail().x * 0.5f, st);
+            ImGui::Separator();
+            ImGui::TextColored(kMuted, "%s", T("Nos minigames e ao guiar, use:", "In the minigames and when steering, use:"));
+            ImGui::BeginDisabled(!s_input.enabled);
+            changed |= vestroia::inputui::Games(s_input, s_keys, st);
+            ImGui::EndDisabled();
+            if (changed)
+                SaveInput();
+            ImGui::Spacing();
+            if (BigButton(T("Trocar teclas", "Change keys")))
+                SetPage(Page::Keys);
+            if (BigButton(T("Voltar", "Back")) || (back && !ImGui::IsAnyItemActive()))
+                SetPage(Page::Main);
+            ImGui::PopStyleVar();
+            break;
+        }
+
+        case Page::Keys:
+        {
+            const auto st = InputStyle(scale);
+            ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+            ImGui::TextWrapped("%s", T("Escolha uma tecla da lista e aperte a nova (vale botão do mouse). Esc desiste.",
+                                       "Pick a key from the list and press the new one (mouse buttons too). Esc gives up."));
+            ImGui::PopStyleColor();
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * scale, 12 * scale));
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10 * scale);
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 6));
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.86f);
+            if (ImGui::BeginChild("##keys", ImVec2(0, 340 * scale), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened))
+            {
+                FocusFirst();
+                if (s_keyList.Draw(s_keys, st))
+                    SaveInput();
+                if (!s_keyList.Note().empty())
+                    Status(s_keyList.Note());
+            }
+            ImGui::EndChild();
+            ImGui::PopFont();
+            ImGui::PopStyleVar(3);
+            ImGui::PopStyleColor();
+            if (BigButton(T("Restaurar padrão", "Restore the defaults")))
+            {
+                s_keyList.Cancel();
+                s_keys = keys::Defaults();
+                SaveInput();
+                Status(T("Teclas de volta ao padrão.", "Keys back to the defaults."));
+            }
+            if (BigButton(T("Voltar", "Back")) || back)
+            {
+                s_keyList.Cancel();
+                SetPage(Page::Keyboard);
+            }
             break;
         }
 
@@ -573,7 +678,7 @@ namespace rt::gpu::menu
             ImGui::PopStyleVar(2);
             ImGui::PopStyleColor();
             ImGui::PopFont();
-            if (BigButton(T("Voltar", "Back")) || s_padBack)
+            if (BigButton(T("Voltar", "Back")) || back)
                 SetPage(Page::Main);
             break;
         }
@@ -584,7 +689,7 @@ namespace rt::gpu::menu
                                        "Progress since the game's last save will be lost."));
             ImGui::PopStyleColor();
             FocusFirst();
-            if (BigButton(T("Não, voltar", "No, go back"), true) || s_padBack)
+            if (BigButton(T("Não, voltar", "No, go back"), true) || back)
                 SetPage(Page::Main);
             if (BigButton(T("Sim, sair", "Yes, quit")))
             {
@@ -608,12 +713,28 @@ namespace rt::gpu::menu
         ImGui::Separator();
         float r = 11.0f * scale;
         ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-        glyph::Hint(glyph::Button::South, T("Selecionar", "Select"), ps, r, s_bold);
-        ImGui::SameLine(0, 22 * scale);
-        glyph::Hint(glyph::Button::East, T("Voltar", "Back"), ps, r, s_bold);
-        ImGui::SameLine(0, 22 * scale);
-        glyph::Hint(glyph::Button::Start, T("Continuar", "Resume"), ps, r, s_bold);
-        ImGui::SameLine(0, 22 * scale);
+        if (kbm::InUse() || pad::ConnectedCount() == 0)
+        {
+            const auto hint = [&](const char* key, const char* text) {
+                ImVec2 at = ImGui::GetCursorScreenPos();
+                const float h = 22 * scale, w = vestroia::inputui::DrawKey(ImGui::GetWindowDrawList(), at, h, key, s_bold);
+                ImGui::Dummy(ImVec2(w, h));
+                ImGui::SameLine(0, 7 * scale);
+                ImGui::TextUnformatted(text);
+                ImGui::SameLine(0, 20 * scale);
+            };
+            hint("Enter", T("Selecionar", "Select"));
+            hint("Backspace", T("Voltar", "Back"));
+        }
+        else
+        {
+            glyph::Hint(glyph::Button::South, T("Selecionar", "Select"), ps, r, s_bold);
+            ImGui::SameLine(0, 22 * scale);
+            glyph::Hint(glyph::Button::East, T("Voltar", "Back"), ps, r, s_bold);
+            ImGui::SameLine(0, 22 * scale);
+            glyph::Hint(glyph::Button::Start, T("Continuar", "Resume"), ps, r, s_bold);
+            ImGui::SameLine(0, 22 * scale);
+        }
         ImGui::TextUnformatted(T("Esc: fechar", "Esc: close"));
         ImGui::PopStyleColor();
         ImGui::End();

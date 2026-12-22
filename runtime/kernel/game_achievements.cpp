@@ -3,6 +3,7 @@
 #include "../loader.h"
 #include "game_achievements.h"
 #include "../gpu/achievement_toast.h"
+#include "../gpu/subtitle_overlay.h"
 
 #include <atomic>
 #include <ctime>
@@ -56,6 +57,7 @@ namespace rt::achievements
             s_atlasReady = true;
         }).detach();
         gpu::toast::Init();
+        gpu::subtitle::Init();
     }
 
     void OnWriteAchievements(uint32_t buffer, uint32_t length)

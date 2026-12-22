@@ -21,6 +21,7 @@
 #include <windows.h>
 #include <Xinput.h>
 #include "gamepad.h"
+#include "../input/kbm.h"
 #include "../gpu/pause_menu.h"
 
 #pragma comment(lib, "xinput.lib")
@@ -471,14 +472,30 @@ static void CountInput(int which)
 
 // Host pads come from vestroia::pad (SDL3: Xbox, DualShock 4, DualSense, ...), already in the
 // XInput layout. The input script (test aid) takes priority over a real pad on user 0.
-static bool HostPad(uint32_t user, XINPUT_STATE& st)
+// Player 1 is also the keyboard and the mouse (input/kbm.h), with or without a controller. `consume`: the
+// game's own read of the state.
+static bool HostPad(uint32_t user, XINPUT_STATE& st, bool consume = false)
 {
     if (user >= 4)
         return false;
     vestroia::pad::State s;
     uint32_t packet = 0;
-    if (!vestroia::pad::Get(int(user), s, &packet))
+    const bool keyboard = user == 0 && rt::kbm::Enabled();
+    if (!vestroia::pad::Get(int(user), s, &packet) && !keyboard)
         return false;
+    if (keyboard)
+    {
+        vestroia::pad::State k;
+        rt::kbm::Pad(k, consume);
+        vestroia::pad::Merge(s, k);
+        static std::mutex mutex;
+        static vestroia::pad::State last;
+        static uint32_t changes = 0;
+        std::lock_guard lock(mutex);
+        if (memcmp(&k, &last, sizeof(k)) != 0)
+            last = k, changes++;
+        packet += changes;
+    }
     // The Project Vestroia menu is open (or its closing press is still held): neutral pad.
     if (rt::gpu::menu::InputBlocked())
         s = vestroia::pad::State{};
@@ -495,7 +512,7 @@ static bool HostPad(uint32_t user, XINPUT_STATE& st)
     return true;
 }
 
-static bool PadState(uint32_t user, XINPUT_STATE& st, bool* scripted = nullptr)
+static bool ReadPad(uint32_t user, XINPUT_STATE& st, bool* scripted, bool consume)
 {
     if (user == 0 && ScriptedPad(st))
     {
@@ -505,7 +522,17 @@ static bool PadState(uint32_t user, XINPUT_STATE& st, bool* scripted = nullptr)
     }
     if (scripted)
         *scripted = false;
-    return HostPad(user, st);
+    return HostPad(user, st, consume);
+}
+
+static bool PadState(uint32_t user, XINPUT_STATE& st, bool* scripted = nullptr, bool consume = false)
+{
+    if (!ReadPad(user, st, scripted, consume))
+        return false;
+    // Title screen: any button goes on, like A (the game itself only takes a few).
+    if (rt::kbm::OnTitle() && (st.Gamepad.wButtons || st.Gamepad.bLeftTrigger > 128 || st.Gamepad.bRightTrigger > 128))
+        st.Gamepad.wButtons = vestroia::pad::kA;
+    return true;
 }
 
 // XamInputGetCapabilities(user, flags, caps*)
@@ -542,7 +569,7 @@ GUEST_IMPORT(XamInputGetState)
     CountInput(0);
     uint32_t user = ctx.r3.u32 & 0xFF;
     XINPUT_STATE st;
-    if (!PadState(user, st))
+    if (!PadState(user, st, nullptr, true))
     {
         ctx.r3.u64 = ERROR_DEVICE_NOT_CONNECTED;
         return;

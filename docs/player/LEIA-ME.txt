@@ -15,10 +15,10 @@ REQUISITOS
 - Placa de vídeo com DirectX 12 (driver atualizado)
 - Processador com AVX (praticamente qualquer um de 2011 em diante)
 - ~3,5 GB livres para os arquivos do jogo
-- Um controle: Xbox, PS4 (DualShock 4) ou PS5 (DualSense), por USB ou Bluetooth - os de
+- Teclado e mouse, ou um controle: Xbox, PS4 (DualShock 4) ou PS5 (DualSense), por USB ou Bluetooth - os de
   PlayStation funcionam direto, sem DS4Windows (se você usa DS4Windows/Steam Input, também
-  funciona). Nas Opções do launcher dá para escolher os ícones dos botões (Xbox ou PlayStation;
-  no automático segue o controle em uso). O teclado ainda NÃO controla o jogo.
+  funciona). Nas Opções do launcher dá para escolher os ícones dos botões (Xbox, PlayStation
+  ou teclado e mouse; no automático segue o que estiver em uso).
 
 
 INSTALAÇÃO
@@ -35,11 +35,29 @@ Se aparecer um aviso de "versão diferente", sua ISO não é a versão americana
 recomp foi feita; o jogo provavelmente não vai funcionar direito.
 
 
-TECLAS
-------
+TECLADO E MOUSE
+---------------
+O jogo inteiro funciona com teclado e mouse, sozinhos ou junto com um controle.
+- Tela de início  : qualquer tecla ou botão
+- Menus e cartas  : aponte e clique (botão direito volta, roda passa), ou WASD/setas, Enter
+                    confirma, Backspace volta, R e F no lugar de X e Y, Q/E no lugar de LB/RB
+- Mirar           : mova o mouse (segure o botão direito para o zoom, esquerdo = travar), ou WASD e Espaço;
+                    F ou o clique da roda abrem a Gate Card
+- Gate Card       : clique nas setas ao lado da carta (ou na carta) para trocar, ou Q/E, roda, ←/→
+- Força           : escolha o Bakugan e continue segurando o botão esquerdo (ou o Espaço); solte
+                    quando os anéis da mira se alinharem
+- Guiar o Bakugan : W acelera, S freia, A/D viram, Q/E curva fechada
+- Minigames       : cada um pode ser jogado no teclado ou no mouse, você escolhe
+Para trocar teclas, sensibilidade e teclado/mouse por minigame: "Opções > Teclado e mouse" no
+launcher, ou Esc > "Teclado e mouse" durante o jogo. Lá também dá para separar os jogadores:
+teclado = jogador 1, controles = jogadores 2 a 4.
+
+
+OUTRAS TECLAS
+-------------
 - Alt+Enter ou F11 : tela cheia / janela (fica salvo em settings.ini)
 - F12              : marca no log o momento de um problema (veja abaixo)
-- Esc, F1, botão PS/Xbox ou SHARE+OPTIONS (BACK+START): menu de pausa (continuar, opções,
+- Esc, F1, botão PS/Xbox ou SHARE+OPTIONS (BACK+START): menu de pausa e opções
 - Fechar a janela  : sai do jogo (o jogo salva sozinho nos pontos de salvamento dele)
 
 

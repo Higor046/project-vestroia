@@ -122,7 +122,14 @@ namespace vestroia
         return hex;
     }
 
-    fs::path SettingsPath() { return ExeDir() / "settings.ini"; }
+    fs::path SettingsPath()
+    {
+        static const fs::path path = [] {
+            const wchar_t* other = _wgetenv(L"BAKUGAN_SETTINGS"); // tests: leaves the player's own file alone
+            return other && *other ? fs::path(other) : ExeDir() / "settings.ini";
+        }();
+        return path;
+    }
 
     Settings LoadSettings()
     {
@@ -139,7 +146,7 @@ namespace vestroia
         s.closeOnPlay = get(L"launcher", L"close_on_play", s.closeOnPlay) != 0;
         s.checkUpdates = get(L"launcher", L"check_updates", s.checkUpdates) != 0;
         s.autoUpdate = get(L"launcher", L"auto_update", s.autoUpdate) != 0;
-        s.icons = std::clamp(get(L"input", L"icons", s.icons), 0, 2);
+        s.icons = std::clamp(get(L"input", L"icons", s.icons), 0, 3);
         s.mergePads = get(L"input", L"merge_pads", s.mergePads) != 0;
         s.language = std::clamp(get(L"general", L"language", 0), 0, 2);
         s.theme = std::clamp(get(L"general", L"theme", s.theme), 0, 2);
@@ -152,6 +159,7 @@ namespace vestroia
         s.preset = std::clamp(get(L"graphics", L"preset", s.preset), 0, 4);
         s.fpsCounter = get(L"graphics", L"fps_counter", s.fpsCounter) != 0;
         s.achievementLanguage = std::clamp(get(L"game", L"achievement_language", s.achievementLanguage), 0, 6);
+        s.subtitles = std::clamp(get(L"game", L"subtitles", s.subtitles), 0, 3);
         s.achievementPopup = get(L"game", L"achievement_popup", s.achievementPopup) != 0;
         SetLanguage(s.language);
         return s;
@@ -228,6 +236,7 @@ namespace vestroia
         put(L"graphics", L"preset", std::to_wstring(s.preset));
         put(L"graphics", L"fps_counter", s.fpsCounter ? L"1" : L"0");
         put(L"game", L"achievement_language", std::to_wstring(s.achievementLanguage));
+        put(L"game", L"subtitles", std::to_wstring(s.subtitles));
         put(L"game", L"achievement_popup", s.achievementPopup ? L"1" : L"0");
         SetLanguage(s.language);
     }

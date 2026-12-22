@@ -933,6 +933,97 @@ namespace rt::translation
         }
     }
 
+    bool MakeLetters(const std::vector<uint8_t>& file, Letters& out)
+    {
+        constexpr int kScale = 3, kShadow = 7, m = Letters::kMargin;
+        Font font;
+        if (!LoadFont(file, Face::Text, font))
+            return false;
+        // Rows that any letter uses, accents included.
+        int top = font.size, bottom = 0;
+        for (int c = '!'; c < 256; c++)
+            for (int y = 0; y < font.size; y++)
+                for (int x = 0; x < font.size; x++)
+                    if (font.At(Font::Cell(c), x, y) > 0.2f)
+                        top = std::min(top, y), bottom = std::max(bottom, y + 1);
+        out.width = 2048;
+        out.boxHeight = (bottom - top) * kScale + 2 * m;
+        out.capTop = (font.capTop - top) * kScale + m;
+        out.baseline = (font.baseline - top) * kScale + m;
+        out.space = int(8.f * (font.baseline - font.capTop) / 17.f * kScale);
+        int px = 0, py = 0;
+        for (int c = '!'; c < 256; c++)
+        {
+            const Font::Glyph g = font.glyphs[c];
+            if (g.right < g.left)
+                continue;
+            const int w = (g.right - g.left + 1) * kScale, step = 2 * (w + 2 * m);
+            if (px + step > out.width)
+                px = 0, py += out.boxHeight;
+            out.glyphs[size_t(c)] = { px, py, w };
+            px += step;
+        }
+        out.height = py + out.boxHeight;
+        out.alpha.assign(size_t(out.width) * out.height, 0);
+        for (int c = '!'; c < 256; c++)
+        {
+            const Letters::Glyph& g = out.glyphs[size_t(c)];
+            const int w = g.width + 2 * m, h = out.boxHeight;
+            if (!g.width)
+                continue;
+            std::vector<float> ink(size_t(w) * h), shadow(ink.size());
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    const float v = font.Sample(Font::Cell(c), (x - m + 0.5f) / kScale - 0.5f + font.glyphs[c].left, (y - m + 0.5f) / kScale - 0.5f + top);
+                    ink[size_t(y) * w + x] = std::clamp((v - 0.5f) * kScale * 0.9f + 0.5f, 0.f, 1.f);
+                }
+            // Shadow: the letter made wider, fading out.
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    float most = 0;
+                    for (int dy = -kShadow; dy <= kShadow; dy++)
+                        for (int dx = -kShadow; dx <= kShadow; dx++)
+                        {
+                            const int sx = x + dx, sy = y + dy;
+                            if (sx < 0 || sy < 0 || sx >= w || sy >= h || ink[size_t(sy) * w + sx] <= most)
+                                continue;
+                            const float away = std::sqrt(float(dx * dx + dy * dy)) / kShadow;
+                            most = std::max(most, ink[size_t(sy) * w + sx] * std::clamp((1 - away) * 2.2f, 0.f, 1.f));
+                        }
+                    shadow[size_t(y) * w + x] = most;
+                }
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    uint8_t* to = &out.alpha[size_t(g.y + y) * out.width + g.x + x];
+                    to[0] = uint8_t(ink[size_t(y) * w + x] * 255 + 0.5f);
+                    to[w] = uint8_t(shadow[size_t(y) * w + x] * 255 + 0.5f);
+                }
+        }
+        out.gaps.assign(256 * 256, 0);
+        for (int a = '!'; a < 256; a++)
+            for (int b = '!'; b < 256; b++)
+                if (out.glyphs[size_t(a)].width && out.glyphs[size_t(b)].width)
+                    out.gaps[size_t(a) * 256 + b] = int8_t(std::lround(Gap(font, char16_t(a), char16_t(b)) * kScale));
+        return true;
+    }
+
+    std::vector<uint8_t> BalloonPattern(const std::vector<uint8_t>& window, int& w, int& h)
+    {
+        const size_t xtx = FindTexture(window, 0, 1, 1024, 256);
+        if (!xtx)
+            return {};
+        constexpr int kLeft = 274, kTop = 5;
+        w = 410, h = 149;
+        std::vector<uint8_t> out(size_t(w) * h);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                out[size_t(y) * w + x] = ReadPixel(window, xtx, uint32_t(kLeft + x), uint32_t(kTop + y)).a;
+        return out;
+    }
+
     bool HasWords(std::string_view name)
     {
         return std::any_of(std::begin(kWords), std::end(kWords), [&](const Words& w) { return name == w.file; });

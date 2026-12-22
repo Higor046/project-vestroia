@@ -37,6 +37,8 @@ Jogável e estável nos menus, Battle Arena e no início do modo história. Em t
    que ele mesmo criou no Drive.
 6. **Português** → o jogo tem menus, textos e falas escritas em português do Brasil, no lugar do sueco na tela de
    idioma. As vozes continuam em inglês, e os seus arquivos do jogo não são alterados.
+7. **Teclado e mouse** → o jogo inteiro funciona com eles, sozinhos ou com um controle: apontar e clicar nos menus, mirar
+   com o mouse, guiar com WASD. Teclas, sensibilidade e teclado ou mouse em cada minigame ficam em Opções e no menu Esc.
 
 ## Compilar à mão
 ```

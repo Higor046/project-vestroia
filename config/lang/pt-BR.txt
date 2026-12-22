@@ -82,7 +82,7 @@ story.509	Eu não queria te magoar, tá?
 story.510	Até a próxima!
 story.511	Hahaha!
 story.512	Você escapou... dessa vez.
-story.513	Da próxima vez eu te mando pra Doom Dimension!
+story.513	Da próxima vez eu te mando pra Dimensão da Morte!
 story.514	Conseguimos, Cycloid!
 story.515	Ganhar é bom demais!
 story.516	Isso é que é trabalho em equipe!
@@ -162,7 +162,7 @@ story.589	Ué... perdi.
 story.590	Como é que eu perdi?
 story.591	Puts, perdi de novo.
 story.592	Eu tava te esperando. Dessa vez quem ganha sou eu!
-story.593	Não quero saber o que o Marduk e o Masquerade tão tramando: eu e o Drago vamos acabar com eles!
+story.593	Não quero saber o que o Marduk e o Mascarado tão tramando: eu e o Drago vamos acabar com eles!
 story.594	Eu e a Tigrerra vamos mostrar do que a gente é capaz!
 story.595	Juntei todos os seus dados. Não vai ser fácil me derrotar.
 story.596	Acho que a gente vai ser grandes rivais. Mas jogo limpo, hein!
@@ -218,11 +218,11 @@ story.645	Ela tá tão confiante, mas a gente também tá ficando mais forte. Bo
 story.646	Nada segura a gente agora, não com um Hydranoid evoluído! Quer tentar? Te dou um monte de BP se você ganhar. Ou tá com medo?
 story.647	Ele tá provocando. Vamos resolver isso no campo de batalha.
 story.648	Haha, aí está você. Te procurei por toda parte, seu pirralho. Bora batalhar!
-story.649	Eu quero ser um Battle Brawler, e o Dan vai rir de mim se eu fugir do Shuji.
+story.649	Eu quero ser um Guerreiro Bakugan, e o Dan vai rir de mim se eu fugir do Shuji.
 story.650	Vou te vencer antes do Shuji! Bora batalhar.
 story.651	Seria bom praticar, então eu topo.
-story.652	Depois de tanto treino, virei o mestre de Bakugan! Sou melhor que os Brawlers! Te dou um monte de BP se você me vencer. Vem!
-story.653	Ele tá falando mal dos Brawlers... Vamos resolver isso numa batalha!
+story.652	Depois de tanto treino, virei o mestre de Bakugan! Sou melhor que os Guerreiros Bakugan! Te dou um monte de BP se você me vencer. Vem!
+story.653	Ele tá falando mal dos Guerreiros Bakugan... Vamos resolver isso numa batalha!
 story.654	Igual ao Shuji, eu também virei um mestre de Bakugan! Até me surpreendi com as minhas novas habilidades! Te dou um monte de BP se você ganhar! Vem, bora batalhar!
 story.655	Pode ser um bom aquecimento. Bora batalhar.
 story.664	Vai levar esse?
@@ -264,13 +264,13 @@ story.800	Elite Bakugan
 story.801	Mestre Bakugan
 story.802	Rei Bakugan
 story.803	Imperador Bakugan
-story.804	Ultimate Brawler
+story.804	Guerreiro Supremo
 story.805	O brasão dado ao mestre de Pyrus.\nEle me lembra a minha primeira batalha contra o Dan.
 story.806	O brasão dado ao mestre de Aquos.\nEle me lembra a Team Battle com o Dan.
 story.807	O brasão dado ao mestre de Haos.\nEle me lembra a batalha com os Bakugan evoluídos.
 story.808	O brasão dado ao mestre de Darkus.\nEle me lembra a batalha contra Marduk e Vladitor.
 story.809	O brasão dado ao mestre de Subterra.\nEle me lembra a Battle Royale.
-story.810	O brasão dado ao mestre de Ventus.\nEle me lembra a primeira batalha contra o Masquerade.
+story.810	O brasão dado ao mestre de Ventus.\nEle me lembra a primeira batalha contra o Mascarado.
 story.811	A medalha dada ao campeão do torneio.\nEla me lembra a primeira vez que ganhei um torneio.
 story.812	Uma linda medalha.\nSó o melhor jogador de Bakugan recebe.
 story.813	Um escudo para colecionadores de Bakugan.\nSó recebe quem juntou todos os Bakugan.
@@ -302,13 +302,13 @@ story.907	Bakugan é um jogo em que você precisa juntar três Gate Cards para v
 story.909	Cada Gate Card tem um bônus que dá G-Power extra aos Bakugan conforme o atributo. Ele é somado no começo da batalha.
 story.910	Cada Gate Card tem um bônus que dá G-Power extra aos Bakugan conforme o atributo. Ele é somado no começo da batalha.
 story.911	A batalha começa quando dois Bakugan param na mesma carta. Vença a batalha para ganhar a Gate Card!
-story.921	Dan\nDan é o líder dos Battle Brawlers, que criaram as regras de Bakugan. Ele é mais esperto do que estudioso e vive atrás de aventura. Não esconde o que sente. Reage rápido e também se irrita rápido. É bom com Bakugan de G-Power alto. Usa Pyrus, e o seu estilo é direto e agressivo.
-story.922	Runo\nUma dos Battle Brawlers, Runo é uma garota cheia de energia. Adora festivais, é muito competitiva e tem opinião forte. Costuma ser confiante, mas, quando perde a confiança, demora a se recuperar. \nO seu estilo é irregular: às vezes está entre os melhores, às vezes sofre. Runo usa Haos e é boa em controlar o campo de batalha e ajudar a equipe.
-story.923	Marucho\nUm dos Battle Brawlers. É filho único de um milionário. Gosta de pensar antes de agir e é uma enciclopédia ambulante.\nO seu estilo se baseia em dados sobre os oponentes e os Bakugan deles. Marucho usa Aquos e é bom em combinar Bakugan e cartas.
-story.924	Shun\nUm dos Battle Brawlers. É atlético, inteligente e calmo. \nÉ um lobo solitário e não gosta de cooperar. No começo, Shun não quis ajudar o Dan, mas a amizade cresceu e ele entrou para os Battle Brawlers. \nShun usa Ventus. Como um ninja, é muito bom em combate aéreo.
-story.925	Julie\nUma dos Battle Brawlers. É muito alegre e despreocupada. Mesmo triste, Julie tenta parecer feliz. \nTem uma queda pelo Dan. Julie usa Subterra e é boa em combate direto.
-story.926	Alice Gehabich, 14 anos\nUma dos Battle Brawlers. Não participa das batalhas Bakugan, mas costuma dar conselhos aos outros Battle Brawlers. \nMora na casa dos pais da Runo e ajuda no restaurante deles. É bonita e muito querida pelos clientes. \nÀs vezes some sem avisar ninguém.
-story.927	Masquerade\nUsa uma máscara, e ninguém sabe quem ele é. Usa Darkus e é rival do Dan. \nTem uma grande variedade de Bakugan, e o seu estilo é atacar de longe. \nJá mandou vários inimigos para derrotar Dan e Drago. Quem será ele?
+story.921	Dan\nDan é o líder dos Guerreiros Bakugan, que criaram as regras de Bakugan. Ele é mais esperto do que estudioso e vive atrás de aventura. Não esconde o que sente. Reage rápido e também se irrita rápido. É bom com Bakugan de G-Power alto. Usa Pyrus, e o seu estilo é direto e agressivo.
+story.922	Runo\nIntegrante dos Guerreiros Bakugan, Runo é uma garota cheia de energia. Adora festivais, é muito competitiva e tem opinião forte. Costuma ser confiante, mas, quando perde a confiança, demora a se recuperar. \nO seu estilo é irregular: às vezes está entre os melhores, às vezes sofre. Runo usa Haos e é boa em controlar o campo de batalha e ajudar a equipe.
+story.923	Marucho\nUm dos Guerreiros Bakugan. É filho único de um milionário. Gosta de pensar antes de agir e é uma enciclopédia ambulante.\nO seu estilo se baseia em dados sobre os oponentes e os Bakugan deles. Marucho usa Aquos e é bom em combinar Bakugan e cartas.
+story.924	Shun\nUm dos Guerreiros Bakugan. É atlético, inteligente e calmo. \nÉ um lobo solitário e não gosta de cooperar. No começo, Shun não quis ajudar o Dan, mas a amizade cresceu e ele entrou para os Guerreiros Bakugan. \nShun usa Ventus. Como um ninja, é muito bom em combate aéreo.
+story.925	Julie\nIntegrante dos Guerreiros Bakugan. É muito alegre e despreocupada. Mesmo triste, Julie tenta parecer feliz. \nTem uma queda pelo Dan. Julie usa Subterra e é boa em combate direto.
+story.926	Alice Gehabich, 14 anos\nIntegrante dos Guerreiros Bakugan. Não participa das batalhas Bakugan, mas costuma dar conselhos aos outros Guerreiros Bakugan. \nMora na casa dos pais da Runo e ajuda no restaurante deles. É bonita e muito querida pelos clientes. \nÀs vezes some sem avisar ninguém.
+story.927	Mascarado\nUsa uma máscara, e ninguém sabe quem ele é. Usa Darkus e é rival do Dan. \nTem uma grande variedade de Bakugan, e o seu estilo é atacar de longe. \nJá mandou vários inimigos para derrotar Dan e Drago. Quem será ele?
 story.928	Marduk, idade desconhecida\nUm garoto misterioso, parceiro do Bakugan Vladitor. É obcecado por vencer e não para por nada até conseguir a vitória. \nA arrogância e o desrespeito fazem parte da estratégia dele para provocar os oponentes e tirá-los do sério. \nÉ egoísta e só confia no Vladitor. Os outros Bakugan não significam nada para ele.
 story.929	Klaus\nÉ um jogador e colecionador dedicado de Bakugan. Coleciona qualquer atributo. \nPreza o estilo e, na batalha, prefere ataques elegantes. Usa principalmente Aquos, e a sua parceira é a Sirenoid.
 story.930	Chan Lee\nÉ muito confiante e digna. Usa Fortress e a sua habilidade peculiar de mudar de forma. \nConhece artes marciais, e o seu lançamento é impecável. Usa Pyrus.
@@ -316,8 +316,8 @@ story.931	Billy\nAmigo de infância da Julie e um bom rival. Prefere vencer os o
 story.932	Julio\nUsa Haos, mas batalha como quem usa Pyrus. Prefere um estilo simples e poderoso. \nAcha que é o melhor usuário de Haos do mundo, e o seu parceiro é o Tentaclear.
 story.933	Komba\nDesde que perdeu para o Shun, ficou mais modesto e o admira como a um irmão. \nUsa Ventus e é muito bom em vencer com ataques traiçoeiros. O seu parceiro é o Harpus.
 story.934	Shuji\nMora na mesma cidade que o Dan. Tem um irmão mais novo, Akira, e uma irmã mais nova, Nene. \nMuda de atributo toda vez que aparece. Vê o Dan como rival e tenta batalhar sempre que o encontra.
-story.935	Jewls\nÉ metade do grupo pop Super Sync Sound. \nGosta de Bakugan, mas vive trabalhando ou ensaiando. Masquerade enganou Jewls e Jenny para que lutassem contra Dan e os amigos dele, mas elas perderam. \nUsa Bakugan Subterra. Marucho é muito fã.
-story.936	Jenny\nÉ metade do grupo pop Super Sync Sound. Fica frustrada porque trabalha demais e tem pouco tempo para os seus Bakugan. \nMasquerade a tentou a batalhar contra Dan e os amigos dele, mas ela perdeu e aprendeu a lição.\nUsa Bakugan Aquos. Dan é muito fã.
+story.935	Jewls\nÉ metade do grupo pop Super Sync Sound. \nGosta de Bakugan, mas vive trabalhando ou ensaiando. O Mascarado enganou Jewls e Jenny para que lutassem contra Dan e os amigos dele, mas elas perderam. \nUsa Bakugan Subterra. Marucho é muito fã.
+story.936	Jenny\nÉ metade do grupo pop Super Sync Sound. Fica frustrada porque trabalha demais e tem pouco tempo para os seus Bakugan. \nO Mascarado a tentou a batalhar contra Dan e os amigos dele, mas ela perdeu e aprendeu a lição.\nUsa Bakugan Aquos. Dan é muito fã.
 story.937	E aí, beleza? É só avisar quando quiser batalhar!
 story.938	Oi, tudo bem? Aqui você aprende tudo sobre Bakugan. Depois de pegar uns truques, vai poder se exibir de verdade!
 story.939	E aí? Tenho umas informações que podem ser úteis.
@@ -357,7 +357,7 @@ story.983	Pronto pra formar equipe? O Torneio Supreme Tag Team é todo em Tag Te
 story.984	O Torneio Brave Battlers é uma Battle Royale! Você vai batalhar no campo Subterra, então escolhe bem os seus Bakugan!
 story.985	O Torneio Maximum Power é 1 contra 1, mas não dá pra relaxar: são cinco oponentes diferentes! Vai ser no campo de batalha Ventus. O Shun se inscreveu, então você vai ter que vencer ele pra ganhar!
 story.986	O Torneio Bakugan Master Cup é 1 contra 1 de novo. O campo de batalha é Pyrus, que é bem difícil. Se você chegar lá, vamos nos enfrentar neste torneio. Vejo você na final!
-story.987	Finalmente! A final do UBT! A gente vai jogar no Haos, que é um campo bem difícil. Você evoluiu muito desde que a gente se conheceu, então vê se não me decepciona! Te vejo no torneio, moleque!
+story.987	Finalmente! A final do TUB! A gente vai jogar no Haos, que é um campo bem difícil. Você evoluiu muito desde que a gente se conheceu, então vê se não me decepciona! Te vejo no torneio, moleque!
 story.988	Oi! Quero falar dos Bakugan Points. Sabe os pontos que você ganha depois das partidas? Esses são os Bakugan Points. Você pode trocá-los por cartas, Bakugan e melhorias na Loja Bakugan.
 story.989	Oi! Aqui vai mais sobre os Bakugan Points. Se você ganha uma partida, recebe Bakugan Points. Como bônus, tem pontos extras por derrotar Bakugan e conquistar Gate Cards. Os pontos por Bakugan variam, mas cada Gate Card vale 200 Bakugan Points! Vale a pena se esforçar!
 story.990	Oi! Você conhece o Ranking Mundial Bakugan? É um ranking oficial com os recordes de Bakugan do mundo todo. A sua posição depende de quantos pontos do ranking você ganhou. Continua batalhando e sobe até o topo!
@@ -381,8 +381,8 @@ story.1007	Um Tentaclear Haos
 story.1008	Um Harpus Ventus
 story.1009	Um Bakugan misterioso, muito habilidoso e agressivo na batalha.\nA origem do Leonidas é um mistério.\nÉ determinado e não teme nenhum inimigo, grande ou pequeno.
 story.1010	A versão evoluída do Leonidas. Evoluiu depois de receber poder de outros Bakugan. O seu estilo perfeito e feroz intimida todos os oponentes.
-story.1011	Um Bakugan lendário que um dia tentou dominar Vestroia. Foi selado na Doom Dimension com o poder do Silent Core e do Infinity Core. Quando Naga pegou o Silent Core, ele se libertou e veio para a Terra.
-story.1012	A versão evoluída do Vladitor. Evoluiu depois de absorver o poder do Silent Orb de Hal-G. Leva um machado enorme que quebra qualquer coisa.\nO seu poder é imensurável... talvez até capaz de distorcer o espaço e o tempo.
+story.1011	Um Bakugan lendário que um dia tentou dominar Vestroia. Foi selado na Dimensão da Morte com o poder do Centro do Silêncio e do Centro do Infinito. Quando Naga pegou o Centro do Silêncio, ele se libertou e veio para a Terra.
+story.1012	A versão evoluída do Vladitor. Evoluiu depois de absorver o poder do Orb do Silêncio de Hal-G. Leva um machado enorme que quebra qualquer coisa.\nO seu poder é imensurável... talvez até capaz de distorcer o espaço e o tempo.
 story.1013	Um Juggernoid Pyrus
 story.1014	Um Juggernoid Aquos
 story.1015	Um Juggernoid Haos
@@ -490,7 +490,7 @@ story.1116	Um Reaper Aquos
 story.1117	Um Reaper Haos
 story.1118	Um Reaper Subterra
 story.1119	Um Reaper Ventus
-story.1120	PARABÉNS!\nVocê derrotou Vladitor e é um verdadeiro Bakugan Battle Brawler.\nHá novos torneios para jogar, e desafiantes habilidosos esperam você no Parque. \nContinue jogando para desbloquear e juntar todos os Bakugan e todas as cartas!\nDivirta-se!
+story.1120	PARABÉNS!\nVocê derrotou Vladitor e é um verdadeiro Guerreiro Bakugan.\nHá novos torneios para jogar, e desafiantes habilidosos esperam você no Parque. \nContinue jogando para desbloquear e juntar todos os Bakugan e todas as cartas!\nDivirta-se!
 story.1128	Bakugan melhorado!
 story.1129	Este atributo não pode melhorar mais.
 story.1130	Este Bakugan já tem todas as melhorias!
@@ -546,13 +546,13 @@ story.1242	Chegue ao 1º lugar do Ranking Bakugan.
 story.1243	Vença todos os jogadores do Parque depois de terminar o modo História.
 story.1244	Junte todos os Bakugan e cartas do jogo e chegue ao 1º lugar do Ranking Bakugan.
 story.1245	Vença Dan e Delta Dragonoid II no Parque.
-story.1246	Vença Masquerade e Dual Hydranoid no Parque.
+story.1246	Vença o Mascarado e Dual Hydranoid no Parque.
 story.1247	Vença Shun e Storm Skyress no Parque.
 story.1248	Vença Runo e Blade Tigrerra no Parque.
 story.1249	Vença Julie e Hammer Gorem no Parque.
 story.1250	Vença Marucho e Preyas II no Parque.
 story.1251	Vença Dan no Parque.
-story.1252	Vença Masquerade no Parque.
+story.1252	Vença o Mascarado no Parque.
 story.1253	Vença Shun no Parque.
 story.1254	Vença Runo no Parque.
 story.1255	Vença Julie no Parque.
@@ -563,7 +563,7 @@ story.1259	Vença Julio no Parque.
 story.1260	Vença Julie no Parque.
 story.1261	Vença Komba no Parque.
 story.1262	Vença Marduk e Battle Ax Vladitor no Parque.
-story.1263	Vença todos os Battle Brawlers no Parque.
+story.1263	Vença todos os Guerreiros Bakugan no Parque.
 story.1264	Vença Marduk no Parque.
 story.1269	O Shuji errou! Tenta colocar outro Bakugan na mesma carta!
 story.1271	Belo Double Stand! Agora você tem mais uma Gate Card e tá perto de vencer.
@@ -599,7 +599,7 @@ story.1363	Esse Bakugan é muito legal! Quero um igualzinho...
 story.1364	Oi, posso ajudar?
 story.1365	Caramba! Alice!
 story.1366	Você me conhece?
-story.1367	... bom, na verdade não, mas já te vi na internet com os outros Battle Brawlers.
+story.1367	... bom, na verdade não, mas já te vi na internet com os outros Guerreiros Bakugan.
 story.1368	Você adora Bakugan, né? Te vejo olhando quase todo dia.
 story.1369	Você trabalha aqui, né? Como eu faço pra comprar Bakugan aqui?
 story.1370	Bom, você batalha e ganha Bakugan Points. Depois troca os pontos por Bakugan e cartas aqui na loja.
@@ -632,7 +632,7 @@ story.1419	NÍVEL {F000}
 story.1420	Quer comprar esta melhoria?
 story.1421	O nível deste Bakugan foi zerado.
 story.1422	Hiperespaço desconhecido
-story.1423	Momentos depois, na Doom Dimension...
+story.1423	Momentos depois, na Dimensão da Morte...
 story.1424	Enquanto isso, na Terra...
 story.1425	O Torneio Supreme Tag Team tá chegando. Os Bakugan Aquos levam vantagem, então dá uma olhada no que a gente tem.
 story.1426	Os Bakugan Subterra levam vantagem no próximo Torneio Brave Battlers. Que tal usar Bakugan Subterra?
@@ -714,8 +714,8 @@ story.1509	Quer aprender sobre a Power Battle?
 story.1510	Aperte os botões na hora certa e mova o analógico esquerdo para ganhar mais G-Power! Vence o Bakugan com mais G-Power no fim da contagem.
 story.1511	Tem três tipos de batalha. O tipo depende da cor da Gate Card. Cartas de ouro são Shooting Battles, cartas de prata são Timing Battles e cartas de cobre são Power Battles.
 story.1512	Pra aprender mais jeitos de jogar e vencer, vê as DICAS no seu quarto ou o TUTORIAL no menu principal!
-story.1513	... bom, na verdade não, mas já te vi na internet com os outros Battle Brawlers.
-story.1514	Dan\nDan é o líder dos Battle Brawlers, que criaram as regras de Bakugan. Ele é mais esperto do que estudioso e vive atrás de aventura. Não esconde o que sente. Reage rápido e também se irrita rápido. É bom com Bakugan de G-Power alto. Usa Pyrus, e o seu estilo é direto e agressivo.
+story.1513	... bom, na verdade não, mas já te vi na internet com os outros Guerreiros Bakugan.
+story.1514	Dan\nDan é o líder dos Guerreiros Bakugan, que criaram as regras de Bakugan. Ele é mais esperto do que estudioso e vive atrás de aventura. Não esconde o que sente. Reage rápido e também se irrita rápido. É bom com Bakugan de G-Power alto. Usa Pyrus, e o seu estilo é direto e agressivo.
 story.1515	Cada Bakugan tem cinco atributos de desempenho. Velocidade: a rapidez do lançamento. Defesa: quanto G-Power ele perde num Sphere Attack. Aceleração: a rapidez ao ser guiado. Resistência: por quanto tempo você pode guiar. Pulo: a altura do salto.
 story.1516	Cada Gate Card tem um bônus que dá G-Power extra aos Bakugan conforme o atributo. Ele é somado no começo da batalha.
 story.1517	Eu li tudo sobre o campo de batalha Pyrus. Tá vendo os rios de lava? Se o seu Bakugan encostar neles, o G-Power diminui. Também tem jatos de lava que jogam o seu Bakugan pro alto... é derrota na certa! Ah! E explora e experimenta os trampolins: tem passagens secretas escondidas, se você for bom o bastante pra achar!
@@ -846,7 +846,7 @@ common.216	FIM DE JOGO
 common.218	Partida
 common.219	Campeonato
 common.220	VITÓRIA
-common.221	Contra Masquerade
+common.221	Contra o Mascarado
 common.222	Contra Marduk
 common.225	Jogo
 common.228	Voltar ao menu principal.
@@ -1166,6 +1166,7 @@ common.715	Batalha Tag Team
 common.717	GRANDE BATALHA
 common.718	Recompensa do campo de batalha
 common.719	BATALHA
+common.743	VS Mascarado
 common.721	DADOS
 common.722	SALVAR
 common.723	Nome
@@ -1207,7 +1208,7 @@ common.771	Vença Runo e Blade Tigrerra no Parque.
 common.772	Vença Julie e Hammer Gorem no Parque.
 common.773	Vença Marucho e o Preyas evoluído no Parque.
 common.774	Vença Dan no Parque.
-common.775	Vença Masquerade no Parque.
+common.775	Vença o Mascarado no Parque.
 common.776	Vença Shun no Parque.
 common.777	Vença Runo no Parque.
 common.778	Vença Julie no Parque.
@@ -1218,7 +1219,7 @@ common.782	Vença Julio no Parque.
 common.783	Vença Julie no Parque.
 common.784	Vença Komba no Parque.
 common.785	Vença Marduk e Battle Ax Vladitor no Parque.
-common.786	Vença os Battle Brawlers no Parque.
+common.786	Vença os Guerreiros Bakugan no Parque.
 common.787	Vença Marduk no Parque.
 common.788	Você não digitou um nome. Digite um nome.
 common.789	COLEÇÃO ESPECIAL
@@ -1287,7 +1288,7 @@ common.885	As inscrições para o torneio começaram:\n{F100}!
 common.886	Novos itens na loja!
 common.887	Agora você pode ir ao Parque!
 common.888	Agora você pode ir à loja!
-common.889	Agora você pode ir ao "Meu Quarto"!\nLá você recebe DICAS dos Brawlers e aprende mais sobre o jogo!
+common.889	Agora você pode ir ao "Meu Quarto"!\nLá você recebe DICAS dos Guerreiros Bakugan e aprende mais sobre o jogo!
 common.890	Torneio atual: {F100}
 common.891	Dan está esperando você no parque!
 common.892	Dan está esperando você no parque!
@@ -1354,7 +1355,7 @@ common.969	⑥Editar deck
 common.972	Você ganhou 100.000 BP!
 common.973	Você ganhou 500.000 BP!
 common.974	Escolha do torneio
-common.975	Boas-vindas ao UBT. \nOs desafiantes aqui são os melhores dos melhores; venha com um deck forte.
+common.975	Boas-vindas ao TUB. \nOs desafiantes aqui são os melhores dos melhores; venha com um deck forte.
 common.976	Apagando.\nNão aperte o botão POWER nem RESET.
 common.977	Copiando.\nNão aperte o botão POWER nem RESET.
 common.978	Deck atual
@@ -1670,12 +1671,12 @@ DecksetName.26	DECK 3 DE JULIE
 DecksetName.27	DECK 4 DE JULIE
 DecksetName.28	DECK 5 DE JULIE
 DecksetName.29	DECK 6 DE JULIE
-DecksetName.30	DECK 1 DE MASQUERADE
-DecksetName.31	DECK 2 DE MASQUERADE
-DecksetName.32	DECK 3 DE MASQUERADE
-DecksetName.33	DECK 4 DE MASQUERADE
-DecksetName.34	DECK 5 DE MASQUERADE
-DecksetName.35	DECK 6 DE MASQUERADE
+DecksetName.30	DECK 1 DO MASCARADO
+DecksetName.31	DECK 2 DO MASCARADO
+DecksetName.32	DECK 3 DO MASCARADO
+DecksetName.33	DECK 4 DO MASCARADO
+DecksetName.34	DECK 5 DO MASCARADO
+DecksetName.35	DECK 6 DO MASCARADO
 DecksetName.36	DECK 1 DE BILLY
 DecksetName.37	DECK 2 DE BILLY
 DecksetName.38	DECK 3 DE BILLY
@@ -1821,3 +1822,4 @@ system.90	Continuar sem salvar
 system.91	Apagando o jogo. Não desligue o console
 system.92	Escolha um dispositivo de armazenamento.
 system.93	Não é possível salvar sem um perfil de jogador em uso.
+PlayerName.5	MASCARADO

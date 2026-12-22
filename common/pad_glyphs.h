@@ -15,7 +15,8 @@ namespace vestroia::glyph
     // North = Y / triangle.
     enum class Button { South, East, West, North, Start, Back };
 
-    // settings.ini [input] icons: 0 auto (controller used last), 1 Xbox, 2 PlayStation.
+    // settings.ini [input] icons: 0 auto (controller used last), 1 Xbox, 2 PlayStation, 3 keyboard and mouse (the game's pictures; here
+    // the controller in use).
     inline bool PlayStation(int iconsSetting)
     {
         if (iconsSetting == 2)

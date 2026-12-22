@@ -688,7 +688,29 @@ recompilar o `Bakugan.exe` (o launcher faz isso sozinho).
 - **Testes:** menus, loja, cidade, perfil e partidas contra a CPU em português, ícones de Xbox e PlayStation, inglês sem
   mudança; 675 arquivos cortados ou danificados sob ASan sem falha. **Falta ver em jogo:** nome do jogador, torneio, placas
   de equipe, VITÓRIA/DERROTA/FIM DE JOGO, MORTE SÚBITA e as instruções de Shooting e Timing Battle.
-- **Legendas:** o jogo não tem em nenhum idioma. Fazer exigiria transcrever ~1.140 falas em inglês.
+- **Legendas:** o jogo não tem em nenhum idioma; ver "Legendas da história" logo abaixo.
+
+## Legendas da história (2026-12-17)
+
+O jogo só tem as falas em áudio. A legenda cobre a narração da abertura e as 25 cutscenes; gritos e frases de batalha ficam
+de fora. **O código é publicado; os textos não** (`subtitles/` está no `.gitignore` e o `check_repo.ps1` a recusa). Sem o
+arquivo da língua, não há legenda, e a opção nem aparece.
+
+- **Arquivo:** `subtitles/<língua>.txt` (`en`, `de`, `fr`, `es`, `it`, `nl`, `pt-BR`), uma fala por linha, separada por tab:
+  `arquivo  início  fim  quem  texto` (segundos dentro da voz; arquivo `vcm0001`… ou `intro`). `{NAME}` = nome que o jogador deu
+  ao personagem. `BAKUGAN_SUBTITLES` aponta outra pasta. O português usa a voz em inglês.
+- **Que voz toca** (`runtime/hooks/subtitles.cpp`): `sub_8212C378` atualiza cada som. Fluxo = `r32(som+8)`; o cabeçalho do
+  arquivo é copiado para o fluxo (32 bytes em +44, 16 do formato em +124). Comparar esses 48 bytes com os dos `.past` abertos
+  diz qual é (32 não bastam: há repetidos). Posição = u64 em som+33, dividido pela taxa. Na abertura, vale o tocador de vídeo.
+- **Nome do jogador:** `r32(r32(0x829CA610)) + 0x120 + perfil*0x3660` (UTF-16BE); perfil em uso = byte em `0x829CA40C`.
+- **Desenho** (`runtime/gpu/subtitle_overlay.cpp`): o balão de fala do próprio jogo, lido da cópia do jogador.
+- **Cena e voz juntas:** a cena anda 1/30 s por chamada de `sub_8235CD78`, e a voz corre sozinha; um quadro perdido deixava
+  a boca atrasada até o fim. Agora a cena dá um passo a mais na troca de câmera (atraso > 0,6 passo) ou se passar de
+  3,5 passos. Passo a mais no meio do plano aparece como pulo. `BAKUGAN_SCENE_SYNC=0` desliga.
+- **Opção** `[game] subtitles` (0 desligada, 1 pequena, 2 média, 3 grande), no menu Esc e no launcher.
+- **Fazer os textos:** `tools/scripts/subtitles/extract_voices.py` e `transcribe.py` (Whisper local; nenhum áudio sai do PC).
+  O Whisper marca o início até 0,4 s antes, solta a última palavra esticada cedo demais e às vezes **pula frases inteiras no fim
+  do arquivo**. Sempre conferir pelos dois lados: todo som sem legenda, e cada legenda contra o que se ouve na janela dela.
 
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
@@ -956,6 +978,14 @@ esses comandos, sem mexer no código do jogo (exceto 60 fps). Detalhes do render
   - Validação: dump `BAKUGAN_PRESENT_DUMP=<s>:<n>` (quadros apresentados em `userdata/present_dump`,
     R = real da thread de ritmo, P = dado pelo renderizador). Na batalha, entre dois reais o fundo andou
     6 px e o intermediário ficou a 3 px de cada um; sem fantasmas, HUD estável.
+  - Só misturam os registros que **andam de forma regular**: mesma direção e passo parecido (0,4x a 2,5x) com o do
+    quadro anterior, componente por componente (`Steady`, `s_prevDelta`). Um valor que pula entre desenhos - a boca
+    escolhida numa folha de bocas enquanto o personagem fala, o quadro de um sprite - ficava no meio do caminho entre
+    dois ("a boca corre", pedaços de textura vizinhos); agora vai direto para o valor novo (2026-12-22).
+    A boca fala andando em passos iguais pela folha (registro 148 = `(1, 1, 0.25, -0.75)`: escala e lugar na folha,
+    0.5 → 0.25 → 0), o que parece movimento regular: por isso um valor que sai de um múltiplo exato de 1/32 e cai em
+    outro, pulando uma casa ou mais, nunca mistura (`Swapped`). Conferido com `BAKUGAN_PRESENT_DUMP` no quarto:
+    60 quadros apresentados, nenhuma boca cortada.
   - Limitação: animações de menu/UI que mudam os **vértices** (não as constantes) saem iguais ao quadro
     real (nos menus: 99% casados, 0% misturados) — interpolar vertex buffers fica para depois.
 - **Proteção de velocidade** (os quadros extras nunca podem deixar o jogo lento):
@@ -1058,6 +1088,59 @@ esses comandos, sem mexer no código do jogo (exceto 60 fps). Detalhes do render
   `icons::ModeSalt()` na chave, e `Save()` chama `icons::ReloadSettings()`.
   - Verificado em batalha pelo teclado (Esc, setas, Enter): RT → R2 e R2 → RT na hora.
   - Preset "Alto" escolhido no menu: 1,5x + SMAA no quadro seguinte. 0 erros.
+
+### Feito: teclado e mouse (2026-12-16)
+O teclado e o mouse não imitam só o controle: o mouse aponta direto onde o jogo guarda uma posição ou um ângulo.
+- **Arquivos:** `common/keyboard.*` (teclas, opções, captura da tecla nova), `runtime/input/kbm.*` (mensagens da janela →
+  controle virtual do jogador 1), `runtime/hooks/mouse_aim.cpp` (ganchos do jogo), `runtime/input/pointer.*` (ponteiro),
+  `common/input_ui.h` (página de opções, a mesma no launcher e no menu Esc), `runtime/gpu/key_icons.*` (arte das teclas).
+- **Situação (`Context`)**: os ganchos marcam a cada quadro o que o jogo está fazendo, e cada tecla muda de função com isso.
+
+  | Função | Situação |
+  |---|---|
+  | `sub_822DA208` | tela de início: qualquer tecla ou botão (também do controle) vira A |
+  | `sub_822513F8` | escolher o Bakugan |
+  | `sub_8226DF18`, `sub_8226E638` | lugar da Gate Card |
+  | `sub_82257F18` | mira do lançamento: o movimento do mouse soma no ângulo, com os limites do jogo |
+  | `sub_8224F598` | força |
+  | `sub_8223C788` | guiar |
+  | `sub_822BD248` / `sub_822BF8D0` / `sub_822C8408` | Power / Shooting / Timing Battle |
+  | `sub_823AC870` | leitura do controle: aqui a posição do mouse entra no cursor do jogo (1280x720) |
+- **Menus:** o jogo (que veio do Wii) ainda testa qual item está embaixo do cursor; só faltava ligá-lo (`sub_823AD2B0`).
+- **Escolha por minigame** e guiar: `[input] mouse_power/shooting/timing/driving`. As teclas sempre guiam; o mouse soma.
+- **Teclas:** `[keys]` guarda só o que difere do padrão, por posição física (scan code).
+- **Ícones:** estilo "teclado e mouse" (`icons=3`, ou automático pelo que foi usado por último). Cada ícone tem a situação
+  a que se refere; a textura só é repintada quando a resposta muda. Imagens traduzidas são achadas pelo hash dos pixels
+  da original.
+- **Atraso** medido entre a leitura do comando e a entrega da imagem: 9 a 25 ms nos menus e na batalha (30 fps), menos de um
+  quadro do jogo. Um toque mais curto que um quadro fica guardado até o jogo ler.
+- **Testes:** `BAKUGAN_KBM_SCRIPT` (`kbm_test.h`) põe teclas e mouse dentro do jogo sem tocar nos de verdade; `a1`/`a2` é um
+  jogador automático (`BAKUGAN_KBM_AIM_WAIT=<quadros>`: fica esse tempo parado na mira). `BAKUGAN_SETTINGS=<arquivo>` usa
+  outro `settings.ini`. `run_shots.ps1` abre o jogo atrás das outras janelas e sem o foco (`BAKUGAN_TEST_BACKGROUND`),
+  menos quando o jogo é entregue ao jogador (`-Release`/`-KeepOpen`) ou com `-Screen`; `bakugan-test.ps1 -User <pasta>`
+  roda numa cópia do save.
+- **Batalha, descobertas de 2026-12-19/20 (testes com o usuário):**
+  - Força: "o medidor enche sozinho; RT escolhe a força; soltar RT lança quando os anéis alinham". Depois que RT é
+    apertado o jogo para de chamar `sub_8224F598` (sem marca de Power) enquanto os anéis fecham: a situação Power fica
+    enquanto o botão está segurado (`Frame`), senão o botão era solto por nós e o lançamento saía sozinho.
+  - Escolher o Bakugan vale quando o A é **solto**: na escolha, o clique vira um A curto e, segurado, segue como a força
+    (`s_carryFrom`, ~1/4 s; clique rápido só escolhe).
+  - Zoom da mira: o jogo alterna a cada clique do L3 (`+76` do objeto da mira); aqui dura enquanto o botão está segurado.
+  - Mira: o botão "Y GATE CARD" (só no modo história) abre a Gate Card completa (`sub_8226DF18`, escolhe carta e lugar);
+    a versão só com a carta é `sub_8226E638` (troca com LB/RB; aqui também clique nas setas/na carta, ←/→, A/D).
+  - O "Y" do botão GATE CARD não é o da folha de botões (`EC07092E…`): é um desenho próprio, na folha 1024x2048 dos
+    textos da batalha ("Errou", "Vitória"…, 336,1471–368,1502). Como ela é traduzida, passa pelo caminho do texto
+    nítido (`sharp::Register`) e só é achada pelos pixels da original: a linha `[sharp] … original pixels …` (com
+    `BAKUGAN_TEX_LOG`) dá o valor para a tabela de `button_icons.cpp`. Para achar a textura de um desenho:
+    `BAKUGAN_NATIVE_LOG_AT=<s>` registra um quadro inteiro (posição e coordenadas de cada desenho) e `BAKUGAN_TEX_LOG`
+    dá o hash de cada endereço.
+  - Power Battle no mouse: cada trecho de movimento (`kStep` 20 contagens) vira o analógico de lado, no máximo a cada
+    2 quadros (o de um polegar rápido).
+  - Tipo do minigame da batalha: `(batalha + 32)`, lido em `sub_822BB1D8` (0 Power, 1 Shooting, 2 Timing), copiado
+    do byte `+9421` dos dados da batalha. Leitores da entrada: tabela do gerente em `0x82035B48` (provável: 7 segurado, 8
+    apertado, 9 solto, 21 analógico esquerdo).
+- **Corrigido junto:** clicar com o mouse no menu Esc derrubava o jogo (a trava do ImGui era pedida duas vezes quando o
+  Windows avisava, na mesma hora, que o mouse foi solto).
 
 ## Story mode (2026-11-11)
 - Travava no fundo vermelho após "Now Loading": o jogo pede o nome do jogador via `XamShowKeyboardUI`, mas o

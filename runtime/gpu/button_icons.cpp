@@ -1,6 +1,7 @@
 // Controller button icons in the game's textures (see button_icons.h).
 #include "button_icons.h"
 #include "../common.h"
+#include "key_icons.h"
 #include "gamepad.h"
 #include "vestroia.h"
 
@@ -15,8 +16,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -270,21 +269,11 @@ namespace rt::gpu::icons
     // caption over a pill; D-pad = four arms, the highlighted ones bright.
     namespace
     {
-        enum class Glyph : uint8_t
-        {
-            Cross, Circle, Square, Triangle,     // face
-            L1, R1, L2, R2,                      // shoulders / triggers
-            Share, Options,                      // BACK / START (caption + button)
-            StickL, StickR, StickL3, StickR3,    // analog sticks (move / press)
-            DpadUD, DpadLR, DpadR, DpadL, Dpad,  // D-pad with highlighted arms
-            Pad,                                 // picture of the whole controller
-            PadGlow,                             // same, with a red glow around it (selected)
-            Erase,                               // just clear the box (leftovers of a replaced glyph)
-            LabelL,                              // bare "LS" caption -> "L" (white, dark outline)
-        };
         // Inclusive pixel box of the Xbox glyph. `round`: the glyph sits on other artwork, so only
-        // the disc inscribed in the box is replaced (face buttons).
-        struct Spot { uint16_t x0, y0, x1, y1; Glyph glyph; bool round = false; };
+        // the disc inscribed in the box is replaced (face buttons). `when`: the situation the picture is about, for the
+        // keyboard and mouse; kNow = the current one, kBattle = the last one that was not a menu.
+        constexpr kbm::Context kNow = kbm::Context::Menu, kBattle = kbm::Context::Count;
+        struct Spot : Box { Glyph glyph; bool round = false; kbm::Context when = kNow; };
         // `format`: guest texture format (k_DXT4_5 = 20, k_8_8_8_8 = 6).
         struct IconTexture { uint64_t hash; uint16_t w, h; uint8_t format; std::vector<Spot> spots; uint64_t pixels = 0; };
 
@@ -295,14 +284,22 @@ namespace rt::gpu::icons
             static const std::vector<IconTexture> table = {
                 { 0x83B5837F60704A2Cull, 1024, 512, 20, // battle HUD / tutorial
                   {
-                      { 365, 4, 585, 174, Glyph::Pad },      // Xbox 360 controller
-                      { 371, 193, 442, 223, Glyph::L1 },     // LB
-                      { 454, 192, 526, 222, Glyph::R1 },     // RB
-                      { 768, 284, 796, 331, Glyph::L2 },     // LT
-                      { 806, 284, 836, 331, Glyph::R2 },     // RT (throw)
-                      { 439, 288, 480, 329, Glyph::Options }, // START (Info)
-                      { 374, 301, 419, 329, Glyph::StickL }, // "LS"
-                      { 242, 356, 299, 412, Glyph::Cross },  // A
+                      { 365, 4, 585, 174, Glyph::Pad, false, kBattle },      // Xbox 360 controller
+                      { 371, 193, 442, 223, Glyph::L1, false, kBattle },     // LB
+                      { 454, 192, 526, 222, Glyph::R1, false, kBattle },     // RB
+                      { 768, 284, 796, 331, Glyph::L2, false, kBattle },     // LT
+                      { 806, 284, 836, 331, Glyph::SteerGas, false, kBattle }, // RT (throw, steering)
+                      { 118, 355, 235, 413, Glyph::SteerArrows, false, kBattle },
+                      { 948, 280, 1022, 358, Glyph::SteerBall, false, kBattle },
+                      { 439, 288, 480, 329, Glyph::Options, false, kBattle }, // START (Info)
+                      { 374, 301, 419, 329, Glyph::StickL, false, kBattle }, // "LS"
+                      { 242, 356, 299, 412, Glyph::Cross, false, kBattle },  // A
+                      { 120, 276, 206, 347, Glyph::StickBase, false, kBattle },
+                      { 123, 199, 202, 271, Glyph::StickTop, false, kBattle },
+                      { 204, 199, 283, 271, Glyph::StickTop, false, kBattle },
+                      { 284, 199, 356, 271, Glyph::StickTop, false, kBattle },
+                      { 209, 276, 284, 347, Glyph::StickTop, false, kBattle },
+                      { 294, 276, 364, 347, Glyph::StickTop, false, kBattle },
                   }, 0x3907C92E5DAFF1D1ull },
                 { 0x27FAA840DA560B8Aull, 1024, 1024, 20, // menus
                   {
@@ -331,36 +328,45 @@ namespace rt::gpu::icons
                       { 12, 4, 242, 182, Glyph::PadGlow },    // Xbox 360 controller, red glow
                       { 16, 192, 236, 362, Glyph::Pad },      // Xbox 360 controller
                       { 266, 244, 298, 274, Glyph::Options }, // START ("Info")
-                      { 264, 292, 318, 346, Glyph::Cross },   // A
-                      { 331, 293, 384, 346, Glyph::Square },  // X
+                      { 264, 292, 318, 346, Glyph::Cross, false, kbm::Context::Timing },   // A
+                      { 331, 293, 384, 346, Glyph::Square, false, kbm::Context::Timing },  // X
                       { 398, 289, 455, 333, Glyph::Pad },     // small controller
-                      { 488, 252, 525, 313, Glyph::R2 },      // "R" trigger
-                      { 6, 377, 69, 436, Glyph::StickL },     // "LS"
-                      { 378, 368, 452, 414, Glyph::StickL },  // "LS" over the arrow
+                      { 488, 252, 525, 313, Glyph::R2, false, kbm::Context::Shooting },      // "R" trigger
+                      { 6, 377, 69, 436, Glyph::StickL, false, kBattle },     // "LS"
+                      { 378, 368, 452, 414, Glyph::StickL, false, kBattle },  // "LS" over the arrow
                       { 394, 415, 452, 420, Glyph::Erase },   // rest of that stick, above the arrow
                       { 386, 415, 393, 417, Glyph::Erase },   // ... and beside the arrow tip
-                  } },
+                      { 264, 4, 405, 118, Glyph::StickBase, false, kBattle },
+                      { 417, 5, 510, 94, Glyph::StickTop, false, kBattle },
+                      { 528, 5, 621, 95, Glyph::StickTop, false, kBattle },
+                      { 291, 127, 384, 210, Glyph::StickTop, false, kBattle },
+                      { 418, 120, 508, 211, Glyph::StickTop, false, kBattle },
+                      { 536, 120, 626, 211, Glyph::StickTop, false, kBattle },
+                  }, 0xAEE1BE89037FB71Aull },
                 { 0xDFC8F856AB5567B7ull, 1024, 1024, 20, // battle minigame instructions
                   {
-                      { 464, 123, 531, 185, Glyph::StickL },  // "quickly moving LS
-                      { 645, 123, 712, 185, Glyph::StickR },  //  and RS"
-                      { 314, 299, 345, 353, Glyph::R2 },      // "using RT"
-                      { 483, 425, 541, 478, Glyph::StickL },  // "moving the LS"
-                      { 369, 496, 427, 549, Glyph::StickL },  // "Move LS"
+                      { 464, 123, 531, 185, Glyph::StickL, false, kbm::Context::PowerBattle },  // "quickly moving LS
+                      { 645, 123, 712, 185, Glyph::StickR, false, kbm::Context::PowerBattle },  //  and RS"
+                      { 314, 299, 345, 353, Glyph::R2, false, kbm::Context::Shooting },      // "using RT"
+                      { 483, 425, 541, 478, Glyph::StickL, false, kbm::Context::Timing },  // "moving the LS"
+                      { 369, 496, 427, 549, Glyph::StickL, false, kbm::Context::Timing },  // "Move LS"
                       { 33, 622, 144, 673, Glyph::L1 },       // LB
                       { 166, 622, 277, 674, Glyph::R1 },      // RB
                       { 550, 699, 608, 757, Glyph::Cross },   // PRESS A
-                  } },
+                  }, 0xC3854951C8E72092ull },
                 { 0x310943451D27014Cull, 512, 512, 20, // Shooting Battle ("LS AIM", "RT PULL")
                   {
-                      { 8, 176, 68, 216, Glyph::LabelL },     // "LS" caption over the stick
-                      { 206, 116, 276, 242, Glyph::R2 },      // RT
-                  } },
+                      { 8, 176, 68, 216, Glyph::LabelL, false, kbm::Context::Shooting },     // "LS" caption over the stick
+                      { 206, 116, 276, 242, Glyph::R2, false, kbm::Context::Shooting },      // RT
+                  }, 0x49072DEF07122B94ull },
                 { 0x51D49491807EC2DCull, 1024, 1024, 20, // store / collection screens
                   {
                       { 582, 260, 655, 292, Glyph::R1 },      // RB
                       { 752, 261, 823, 291, Glyph::L1 },      // LB
                   } },
+                // "GATE CARD" button while aiming, with the battle words (translated: found by the original's pixels,
+                // BAKUGAN_TEX_LOG "[sharp]" line; the id is that pixel hash)
+                { 0x0C5F9830A9385878ull, 1024, 2048, 20, { { 336, 1471, 368, 1502, Glyph::Triangle } }, 0x0C5F9830A9385878ull },
                 { 0xEC07092E426584F3ull, 256, 256, 6,
                   {
                       { 4, 4, 24, 24, Glyph::Circle },     // B
@@ -393,203 +399,6 @@ namespace rt::gpu::icons
                 if (t.hash == hash)
                     return &t;
             return nullptr;
-        }
-
-        struct Rgb { float r, g, b; };
-        constexpr Rgb kDark{ 28, 32, 44 };     // disc / outline
-        constexpr Rgb kLight{ 182, 200, 222 }; // L / R shapes
-        constexpr Rgb kDim{ 104, 118, 140 };   // D-pad arms not highlighted
-        constexpr Rgb kBright{ 226, 236, 250 };
-
-        // RGBA in the texture's own component order; the fetch swizzle says which component each
-        // shader channel (R G B A) reads, so painting goes through that mapping.
-        struct Canvas
-        {
-            std::vector<uint8_t>& px;
-            uint32_t w, h;
-            int map[4]; // shader channel -> stored component (-1: constant)
-
-            void Clear(int x0, int y0, int x1, int y1)
-            {
-                for (int y = std::max(y0, 0); y <= std::min(y1, int(h) - 1); y++)
-                    for (int x = std::max(x0, 0); x <= std::min(x1, int(w) - 1); x++)
-                        memset(&px[(size_t(y) * w + x) * 4], 0, 4);
-            }
-
-            // Straight-alpha "over" with coverage `a` (0..1).
-            void Blend(int x, int y, Rgb c, float a)
-            {
-                if (x < 0 || y < 0 || x >= int(w) || y >= int(h) || a <= 0.0f)
-                    return;
-                uint8_t* p = &px[(size_t(y) * w + x) * 4];
-                float dst[4];
-                for (int i = 0; i < 4; i++)
-                    dst[i] = map[i] >= 0 ? p[map[i]] : (i == 3 ? 255.0f : 0.0f);
-                float da = dst[3] / 255.0f, oa = a + da * (1.0f - a);
-                float src[3] = { c.r, c.g, c.b };
-                for (int i = 0; i < 3; i++)
-                {
-                    float v = oa > 0 ? (src[i] * a + dst[i] * da * (1.0f - a)) / oa : 0.0f;
-                    if (map[i] >= 0)
-                        p[map[i]] = uint8_t(std::clamp(v, 0.0f, 255.0f) + 0.5f);
-                }
-                if (map[3] >= 0)
-                    p[map[3]] = uint8_t(std::clamp(oa * 255.0f, 0.0f, 255.0f) + 0.5f);
-            }
-        };
-
-        float Clamp01(float v) { return std::clamp(v, 0.0f, 1.0f); }
-
-        float SegmentDistance(float px, float py, float ax, float ay, float bx, float by)
-        {
-            float vx = bx - ax, vy = by - ay, wx = px - ax, wy = py - ay;
-            float t = Clamp01((wx * vx + wy * vy) / (vx * vx + vy * vy));
-            float dx = wx - t * vx, dy = wy - t * vy;
-            return std::sqrt(dx * dx + dy * dy);
-        }
-
-        // Paints `inside(x, y)` (sub-pixel coordinates) inside the spot with 4x4 supersampling.
-        template <class F>
-        void Fill(Canvas& c, const Spot& s, Rgb color, F&& inside, float alpha = 1.0f)
-        {
-            for (int y = s.y0; y <= s.y1; y++)
-                for (int x = s.x0; x <= s.x1; x++)
-                {
-                    int n = 0;
-                    for (int sy = 0; sy < 4; sy++)
-                        for (int sx = 0; sx < 4; sx++)
-                            n += inside(x + (sx + 0.5f) / 4.0f, y + (sy + 0.5f) / 4.0f) ? 1 : 0;
-                    if (n)
-                        c.Blend(x, y, color, alpha * n / 16.0f);
-                }
-        }
-
-        // Rounded rectangle (corner radii top / bottom), optionally grown by `grow`.
-        bool InRoundRect(float px, float py, float x0, float y0, float x1, float y1, float rTop, float rBottom, float grow = 0)
-        {
-            x0 -= grow, y0 -= grow, x1 += grow, y1 += grow;
-            rTop = std::max(rTop + grow, 0.0f);
-            rBottom = std::max(rBottom + grow, 0.0f);
-            if (px < x0 || px > x1 || py < y0 || py > y1)
-                return false;
-            float r = py < (y0 + y1) / 2 ? rTop : rBottom;
-            float cy = py < (y0 + y1) / 2 ? y0 + r : y1 - r;
-            float qx = std::max({ x0 + r - px, px - (x1 - r), 0.0f });
-            float qy = py < (y0 + y1) / 2 ? std::max(cy - py, 0.0f) : std::max(py - cy, 0.0f);
-            return qx * qx + qy * qy <= r * r;
-        }
-
-        // ---- text: GDI (Arial bold) drawn 4x larger, box-filtered down to fit ----
-        std::vector<float> TextMask(const wchar_t* text, int pixelHeight, int& tw, int& th)
-        {
-            tw = th = 0;
-            const int W = 512, H = 160;
-            BITMAPINFO bi = {};
-            bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-            bi.bmiHeader.biWidth = W;
-            bi.bmiHeader.biHeight = -H;
-            bi.bmiHeader.biPlanes = 1;
-            bi.bmiHeader.biBitCount = 32;
-            void* bits = nullptr;
-            HDC dc = CreateCompatibleDC(nullptr);
-            HBITMAP bmp = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
-            std::vector<float> out;
-            if (!dc || !bmp || !bits)
-            {
-                if (bmp)
-                    DeleteObject(bmp);
-                if (dc)
-                    DeleteDC(dc);
-                return out;
-            }
-            HGDIOBJ oldBmp = SelectObject(dc, bmp);
-            HFONT font = CreateFontW(-pixelHeight, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                     ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Arial");
-            HGDIOBJ oldFont = SelectObject(dc, font);
-            memset(bits, 0, size_t(W) * H * 4);
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(255, 255, 255));
-            TextOutW(dc, 4, 4, text, int(wcslen(text)));
-            GdiFlush();
-            const uint8_t* p = static_cast<const uint8_t*>(bits);
-            int x0 = W, y0 = H, x1 = -1, y1 = -1;
-            for (int y = 0; y < H; y++)
-                for (int x = 0; x < W; x++)
-                    if (p[(y * W + x) * 4 + 1] > 8)
-                        x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
-            if (x1 >= 0)
-            {
-                tw = x1 - x0 + 1;
-                th = y1 - y0 + 1;
-                out.resize(size_t(tw) * th);
-                for (int y = 0; y < th; y++)
-                    for (int x = 0; x < tw; x++)
-                        out[size_t(y) * tw + x] = p[((y + y0) * W + x + x0) * 4 + 1] / 255.0f;
-            }
-            SelectObject(dc, oldFont);
-            SelectObject(dc, oldBmp);
-            DeleteObject(font);
-            DeleteObject(bmp);
-            DeleteDC(dc);
-            return out;
-        }
-
-        std::vector<float> TextFit(const wchar_t* text, int maxW, int maxH, int& tw, int& th)
-        {
-            int bw = 0, bh = 0;
-            // Drawn `ss` times larger, then filtered down; large text uses less oversampling so the
-            // glyphs still fit the GDI bitmap (160 px tall) and are not cut off.
-            int ss = 4;
-            while (ss > 1 && maxH * ss * 4 / 3 > 140)
-                ss--;
-            std::vector<float> big = TextMask(text, maxH * ss * 4 / 3, bw, bh); // cap height ~ 3/4 of the em
-            tw = th = 0;
-            if (big.empty() || maxW < 1 || maxH < 1)
-                return {};
-            th = std::min(maxH, std::max(1, int(std::lround(bh / float(ss)))));
-            float sy = float(bh) / th;
-            tw = std::min(maxW, std::max(1, int(std::lround(bw / sy))));
-            float sx = float(bw) / tw;
-            std::vector<float> out(size_t(tw) * th);
-            for (int y = 0; y < th; y++)
-                for (int x = 0; x < tw; x++)
-                {
-                    float x0 = x * sx, x1 = (x + 1) * sx, y0 = y * sy, y1 = (y + 1) * sy, sum = 0, area = 0;
-                    for (int by = int(y0); by < int(std::ceil(y1)) && by < bh; by++)
-                        for (int bx = int(x0); bx < int(std::ceil(x1)) && bx < bw; bx++)
-                        {
-                            float wx = std::min(x1, bx + 1.0f) - std::max(x0, float(bx));
-                            float wy = std::min(y1, by + 1.0f) - std::max(y0, float(by));
-                            sum += big[size_t(by) * bw + bx] * wx * wy;
-                            area += wx * wy;
-                        }
-                    out[size_t(y) * tw + x] = area > 0 ? std::min(1.0f, sum / area * 1.15f) : 0.0f;
-                }
-            return out;
-        }
-
-        // Text centered on (cx, cy) inside maxW x maxH; `outline` adds a 1 px dark halo.
-        void Text(Canvas& c, const wchar_t* text, float cx, float cy, int maxW, int maxH, Rgb color, bool outline = false)
-        {
-            int tw = 0, th = 0;
-            std::vector<float> mask = TextFit(text, maxW, maxH, tw, th);
-            if (mask.empty())
-                return;
-            int ox = int(std::lround(cx - tw / 2.0f)), oy = int(std::lround(cy - th / 2.0f));
-            auto at = [&](int x, int y) { return (x < 0 || y < 0 || x >= tw || y >= th) ? 0.0f : mask[size_t(y) * tw + x]; };
-            for (int y = -1; y <= th; y++)
-                for (int x = -1; x <= tw; x++)
-                {
-                    if (outline)
-                    {
-                        float o = 0;
-                        for (int dy = -1; dy <= 1; dy++)
-                            for (int dx = -1; dx <= 1; dx++)
-                                o = std::max(o, at(x + dx, y + dy));
-                        c.Blend(ox + x, oy + y, kDark, o);
-                    }
-                    c.Blend(ox + x, oy + y, color, at(x, y));
-                }
         }
 
         // Face button: dark disc, thin coloured ring, coloured symbol.
@@ -843,6 +652,18 @@ namespace rt::gpu::icons
             }
         }
 
+        // Only the letters and their outline: the faint glow around them stays.
+        void ClearLabel(Canvas& c, const Box& s)
+        {
+            for (int y = s.y0; y <= std::min<int>(s.y1, int(c.h) - 1); y++)
+                for (int x = s.x0; x <= std::min<int>(s.x1, int(c.w) - 1); x++)
+                {
+                    uint8_t* q = &c.px[(size_t(y) * c.w + x) * 4];
+                    if (c.map[3] < 0 || q[c.map[3]] > 40)
+                        memset(q, 0, 4);
+                }
+        }
+
         // The game's BACK/START glyphs are taller than their caption; the face buttons etc. use the
         // whole box.
         void Paint(Canvas& c, const Spot& s)
@@ -851,19 +672,21 @@ namespace rt::gpu::icons
             {
             case Glyph::Cross: case Glyph::Circle: case Glyph::Square: case Glyph::Triangle: PaintFace(c, s); break;
             case Glyph::L1: case Glyph::R1: case Glyph::L2: case Glyph::R2: PaintShoulder(c, s); break;
+            case Glyph::SteerGas:
+            {
+                Spot rt = s;
+                rt.glyph = Glyph::R2;
+                PaintShoulder(c, rt);
+                break;
+            }
             case Glyph::Share: case Glyph::Options: PaintMenuButton(c, s); break;
             case Glyph::StickL: case Glyph::StickR: case Glyph::StickL3: case Glyph::StickR3: PaintStick(c, s); break;
             case Glyph::Pad: case Glyph::PadGlow: PaintPad(c, s); break;
+            case Glyph::StickBase: case Glyph::StickTop: break; // a stick is a stick
+            case Glyph::SteerArrows: case Glyph::SteerBall: break; // say it all already
             case Glyph::Erase: c.Clear(s.x0, s.y0, s.x1, s.y1); break;
             case Glyph::LabelL:
-                // Only the letters and their outline: the faint glow around them stays.
-                for (int y = s.y0; y <= std::min<int>(s.y1, int(c.h) - 1); y++)
-                    for (int x = s.x0; x <= std::min<int>(s.x1, int(c.w) - 1); x++)
-                    {
-                        uint8_t* q = &c.px[(size_t(y) * c.w + x) * 4];
-                        if (c.map[3] < 0 || q[c.map[3]] > 40)
-                            memset(q, 0, 4);
-                    }
+                ClearLabel(c, s);
                 Text(c, L"L", (s.x0 + s.x1 + 1) / 2.0f, (s.y0 + s.y1 + 1) / 2.0f, s.x1 - s.x0 - 3, s.y1 - s.y0 - 3, kBright, true);
                 break;
             default: PaintDpad(c, s); break;
@@ -912,28 +735,120 @@ namespace rt::gpu::icons
 
     void ReloadSettings() { s_iconSetting = -1; }
 
-    bool PlayStationActive()
+    namespace
     {
-        uint64_t now = GetTickCount64();
-        if (s_iconSetting < 0 || now - s_iconSettingAt > 2000) // settings.ini may change (launcher / in-game menu)
+        enum class Style { Xbox, PlayStation, Keys };
+
+        Style Active()
         {
-            s_iconSetting = vestroia::LoadSettings().icons;
-            s_iconSettingAt = now;
+            uint64_t now = GetTickCount64();
+            if (s_iconSetting < 0 || now - s_iconSettingAt > 2000) // settings.ini may change (launcher / in-game menu)
+            {
+                s_iconSetting = vestroia::LoadSettings().icons;
+                s_iconSettingAt = now;
+            }
+            switch (s_iconSetting)
+            {
+            case 1: return Style::Xbox;
+            case 2: return Style::PlayStation;
+            case 3: return Style::Keys;
+            }
+            // What was used last; player 1's when the keyboard is a player of its own.
+            if (kbm::Enabled() && (kbm::InUse() || kbm::Separate() || vestroia::pad::ConnectedCount() == 0))
+                return Style::Keys;
+            return vestroia::pad::LastUsedKind() == vestroia::pad::Kind::PlayStation ? Style::PlayStation : Style::Xbox;
         }
-        int setting = s_iconSetting;
-        if (setting == 2)
-            return true;
-        if (setting == 1)
-            return false;
-        return vestroia::pad::LastUsedKind() == vestroia::pad::Kind::PlayStation;
+
+        // One answer per frame, so that a texture's cache key and its painting agree.
+        struct Now
+        {
+            Style style = Style::Xbox;
+            vestroia::keys::Bindings keys{};
+            kbm::Context context{}, battle{};
+            bool mouse[int(kbm::Context::Count)] = {};
+        } s_now;
+
+        std::vector<KeyArt> KeyArts(const IconTexture& t)
+        {
+            std::vector<KeyArt> arts;
+            arts.reserve(t.spots.size());
+            for (const Spot& s : t.spots)
+            {
+                const kbm::Context context = s.when == kNow ? s_now.context : s.when == kBattle ? s_now.battle : s.when;
+                arts.push_back(Resolve(s.glyph, context, s_now.keys, s_now.mouse[int(context)]));
+            }
+            return arts;
+        }
     }
 
-    uint64_t ModeSalt() { return PlayStationActive() ? 0x5053F00D5053F00Dull : 0; }
+    void NewFrame()
+    {
+        s_now.style = Active();
+        if (s_now.style != Style::Keys)
+            return;
+        s_now.keys = kbm::Keys();
+        s_now.context = kbm::Current();
+        s_now.battle = kbm::LastInBattle();
+        for (int c = 0; c < int(kbm::Context::Count); c++)
+            s_now.mouse[c] = kbm::WithMouse(kbm::Context(c));
+    }
+
+    uint64_t ModeSalt(uint64_t id)
+    {
+        const IconTexture* t = Find(id);
+        if (!t || s_now.style == Style::Xbox)
+            return 0;
+        if (s_now.style == Style::PlayStation)
+            return 0x5053F00D5053F00Dull;
+        // What each button is now: the same texture is painted again only when that changes.
+        uint64_t h = 0x4B424D0000000001ull;
+        for (const KeyArt& a : KeyArts(*t))
+        {
+            const uint64_t v[2] = { uint64_t(a.kind) | uint64_t(a.button) << 8 | uint64_t(a.count) << 16 | uint64_t(a.key[0]) << 32 | uint64_t(a.key[1]) << 48,
+                                    uint64_t(a.key[2]) | uint64_t(a.key[3]) << 16 };
+            for (uint64_t x : v)
+                h = (h ^ x) * 0x9E3779B97F4A7C15ull, h ^= h >> 29;
+        }
+        return h | 1;
+    }
+
+    std::vector<sharp::Rect> KeyRects(uint64_t hash, uint32_t w, uint32_t h, uint32_t swizzle, const std::vector<uint8_t>& rgba)
+    {
+        std::vector<sharp::Rect> rects;
+        const IconTexture* t = Find(hash);
+        if (!t || w != t->w || h != t->h || rgba.size() != size_t(w) * h * 4 || s_now.style != Style::Keys)
+            return rects;
+        const std::vector<KeyArt> arts = KeyArts(*t);
+        for (size_t i = 0; i < arts.size(); i++)
+        {
+            const Spot& s = t->spots[i];
+            if (arts[i].kind == KeyArt::None)
+                continue;
+            constexpr uint32_t k = sharp::kScale;
+            sharp::Rect r{ s.x0, s.y0, uint32_t(s.x1 - s.x0 + 1), uint32_t(s.y1 - s.y0 + 1), {} };
+            r.rgba.resize(size_t(r.w) * k * r.h * k * 4);
+            for (uint32_t y = 0; y < r.h * k; y++)
+                for (uint32_t x = 0; x < r.w * k; x++)
+                    memcpy(&r.rgba[(size_t(y) * r.w * k + x) * 4], &rgba[(size_t(r.y + y / k) * w + r.x + x / k) * 4], 4);
+            Canvas c{ r.rgba, r.w * k, r.h * k, {} };
+            for (int n = 0; n < 4; n++)
+            {
+                const uint32_t from = (swizzle >> (3 * n)) & 7;
+                c.map[n] = from < 4 ? int(from) : -1;
+            }
+            const Box box{ 0, 0, uint16_t(r.w * k - 1), uint16_t(r.h * k - 1) };
+            if (s.glyph == Glyph::LabelL)
+                ClearLabel(c, box);
+            PaintKeyArt(c, box, s.round, s.glyph == Glyph::PadGlow, arts[i]);
+            rects.push_back(std::move(r));
+        }
+        return rects;
+    }
 
     bool Patch(uint64_t hash, uint32_t w, uint32_t h, uint32_t swizzle, std::vector<uint8_t>& rgba)
     {
         const IconTexture* t = Find(hash);
-        if (!t || w != t->w || h != t->h || rgba.size() != size_t(w) * h * 4 || !PlayStationActive())
+        if (!t || w != t->w || h != t->h || rgba.size() != size_t(w) * h * 4 || s_now.style != Style::PlayStation)
             return false;
         Canvas c{ rgba, w, h, {} };
         for (int i = 0; i < 4; i++)

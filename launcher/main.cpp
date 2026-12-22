@@ -3,7 +3,7 @@
 //   ProjectVestroia.exe                       the launcher
 //   ProjectVestroia.exe --extract-iso <iso> <dir>   extraction only (setup scripts), exit code 0/1
 //   ProjectVestroia.exe --report <out.txt> <description> [--saves]   builds the report zip, writes its path to out.txt
-//   ProjectVestroia.exe --page <home|achievements|cloud|install|options|report>   opens on that page
+//   ProjectVestroia.exe --page <home|achievements|cloud|install|options|keyboard|report>   opens on that page
 //   ProjectVestroia.exe --install-iso <iso>   starts the install right away (launcher reopened in the chosen folder)
 //   ProjectVestroia.exe --moved-from <dir>    after the install was copied to this folder (relocate.h)
 // Saves in the player's Google Drive: launcher/cloud.cpp (and its --cloud-... command lines).
@@ -14,6 +14,7 @@
 #include "cloud.h"
 #include "gamepad.h"
 #include "google_auth.h"
+#include "input_ui.h"
 #include "pad_glyphs.h"
 #include "rebuild.h"
 #include "relocate.h"
@@ -1878,6 +1879,9 @@ namespace
         return changed;
     }
 
+    bool g_openKeyboard = false; // --page keyboard: that tab first
+    bool g_openAudio = false;    // --page audio: that tab first
+
     bool OptionsAudioControls()
     {
         bool changed = false;
@@ -1887,12 +1891,21 @@ namespace
         changed |= ImGui::SliderInt(T("Volume", "Volume"), &g_settings.volume, 0, 100, "%d%%");
         changed |= ImGui::Checkbox(T("Áudio acompanha o FPS (sem cortes quando o jogo fica lento)", "Audio follows the frame rate (no gaps when the game slows down)"),
                                    &g_settings.followFps);
+        std::error_code ec;
+        static const bool subtitles = fs::is_directory(g_root / "subtitles", ec); // they are not always there
+        if (subtitles)
+        {
+            const char* sizes[] = { T("Desligadas", "Off"), T("Pequenas", "Small"), T("Médias", "Medium"), T("Grandes", "Large") };
+            ImGui::SetNextItemWidth(320 * g_dpi);
+            changed |= ImGui::Combo(T("Legendas da história (abertura e cutscenes)", "Story subtitles (opening and cutscenes)"), &g_settings.subtitles, sizes, 4);
+        }
         EndCard();
         BeginCard("controls");
         CardTitle(kIcoPad, T("Controles", "Controllers"), kRedText);
-        const char* iconNames[] = { T("Automático (pelo controle em uso)", "Automatic (controller in use)"), "Xbox (A B X Y)", "PlayStation" };
+        const char* iconNames[] = { T("Automático (pelo que estiver em uso)", "Automatic (what is in use)"), "Xbox (A B X Y)", "PlayStation",
+                                    T("Teclado e mouse (no jogo)", "Keyboard and mouse (in the game)") };
         ImGui::SetNextItemWidth(320 * g_dpi);
-        changed |= ImGui::Combo(T("Ícones dos botões (launcher e jogo)", "Button icons (launcher and game)"), &g_settings.icons, iconNames, 3);
+        changed |= ImGui::Combo(T("Ícones dos botões (launcher e jogo)", "Button icons (launcher and game)"), &g_settings.icons, iconNames, 4);
         {
             bool ps = PsIcons();
             float r = 13 * g_dpi;
@@ -1918,6 +1931,57 @@ namespace
                     "If you use DS4Windows or Steam Input, keep the option above on to avoid double input."), kMuted);
         EndCard();
         return changed;
+    }
+
+    // Saved by itself ([input] and [keys]); a game that is open has its own copy of the page in the pause menu.
+    void OptionsKeyboard()
+    {
+        static keys::Options options;
+        static keys::Bindings bindings;
+        static inputui::KeyList list;
+        static int lastFrame = -2;
+        if (lastFrame != ImGui::GetFrameCount() - 1) // just opened: the game may have changed them
+        {
+            options = keys::LoadOptions();
+            bindings = keys::Load();
+            list.Cancel();
+        }
+        lastFrame = ImGui::GetFrameCount();
+        inputui::Style st;
+        st.ink = kInk, st.muted = kMuted, st.ok = kOk, st.red = kRed;
+        st.bold = g_fontBold;
+        st.scale = g_dpi;
+        bool changed = false;
+        BeginCard("keyboard");
+        CardTitle(kIcoKeyboard, T("Teclado e mouse", "Keyboard and mouse"), kRedText);
+        changed |= inputui::General(options, 320 * g_dpi, st);
+        EndCard();
+        BeginCard("games");
+        CardTitle(kIcoPlay, T("Minigames e guiar: teclado ou mouse", "Minigames and steering: keyboard or mouse"), kRedText);
+        ImGui::BeginDisabled(!options.enabled);
+        changed |= inputui::Games(options, bindings, st);
+        ImGui::EndDisabled();
+        EndCard();
+        BeginCard("keys");
+        CardTitle(kIcoSettings, T("Teclas", "Keys"), kRedText);
+        Paragraph(T("Clique numa tecla da lista e aperte a nova (vale botão do mouse). Esc desiste.",
+                    "Click a key in the list and press the new one (mouse buttons too). Esc gives up."), kMuted);
+        changed |= list.Draw(bindings, st);
+        if (!list.Note().empty())
+            Paragraph(list.Note().c_str(), kAmber);
+        ImGui::Spacing();
+        if (Button(T("Restaurar padrão", "Restore the defaults"), ImVec2(260 * g_dpi, 44 * g_dpi)))
+        {
+            list.Cancel();
+            bindings = keys::Defaults();
+            changed = true;
+        }
+        EndCard();
+        if (changed)
+        {
+            keys::SaveOptions(options);
+            keys::Save(bindings);
+        }
     }
 
     bool OptionsLauncher()
@@ -1965,10 +2029,18 @@ namespace
                 changed |= OptionsVideo();
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem(WithIcon(kIcoPad, T("Áudio e controles", "Audio and controllers")).c_str()))
+            if (ImGui::BeginTabItem(WithIcon(kIcoPad, T("Áudio e controles", "Audio and controllers")).c_str(), nullptr,
+                                    std::exchange(g_openAudio, false) ? ImGuiTabItemFlags_SetSelected : 0))
             {
                 ImGui::Spacing();
                 changed |= OptionsAudioControls();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem(WithIcon(kIcoKeyboard, T("Teclado e mouse", "Keyboard and mouse")).c_str(), nullptr,
+                                    std::exchange(g_openKeyboard, false) ? ImGuiTabItemFlags_SetSelected : 0))
+            {
+                ImGui::Spacing();
+                OptionsKeyboard();
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem(WithIcon(kIcoSync, T("Launcher e atualizações", "Launcher and updates")).c_str()))
@@ -2311,7 +2383,7 @@ namespace
         switch (g_page)
         {
         case Page::Home:
-            PageHeader(T("Bem-vindo, Brawler!", "Welcome, Brawler!"),
+            PageHeader(T("Bem-vindo, Guerreiro Bakugan!", "Welcome, Brawler!"),
                        T("Bakugan: Battle Brawlers (Xbox 360) rodando nativo no PC.", "Bakugan: Battle Brawlers (Xbox 360) running natively on PC."));
             break;
         case Page::Achievements:
@@ -2378,6 +2450,8 @@ namespace
 
     LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
+        if (keys::CaptureMessage(msg, wp, lp)) // "press the new key"
+            return 0;
         if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp))
             return true;
         switch (msg)
@@ -2444,9 +2518,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         if (!direct && update::RepoRoot().empty() && relocate::ForwardToMoved())
             return 0;
     }
-    // Single instance: bring the existing launcher to the front.
+    // Single instance: bring the existing launcher to the front (not for a test run with its own settings).
     CreateMutexW(nullptr, TRUE, L"ProjectVestroiaLauncher");
-    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    if (GetLastError() == ERROR_ALREADY_EXISTS && !_wgetenv(L"BAKUGAN_SETTINGS"))
     {
         if (HWND other = FindWindowW(L"ProjectVestroia", nullptr))
             SetForegroundWindow(other);
@@ -2526,12 +2600,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     CheckInstall();
     if (g_root.empty())
         g_page = Page::Install;
-    // --page <home|achievements|cloud|install|options|report>: open on a given page (screenshots/tests).
+    // --page <home|achievements|cloud|install|options|keyboard|report>: open on a given page (screenshots/tests).
     for (int i = 1; i + 1 < argc; ++i)
         if (std::wstring(argv[i]) == L"--page")
         {
             std::wstring p = argv[i + 1];
-            g_page = p == L"achievements" ? Page::Achievements : p == L"cloud" ? Page::Cloud : p == L"install" ? Page::Install : p == L"options" ? Page::Options : p == L"report" ? Page::Report : Page::Home;
+            g_openKeyboard = p == L"keyboard";
+            g_openAudio = p == L"audio";
+            g_page = p == L"achievements" ? Page::Achievements : p == L"cloud" ? Page::Cloud : p == L"install" ? Page::Install : p == L"options" || p == L"keyboard" || p == L"audio" ? Page::Options : p == L"report" ? Page::Report : Page::Home;
         }
         else if (std::wstring(argv[i]) == L"--moved-from")
             g_movedFrom = argv[i + 1], g_page = Page::Home;
@@ -2669,7 +2745,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         g_context->OMSetRenderTargets(1, &rtv, nullptr);
         g_context->ClearRenderTargetView(rtv, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_swapChain->Present(1, 0);
+        // Behind another window Present comes back at once instead of waiting for the screen: the loop would take a
+        // whole processor core.
+        static ULONGLONG s_shown = 0;
+        const bool hidden = g_swapChain->Present(1, 0) == DXGI_STATUS_OCCLUDED || IsIconic(g_hwnd);
+        if (hidden || GetTickCount64() - s_shown < 5)
+            MsgWaitForMultipleObjectsEx(0, nullptr, hidden ? 100 : 12, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        s_shown = GetTickCount64();
     }
     if (g_install && g_install->state == 1)
     {

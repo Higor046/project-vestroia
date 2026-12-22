@@ -45,6 +45,7 @@ add_library(VestroiaCommon STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/common/common.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/common/gamepad.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/common/iso.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/keyboard.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/common/report.cpp
     ${BUILD_INFO_CPP})
 add_dependencies(VestroiaCommon VestroiaBuildInfo)

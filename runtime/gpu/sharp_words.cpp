@@ -1,8 +1,10 @@
 #include "sharp_words.h"
 #include "button_icons.h"
+#include "../common.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -23,8 +25,16 @@ namespace rt::gpu::sharp
         auto image = std::make_unique<Image>();
         image->words = std::move(words);
         std::vector<uint8_t> rgba;
-        if (icons::IsAtlasSize(w, h, 20) && icons::DecodeRGBA(DXGI_FORMAT_BC3_UNORM, before.data(), w, h, w * 4, rgba))
-            image->icons = icons::FindByPixels(XXH3_64bits(rgba.data(), rgba.size()));
+        // BAKUGAN_TEX_LOG: the pixels of each original, to add a translated image with controller buttons to the icon table.
+        static const bool texLog = getenv("BAKUGAN_TEX_LOG") != nullptr;
+        if ((texLog || icons::IsAtlasSize(w, h, 20)) && icons::DecodeRGBA(DXGI_FORMAT_BC3_UNORM, before.data(), w, h, w * 4, rgba))
+        {
+            const uint64_t pixels = XXH3_64bits(rgba.data(), rgba.size());
+            image->icons = icons::IsAtlasSize(w, h, 20) ? icons::FindByPixels(pixels) : 0;
+            if (texLog)
+                LOGI("[sharp] %ux%u translated %016llX: original pixels %016llX, buttons %016llX", w, h,
+                     (unsigned long long)XXH3_64bits(blocks, size), (unsigned long long)pixels, (unsigned long long)image->icons);
+        }
         const std::lock_guard lock(s_mutex);
         s_images.emplace(XXH3_64bits(blocks, size), std::move(image));
         s_any = true;

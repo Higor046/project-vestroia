@@ -5,6 +5,7 @@
 # --- game files and anything derived from them ---
 /game/
 /subtitles/
+/hd/
 /game.partial/
 /ppc/
 /shaders_pc/

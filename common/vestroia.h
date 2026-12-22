@@ -78,6 +78,7 @@ namespace vestroia
         bool fps60 = false;       // 60 fps by interpolation (game logic stays at 30)
         int preset = 4;           // 0 low, 1 medium, 2 high, 3 ultra, 4 custom
         bool fpsCounter = false;  // frame rate overlay (game / screen), F3 in game
+        bool hdTextures = true;   // HD pictures from the "hd" folder next to the game, when it exists
         // [game] (achievements.h)
         int achievementLanguage = 0;  // 0 auto, 1 PT, 2 EN, 3 DE, 4 FR, 5 ES, 6 IT
         bool achievementPopup = true; // notice on screen when one is unlocked

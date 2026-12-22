@@ -1805,6 +1805,8 @@ namespace
         changed |= ImGui::Checkbox(T("60 fps (o jogo roda a 30; os quadros do meio são redesenhados)", "60 fps (the game runs at 30; in-between frames are redrawn)"),
                                    &g_settings.fps60);
         changed |= ImGui::Checkbox(T("Mostrar contador de FPS no jogo (F3 liga/desliga)", "Show the FPS counter in game (F3 toggles)"), &g_settings.fpsCounter);
+        changed |= ImGui::Checkbox(T("Cartas em HD (da pasta \"hd\", ao lado da pasta do jogo)", "HD cards (from the \"hd\" folder, next to the game folder)"),
+                                   &g_settings.hdTextures);
         EndCard();
         BeginCard("quality");
         CardTitle(kIcoSettings, T("Qualidade gráfica", "Graphics quality"), kRedText);

@@ -11,6 +11,7 @@
 #include "input_ui.h"
 #include "pad_glyphs.h"
 #include "vestroia.h"
+#include "hd_textures.h"
 
 #include <imgui.h>
 
@@ -492,6 +493,11 @@ namespace rt::gpu::menu
             if (ImGui::Checkbox("VSync", &s_settings.vsync))
             {
                 detail::PresenterSetVsync(s_settings.vsync);
+                changed = true;
+            }
+            if (ImGui::Checkbox(T("Cartas em HD", "HD cards"), &s_settings.hdTextures))
+            {
+                hd::SetEnabled(s_settings.hdTextures);
                 changed = true;
             }
             if (custom)

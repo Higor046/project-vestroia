@@ -15,6 +15,7 @@
 #include "gpu.h"
 #include "button_icons.h"
 #include "sharp_words.h"
+#include "hd_textures.h"
 #include "raw_shaders.h"
 #include "shader_compiler.h"
 #include "shader_registry.h"
@@ -1738,6 +1739,11 @@ float4 main(float4 p : SV_Position) : SV_Target
             }
             if (iconTexture || (atlasSized && t.atlasOf == contentId)) // the atlas found below in an earlier frame
                 hash ^= icons::ModeSalt(iconTexture ? contentId : t.atlas);
+            // HD pictures (hd_textures.cpp): textures the size of a picture in the pack are matched by pixels below.
+            const bool hdWanted = plain2D && fi.convert == 0 && !sharpImage && !iconTexture && !atlasSized &&
+                                  hd::Wanted(bw * fi.blockSize, bh * fi.blockSize);
+            if (hdWanted)
+                hash ^= hd::Salt();
             if (t.resource && hash == t.contentHash)
                 return t.Index();
             if (texLog)
@@ -1749,7 +1755,7 @@ float4 main(float4 p : SV_Position) : SV_Target
             }
             std::vector<std::vector<uint8_t>> patched; // RGBA8 levels replacing the guest texture
             uint32_t scale = 1;
-            if (plain2D && fi.convert == 0 && (sharpImage || iconTexture || atlasSized || (icons::Dumping() && width * height <= 1024 * 1024)))
+            if (plain2D && fi.convert == 0 && (sharpImage || iconTexture || atlasSized || hdWanted || (icons::Dumping() && width * height <= 1024 * 1024)))
             {
                 uint32_t hostW = bw * fi.blockSize, hostH = bh * fi.blockSize, rowBytes = bw * fi.bytesPerBlock;
                 std::vector<uint8_t> host(size_t(rowBytes) * bh), blockData(fi.bytesPerBlock);
@@ -1794,6 +1800,12 @@ float4 main(float4 p : SV_Position) : SV_Target
                         if (!sharpImage)
                             patched.push_back(std::move(rgba));
                     }
+                    if (hdWanted)
+                        if (auto big = hd::Find(contentId, rgba, hostW, hostH))
+                        {
+                            patched = big->levels;
+                            scale = big->scale;
+                        }
                     std::vector<sharp::Rect> keyRects;
                     if (iconTexture)
                         keyRects = icons::KeyRects(contentId, hostW, hostH, swizzle, rgba);

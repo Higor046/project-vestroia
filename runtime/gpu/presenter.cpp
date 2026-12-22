@@ -10,6 +10,7 @@
 #include "../input/kbm.h"
 #include "postfx.h"
 #include "vestroia.h"
+#include "hd_textures.h"
 
 #include <algorithm>
 #include <atomic>
@@ -562,6 +563,7 @@ namespace rt::gpu::detail
             RendererSetAntiAliasing(settings.aa);
             RendererSetRenderScale(settings.renderScale);
             RendererSetFps60(settings.fps60);
+            hd::SetEnabled(settings.hdTextures);
             s_showFps = settings.fpsCounter;
             if (ok && !postfx::Init(s_device.Get()))
             {

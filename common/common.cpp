@@ -158,6 +158,7 @@ namespace vestroia
         s.fps60 = get(L"graphics", L"fps60", s.fps60) != 0;
         s.preset = std::clamp(get(L"graphics", L"preset", s.preset), 0, 4);
         s.fpsCounter = get(L"graphics", L"fps_counter", s.fpsCounter) != 0;
+        s.hdTextures = get(L"graphics", L"hd_textures", s.hdTextures) != 0;
         s.achievementLanguage = std::clamp(get(L"game", L"achievement_language", s.achievementLanguage), 0, 6);
         s.subtitles = std::clamp(get(L"game", L"subtitles", s.subtitles), 0, 3);
         s.achievementPopup = get(L"game", L"achievement_popup", s.achievementPopup) != 0;
@@ -235,6 +236,7 @@ namespace vestroia
         put(L"graphics", L"fps60", s.fps60 ? L"1" : L"0");
         put(L"graphics", L"preset", std::to_wstring(s.preset));
         put(L"graphics", L"fps_counter", s.fpsCounter ? L"1" : L"0");
+        put(L"graphics", L"hd_textures", s.hdTextures ? L"1" : L"0");
         put(L"game", L"achievement_language", std::to_wstring(s.achievementLanguage));
         put(L"game", L"subtitles", std::to_wstring(s.subtitles));
         put(L"game", L"achievement_popup", s.achievementPopup ? L"1" : L"0");

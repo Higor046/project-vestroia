@@ -6,6 +6,7 @@
 // <group>\original\<name>.png (the game's picture, as the game shows it). A texture of the game is matched by its
 // pixels against the originals (the mean of each 4x4 block, so small differences between DXT decoders don't
 // matter), once per texture content; the big picture then goes up with its own smaller copies (mipmaps).
+// The active mods (kernel/mod_layer.h) can bring pictures the same way in mods\<folder>\hd\; theirs win over the pack's.
 #include <cstdint>
 #include <memory>
 #include <vector>

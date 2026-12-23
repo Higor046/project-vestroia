@@ -17,6 +17,15 @@ function Step($text) { Write-Host ""; Write-Host "== $text" -ForegroundColor Cya
 function Finish($code, $text) {
     Write-Host ""
     if ($code -eq 0) { Write-Host $text -ForegroundColor Green } else { Write-Host "ERRO: $text" -ForegroundColor Red }
+    # build.cmd compiles build\: a launcher from another build folder (build_launcher\ = launcher only) would come
+    # back still old, see itself behind origin/main and start this script again, forever. Open the one just built.
+    $built = Join-Path $root "build\ProjectVestroia.exe"
+    $launcherDir = if ($Launcher) { [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Launcher)) } else { "" }
+    if ($code -eq 0 -and -not $NoBuild -and (Test-Path $built) -and
+        -not $launcherDir.Equals((Join-Path $root "build"), [StringComparison]::OrdinalIgnoreCase)) {
+        if ($Launcher) { Write-Host "Abrindo o launcher de build\ (o que foi compilado agora), não o de $(Split-Path -Parent $Launcher)." }
+        $Launcher = $built
+    }
     if ($code -eq 0 -and $Launcher -and (Test-Path $Launcher)) {
         Start-Process -FilePath $Launcher -WorkingDirectory (Split-Path -Parent $Launcher)
         Start-Sleep -Seconds 3

@@ -1,5 +1,6 @@
 // Project Vestroia shared code: language, layout, SHA-256, settings.ini.
 #include "vestroia.h"
+#include "mods.h"
 
 #include <algorithm>
 #include <cwctype>
@@ -162,6 +163,9 @@ namespace vestroia
         s.achievementLanguage = std::clamp(get(L"game", L"achievement_language", s.achievementLanguage), 0, 6);
         s.subtitles = std::clamp(get(L"game", L"subtitles", s.subtitles), 0, 3);
         s.achievementPopup = get(L"game", L"achievement_popup", s.achievementPopup) != 0;
+        std::wstring active(8192, L'\0');
+        active.resize(GetPrivateProfileStringW(L"mods", L"active", L"", active.data(), DWORD(active.size()), ini.c_str()));
+        s.mods = mods::SplitActive(active);
         SetLanguage(s.language);
         return s;
     }
@@ -240,6 +244,7 @@ namespace vestroia
         put(L"game", L"achievement_language", std::to_wstring(s.achievementLanguage));
         put(L"game", L"subtitles", std::to_wstring(s.subtitles));
         put(L"game", L"achievement_popup", s.achievementPopup ? L"1" : L"0");
+        put(L"mods", L"active", mods::JoinActive(s.mods));
         SetLanguage(s.language);
     }
 }

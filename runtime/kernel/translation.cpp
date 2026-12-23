@@ -1,11 +1,13 @@
 // Project Vestroia - Brazilian Portuguese in the place of the game's Swedish (see translation.h).
 #include "translation.h"
+#include "archive_overlay.h"
 #include "../common.h"
 
 #include <algorithm>
 #include <cstring>
 #include <mutex>
 #include <optional>
+#include <utility>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -185,30 +187,8 @@ namespace rt::translation
     }
 
     // ----------------------------------------------------------------------------------------------------------
-    // Archive
+    // Archive (the first stage of archive_overlay.cpp)
     // ----------------------------------------------------------------------------------------------------------
-    // Index: "PAA\0", u32, u32 entries, u32 records (0x20), u32 offset table; record = { u32 name, u32 size, u32, u32 }.
-    // The replaced entries point past the end of the real archive; reads from there are answered from `extra`.
-    constexpr uint32_t kExtraBase = 0xC0000000, kSector = 2048;
-
-    // A menu image with words: unpacked and drawn again the first time the game reads it.
-    struct Picture
-    {
-        std::string name;              // of the English file
-        uint32_t packedAt, packedSize; // in d00.arc
-        uint32_t at, size;             // after kExtraBase, unpacked
-        std::vector<uint8_t> data;
-    };
-
-    struct Overlay
-    {
-        std::vector<uint8_t> index, extra;
-        std::vector<Picture> pictures; // after `extra`, in order
-        std::vector<uint8_t> font;     // font/font.bin, unpacked when first needed
-        uint32_t fontAt = 0, fontSize = 0;
-        bool active = false;
-    };
-
     static std::vector<uint8_t> ReadAt(HANDLE h, uint64_t offset, uint32_t size)
     {
         std::vector<uint8_t> out(size);
@@ -244,55 +224,14 @@ namespace rt::translation
         }
     };
 
-    static void Build(Overlay& o, const fs::path& media)
+    bool Apply(archive::Builder& b)
     {
-        std::vector<uint8_t> index = HostFile(media / "d00.bin").All();
-        const HostFile arc(media / "d00.arc");
-        if (index.size() < 0x20 || memcmp(index.data(), "PAA\0", 4) != 0 || arc.Size() == 0 || arc.Size() > kExtraBase)
-        {
-            LOGW("Translation: unexpected game archive, Portuguese is off");
-            return;
-        }
-        const uint32_t count = Be32(&index[8]), records = Be32(&index[12]), offsets = Be32(&index[16]);
-        if (count > 0x10000 || uint64_t(records) + count * 16ull > index.size() || uint64_t(offsets) + count * 4ull > index.size())
-        {
-            LOGW("Translation: unexpected archive index, Portuguese is off");
-            return;
-        }
-
-        std::vector<std::string> names(count);
-        std::unordered_map<std::string, uint32_t> byName; // the last of each name: menu images come as Japanese, English
-        for (uint32_t i = 0; i < count; i++)
-        {
-            const size_t at = Be32(&index[records + i * 16]);
-            if (at >= index.size())
-                continue;
-            const char* s = reinterpret_cast<const char*>(&index[at]);
-            names[i].assign(s, strnlen(s, index.size() - at));
-            byName[names[i]] = i;
-        }
-        auto sizeOf = [&](uint32_t i) { return Be32(&index[records + i * 16 + 4]); };
-        auto offsetOf = [&](uint32_t i) { return Be32(&index[offsets + i * 4]); };
-        auto load = [&](uint32_t i) {
-            return sizeOf(i) < 64u << 20 ? ReadAt(arc.h, offsetOf(i), sizeOf(i)) : std::vector<uint8_t>{};
-        };
-        auto set = [&](uint32_t i, uint32_t offset, uint32_t size) {
-            PutBe32(&index[records + i * 16 + 4], size);
-            PutBe32(&index[offsets + i * 4], offset);
-        };
-        auto add = [&](const std::vector<uint8_t>& data) {
-            const uint32_t at = kExtraBase + uint32_t(o.extra.size());
-            o.extra.insert(o.extra.end(), data.begin(), data.end());
-            o.extra.resize(AlignUp(o.extra.size(), kSector));
-            return at;
-        };
-
         // Texts. Without them there is no Portuguese, and Swedish stays as it is.
-        const auto english = byName.find("font/common_English.txb"), swedish = byName.find("font/common_Swedish.txb");
-        if (english == byName.end() || swedish == byName.end())
+        const auto english = b.Find("font/common_English.txb"), swedish = b.Find("font/common_Swedish.txb");
+        if (!english || !swedish)
         {
             LOGW("Translation: text files not found, Portuguese is off");
-            return;
+            return false;
         }
         Texts texts;
         wchar_t other[MAX_PATH]{}; // another text file, to try a translation without building
@@ -304,21 +243,24 @@ namespace rt::translation
         else
             texts = ParseTexts(gpu::embedded::pt_br_txt);
         size_t used = 0;
-        const auto built = BuildTextFile(load(english->second), texts, &used);
+        const auto built = BuildTextFile(b.Current(*english), texts, &used);
         if (built.empty())
         {
             LOGW("Translation: unexpected text file, Portuguese is off");
-            return;
+            return false;
         }
-        set(swedish->second, add(built), uint32_t(built.size()));
+        const uint32_t builtSize = uint32_t(built.size());
+        b.Set(*swedish, b.Add(built), builtSize);
 
         // Voices, intro video and images with words: the English ones.
-        uint32_t redirected = 0, screens = 0;
-        std::vector<std::pair<uint32_t, Picture>> pictures; // entry of the Portuguese file, English picture
+        uint32_t redirected = 0, screens = 0, pictures = 0;
         std::optional<std::pair<uint32_t, uint32_t>> screen; // offset and size of the new language screen
-        for (uint32_t i = 0; i < count; i++)
+        const auto font = b.Find("font/font.bin");
+        const uint32_t fontAt = font ? b.OffsetOf(*font) : 0, fontSize = font ? b.SizeOf(*font) : 0;
+        const fs::path arcPath = b.Media() / "d00.arc";
+        for (uint32_t i = 0; i < b.Count(); i++)
         {
-            const std::string& n = names[i];
+            const std::string& n = b.Name(i);
             std::string from;
             if (n.starts_with("sound/swedish/"))
                 from = "sound/english/" + n.substr(14);
@@ -330,75 +272,63 @@ namespace rt::translation
             {
                 if (!screen)
                 {
-                    auto data = Unpack(load(i));
+                    auto data = Unpack(b.Current(i));
                     if (data.empty() || !PatchLanguageScreen(data))
                     {
                         LOGW("Translation: language screen not changed");
-                        screen.emplace(offsetOf(i), sizeOf(i));
+                        screen.emplace(b.OffsetOf(i), b.SizeOf(i));
                     }
                     else
-                        screen.emplace(add(data), uint32_t(data.size()));
+                    {
+                        const uint32_t size = uint32_t(data.size());
+                        screen.emplace(b.Add(std::move(data)), size);
+                    }
                 }
-                set(i, screen->first, screen->second);
+                b.Set(i, screen->first, screen->second);
                 screens++;
                 continue;
             }
             else
                 continue;
-            if (const auto it = byName.find(from); it != byName.end())
-            {
-                if (HasWords(from))
-                    if (const auto head = ReadAt(arc.h, offsetOf(it->second), 48);
-                        head.size() == 48 && Be32(&head[0]) == 0x0FF512EE && Be32(&head[28]) <= 64u << 20)
-                    {
-                        pictures.push_back({ i, { from, offsetOf(it->second), sizeOf(it->second), 0, Be32(&head[28]), {} } });
-                        continue;
-                    }
-                set(i, offsetOf(it->second), sizeOf(it->second));
-                redirected++;
-            }
+            const auto it = b.Find(from);
+            if (!it)
+                continue;
+            const uint32_t packedAt = b.OffsetOf(*it), packedSize = b.SizeOf(*it);
+            if (HasWords(from))
+                if (const auto head = b.ReadArchive(packedAt, 48); head.size() == 48 && Be32(&head[0]) == 0x0FF512EE && Be32(&head[28]) <= 64u << 20)
+                {
+                    // An image with words: drawn again the first time the game reads it.
+                    const uint32_t size = Be32(&head[28]);
+                    b.Set(i, b.AddLater(size, from, [from, packedAt, packedSize, fontAt, fontSize, arcPath, size] {
+                        const HostFile arc(arcPath);
+                        std::vector<uint8_t> data = Unpack(ReadAt(arc.h, packedAt, packedSize));
+                        if (data.size() != size)
+                        {
+                            LOGE("Translation: %s could not be unpacked", from.c_str());
+                            return std::vector<uint8_t>(size, 0);
+                        }
+                        static std::vector<uint8_t> s_font; // font/font.bin, unpacked when first needed (one image at a time)
+                        if (s_font.empty() && fontSize && fontSize < 64u << 20)
+                            s_font = Unpack(ReadAt(arc.h, fontAt, fontSize));
+                        const auto englishData = data;
+                        if (PatchWords(from, data, s_font))
+                            LOGI("Translation: words of %s written", from.c_str());
+                        else
+                        {
+                            LOGW("Translation: %s stays in English", from.c_str());
+                            data = englishData;
+                        }
+                        return data;
+                    }), size);
+                    pictures++;
+                    continue;
+                }
+            b.Set(i, packedAt, packedSize);
+            redirected++;
         }
-        // The images with words: only their place is decided now.
-        uint32_t next = uint32_t(o.extra.size());
-        for (auto& [entry, picture] : pictures)
-        {
-            picture.at = next;
-            set(entry, kExtraBase + next, picture.size);
-            next = uint32_t(AlignUp(size_t(next) + picture.size, kSector));
-            o.pictures.push_back(std::move(picture));
-        }
-        if (const auto font = byName.find("font/font.bin"); font != byName.end())
-        {
-            o.fontAt = offsetOf(font->second);
-            o.fontSize = sizeOf(font->second);
-        }
-
-        o.index = std::move(index);
-        o.active = true;
-        LOGI("Translation: Portuguese in the place of Swedish - %zu texts (%zu in the file), %u files from English, %u language screens, %zu images with words",
-             used, texts.size(), redirected, screens, o.pictures.size());
-    }
-
-    static void Draw(Overlay& o, Picture& p, const fs::path& arcPath)
-    {
-        const HostFile arc(arcPath);
-        p.data = Unpack(ReadAt(arc.h, p.packedAt, p.packedSize));
-        if (p.data.size() != p.size)
-        {
-            LOGE("Translation: %s could not be unpacked", p.name.c_str());
-            p.data.assign(p.size, 0);
-            return;
-        }
-        if (o.font.empty() && o.fontSize && o.fontSize < 64u << 20)
-            o.font = Unpack(ReadAt(arc.h, o.fontAt, o.fontSize));
-        const auto english = p.data;
-        if (PatchWords(p.name, p.data, o.font))
-            LOGI("Translation: words of %s written", p.name.c_str());
-        else
-        {
-            LOGW("Translation: %s stays in English", p.name.c_str());
-            p.data = english;
-        }
+        LOGI("Translation: Portuguese in the place of Swedish - %zu texts (%zu in the file), %u files from English, %u language screens, %u images with words",
+             used, texts.size(), redirected, screens, pictures);
+        return true;
     }
 
     std::vector<uint8_t> GameFile(const fs::path& media, std::string_view name)
@@ -420,9 +350,6 @@ namespace rt::translation
         return {};
     }
 
-    static Overlay s_overlay;
-    static std::once_flag s_once;
-
     static std::wstring LowerName(const fs::path& p)
     {
         std::wstring s = p.filename().native();
@@ -431,16 +358,8 @@ namespace rt::translation
         return s;
     }
 
-    Source Classify(const fs::path& hostPath)
-    {
-        const std::wstring name = LowerName(hostPath);
-        return name == L"d00.bin" ? Source::Index : name == L"d00.arc" ? Source::Archive : Source::None;
-    }
-
     fs::path Redirect(const fs::path& hostPath)
     {
-        if (!s_overlay.active) // set once, by the read of the index at boot
-            return hostPath;
         const fs::path folder = hostPath.parent_path();
         fs::path english;
         if (LowerName(hostPath) == L"intro_4_3_swe.pam")
@@ -449,44 +368,5 @@ namespace rt::translation
             english = folder.parent_path() / "english" / hostPath.filename();
         std::error_code ec;
         return !english.empty() && fs::exists(english, ec) ? english : hostPath;
-    }
-
-    bool Read(Source source, const fs::path& hostPath, uint64_t offset, void* dst, uint32_t length, uint32_t& read)
-    {
-        if (source == Source::None || (source == Source::Archive && offset < kExtraBase))
-            return false;
-        std::call_once(s_once, [&] {
-            try
-            {
-                Build(s_overlay, hostPath.parent_path());
-            }
-            catch (const std::exception& e)
-            {
-                LOGE("Translation: %s", e.what());
-                s_overlay = {};
-            }
-        });
-        if (!s_overlay.active)
-            return false;
-        if (source == Source::Archive)
-            offset -= kExtraBase;
-        const std::vector<uint8_t>* from = source == Source::Index ? &s_overlay.index : &s_overlay.extra;
-        if (source == Source::Archive && offset >= s_overlay.extra.size())
-            for (Picture& p : s_overlay.pictures)
-                if (offset >= p.at && offset - p.at < AlignUp(p.size, kSector))
-                {
-                    static std::mutex s_drawing;
-                    const std::lock_guard lock(s_drawing);
-                    if (p.data.empty())
-                        Draw(s_overlay, p, hostPath);
-                    from = &p.data;
-                    offset -= p.at;
-                    break;
-                }
-        const std::vector<uint8_t>& data = *from;
-        read = offset < data.size() ? uint32_t(std::min<uint64_t>(length, data.size() - offset)) : 0;
-        if (read)
-            memcpy(dst, data.data() + offset, read);
-        return true;
     }
 }

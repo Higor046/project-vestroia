@@ -1,5 +1,8 @@
 #include "hd_textures.h"
 #include "../common.h"
+#include "../kernel/mod_layer.h"
+
+#include "mods.h"
 
 #include <algorithm>
 #include <atomic>
@@ -89,29 +92,40 @@ namespace rt::gpu::hd
         {
             const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             ComPtr<IWICImagingFactory> wic;
-            const fs::path root = g_gameRoot.parent_path() / "hd";
+            // The active mods first, the last one (that wins) first of all: for the same picture the first match is kept.
+            // Then the "hd" folder next to the game folder.
+            std::vector<std::pair<fs::path, std::string>> roots; // folder, label for the log
+            const auto& mods = modlayer::Active();
+            for (auto m = mods.rbegin(); m != mods.rend(); ++m)
+                roots.push_back({ m->dir / "hd", "mod " + m->name + ": " });
+            roots.push_back({ g_gameRoot.parent_path() / "hd", "" });
             std::vector<Entry> entries;
             std::error_code ec;
-            if (fs::is_directory(root, ec) &&
-                SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))))
-            {
-                for (auto it = fs::recursive_directory_iterator(root, ec); it != fs::recursive_directory_iterator(); it.increment(ec))
+            if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))))
+                for (const auto& [root, label] : roots)
                 {
-                    if (ec)
-                        break;
-                    const fs::path& original = it->path();
-                    if (!it->is_regular_file(ec) || original.extension() != ".png" || original.parent_path().filename() != "original")
+                    if (!fs::is_directory(root, ec))
                         continue;
-                    Entry e;
-                    e.big = original.parent_path().parent_path() / original.filename();
-                    e.name = fs::relative(e.big, root, ec).generic_string();
-                    std::vector<uint8_t> rgba;
-                    if (!fs::exists(e.big, ec) || !ReadPng(wic.Get(), original, e.w, e.h, rgba) || e.w % 4 || e.h % 4)
-                        continue;
-                    e.blocks = Blocks(rgba.data(), e.w, e.h);
-                    entries.push_back(std::move(e));
+                    const size_t before = entries.size();
+                    for (auto it = fs::recursive_directory_iterator(root, ec); it != fs::recursive_directory_iterator(); it.increment(ec))
+                    {
+                        if (ec)
+                            break;
+                        const fs::path& original = it->path();
+                        if (!it->is_regular_file(ec) || original.extension() != ".png" || original.parent_path().filename() != "original")
+                            continue;
+                        Entry e;
+                        e.big = original.parent_path().parent_path() / original.filename();
+                        e.name = label + fs::relative(e.big, root, ec).generic_string();
+                        std::vector<uint8_t> rgba;
+                        if (!fs::exists(e.big, ec) || !ReadPng(wic.Get(), original, e.w, e.h, rgba) || e.w % 4 || e.h % 4)
+                            continue;
+                        e.blocks = Blocks(rgba.data(), e.w, e.h);
+                        entries.push_back(std::move(e));
+                    }
+                    if (entries.size() > before)
+                        LOGI("[hd] %zu pictures in %s", entries.size() - before, root.string().c_str());
                 }
-            }
             wic.Reset();
             if (SUCCEEDED(co))
                 CoUninitialize();
@@ -119,8 +133,6 @@ namespace rt::gpu::hd
                 if (std::find(s_sizes.begin(), s_sizes.end(), uint64_t(e.w) | uint64_t(e.h) << 32) == s_sizes.end())
                     s_sizes.push_back(uint64_t(e.w) | uint64_t(e.h) << 32);
             s_entries = std::move(entries);
-            if (!s_entries.empty())
-                LOGI("[hd] %zu pictures in %s", s_entries.size(), root.string().c_str());
             s_state = 2;
         }
 

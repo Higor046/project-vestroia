@@ -15,6 +15,7 @@
 #include "gamepad.h"
 #include "google_auth.h"
 #include "input_ui.h"
+#include "mods.h"
 #include "pad_glyphs.h"
 #include "rebuild.h"
 #include "relocate.h"
@@ -285,6 +286,7 @@ namespace
     constexpr const char* kIcoCloud = "\uE753";
     constexpr const char* kIcoHistory = "\uE81C";
     constexpr const char* kIcoPc = "\uE7F8";
+    constexpr const char* kIcoMods = "\uEA86"; // Puzzle
 
     ImU32 Col(const ImVec4& c, float alpha = 1.0f) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, c.w * alpha)); }
 
@@ -446,7 +448,7 @@ namespace
     }
 
     // ---- state ----
-    enum class Page { Home, Achievements, Cloud, Install, Options, Report };
+    enum class Page { Home, Achievements, Mods, Cloud, Install, Options, Report };
     Page g_page = Page::Home;
     fs::path g_root;              // game root (empty: not installed)
     enum class Version { Missing, Checking, Ok, Mismatch };
@@ -480,9 +482,32 @@ namespace
         ShellExecuteW(g_hwnd, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
 
+    // Source checkout, launcher not in build\ (update::MainLauncher): set once at start.
+    fs::path g_mainLauncher;
+
+    // Opens the launcher in build\ and closes this one.
+    void OpenMainLauncher()
+    {
+        std::wstring cmd = L"\"" + g_mainLauncher.wstring() + L"\"";
+        STARTUPINFOW si = { sizeof(si) };
+        PROCESS_INFORMATION pi = {};
+        if (!CreateProcessW(g_mainLauncher.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_mainLauncher.parent_path().c_str(), &si, &pi))
+        {
+            g_message = T("Não foi possível abrir o launcher de build\\.", "Could not open the launcher in build\\.");
+            g_messageError = true;
+            return;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        PostQuitMessage(0);
+    }
+
     void StartGame()
     {
-        fs::path exe = ExeDir() / "Bakugan.exe";
+        // Checkout: the game is always the one in build\ (rebuild::GamePresent looks there too), also for a launcher
+        // in build_launcher\, which has no Bakugan.exe next to it.
+        const fs::path repo = update::RepoRoot();
+        fs::path exe = (repo.empty() ? ExeDir() : repo / "build") / "Bakugan.exe";
         if (!rebuild::GamePresent())
         {
             // The launcher from GitHub comes alone: Bakugan.exe is compiled here from the player's own game files.
@@ -1031,6 +1056,7 @@ namespace
 
     // ---- pages ----
     void TempFolderWarning();
+    void MainLauncherCard();
     void MovedCard();
     bool CanPlay() { return (g_version == Version::Ok || g_version == Version::Mismatch) && g_gamePresent && !Building() && !FilesBusy(); }
 
@@ -1461,13 +1487,33 @@ namespace
     {
         QuestionCard();
         MovedCard();
-        UpdateBanner();
+        if (!g_mainLauncher.empty())
+            MainLauncherCard();
+        else
+            UpdateBanner();
         if (InTempFolder(ExeDir()))
             TempFolderWarning();
         bool installed = g_version == Version::Ok || g_version == Version::Mismatch;
         RebuildPanel(installed);
         StatusCard();
         ShortcutsCard();
+    }
+
+    // A launcher of the checkout outside build\ (build_launcher\ = launcher only): no game next to it, and updating from
+    // here rebuilds build\ and leaves this one old (it used to update over and over).
+    void MainLauncherCard()
+    {
+        BeginCard("mainlauncher", kRed);
+        CardTitle(kIcoWarning, T("Launcher da pasta errada", "Launcher from the wrong folder"), kRedText);
+        Paragraph(T("Este launcher não é o que as atualizações mantêm em dia: atualizar daqui recompila o de build\\ e este "
+                    "continua velho. Por isso a atualização automática fica desligada aqui. Use o launcher de build\\.",
+                    "This launcher is not the one updates keep current: updating from here rebuilds the one in build\\ and this "
+                    "one stays old, so automatic updates are off here. Use the launcher in build\\."));
+        ImGui::TextColored(kMuted, "%s", Narrow(g_mainLauncher.wstring()).c_str());
+        ImGui::Spacing();
+        if (Button(T("Abrir o launcher de build\\", "Open the launcher in build\\"), ImVec2(300 * g_dpi, 44 * g_dpi), true))
+            OpenMainLauncher();
+        EndCard();
     }
 
     // The launcher was opened straight from the browser (or from inside a zip): that folder is temporary and
@@ -2140,6 +2186,167 @@ namespace
     bool g_reportSaves = false;
     fs::path g_lastReport;
 
+    // ---- Mods (common/mods.h, docs/MODDING.md) ----
+    // The folders of mods\, which are on and in what order (settings.ini [mods] active). The game reads it when it starts.
+    void PageMods()
+    {
+        namespace vm = vestroia::mods;
+        const fs::path root = g_root.empty() ? InstallRoot() : g_root;
+        static std::vector<vm::Mod> all;
+        static uint64_t listedAt = 0;
+        static bool running = false;
+        bool reload = false;
+        if (!listedAt || GetTickCount64() - listedAt > 2000)
+        {
+            listedAt = GetTickCount64();
+            all = vm::List(root);
+            running = GameRunning();
+        }
+
+        BeginCard("modsabout");
+        CardTitle(kIcoMods, T("Mods", "Mods"));
+        Paragraph(T("Cada mod é uma pasta dentro de mods\\. Ele troca arquivos, textos ou imagens do jogo enquanto o jogo roda, "
+                    "sem mudar a sua instalação. Desligou, voltou ao original.",
+                    "Each mod is a folder inside mods\\. It replaces files, texts or pictures of the game while the game runs, "
+                    "without changing your install. Turn it off and the original is back."), kMuted);
+        ImGui::TextColored(kMuted, "%s", Narrow(vm::Folder(root).wstring()).c_str());
+        ImGui::Spacing();
+        if (Button(T("Abrir a pasta mods", "Open the mods folder"), ImVec2(230 * g_dpi, 0), true))
+            OpenFolder(vm::Folder(root));
+        ImGui::SameLine();
+        if (Button(T("Atualizar a lista", "Refresh the list"), ImVec2(200 * g_dpi, 0)))
+            reload = true;
+        EndCard();
+
+        if (running)
+        {
+            BeginCard("modsrunning", kAmber);
+            CardTitle(kIcoWarning, T("O jogo está aberto", "The game is running"), kAmber);
+            Paragraph(T("Feche o jogo para ligar, desligar ou reordenar mods: ele lê a lista só quando abre.",
+                        "Close the game to turn mods on or off or reorder them: it reads the list only when it starts."), kMuted);
+            EndCard();
+        }
+
+        if (all.empty())
+        {
+            BeginCard("modsnone");
+            CardTitle(kIcoFolder, T("Nenhum mod instalado", "No mods installed"));
+            Paragraph(T("Coloque a pasta do mod dentro de mods\\ (com o mod.ini e as pastas files\\, texts\\ ou hd\\) e clique em "
+                        "\"Atualizar a lista\". Como fazer um mod: docs\\MODDING.md.",
+                        "Put the mod's folder inside mods\\ (with its mod.ini and its files\\, texts\\ or hd\\ folders) and press "
+                        "\"Refresh the list\". How to make a mod: docs\\MODDING.md."), kMuted);
+            EndCard();
+            if (reload)
+                listedAt = 0;
+            return;
+        }
+
+        // Active ones first, in their order (the last one wins), then the others by name.
+        std::vector<std::wstring>& active = g_settings.mods;
+        bool changed = false;
+        std::vector<const vm::Mod*> rows;
+        for (const std::wstring& folder : active)
+            for (const vm::Mod& m : all)
+                if (_wcsicmp(m.folder.c_str(), folder.c_str()) == 0)
+                    rows.push_back(&m);
+        for (const vm::Mod& m : all)
+            if (std::find_if(active.begin(), active.end(), [&](const std::wstring& f) { return _wcsicmp(f.c_str(), m.folder.c_str()) == 0; }) == active.end())
+                rows.push_back(&m);
+
+        BeginCard("modslist");
+        CardTitle(kIcoMods, T("Mods instalados", "Installed mods"));
+        if (active.size() > 1)
+            Paragraph(T("Quando dois mods trocam o mesmo arquivo, vale o que está mais abaixo entre os ligados.",
+                        "When two mods replace the same file, the one lower down among those turned on wins."), kMuted);
+        ImGui::BeginDisabled(running);
+        for (size_t r = 0; r < rows.size(); r++)
+        {
+            const vm::Mod& m = *rows[r];
+            ImGui::PushID(Narrow(m.folder).c_str());
+            const auto it = std::find_if(active.begin(), active.end(), [&](const std::wstring& f) { return _wcsicmp(f.c_str(), m.folder.c_str()) == 0; });
+            bool on = it != active.end();
+            ImGui::Separator();
+            if (ImGui::Checkbox("##on", &on))
+            {
+                if (on)
+                    active.push_back(m.folder);
+                else
+                    active.erase(it);
+                changed = true;
+            }
+            ImGui::SameLine();
+            ImGui::PushFont(g_fontBold, 0.0f);
+            ImGui::TextUnformatted(m.name.c_str());
+            ImGui::PopFont();
+            if (!m.version.empty() || !m.author.empty())
+            {
+                ImGui::SameLine();
+                std::string by = m.version.empty() ? "" : "v" + m.version;
+                if (!m.author.empty())
+                    by += (by.empty() ? "" : "  ") + std::string(T("por ", "by ")) + m.author;
+                ImGui::TextColored(kMuted, "%s", by.c_str());
+            }
+            if (!changed && it != active.end() && active.size() > 1)
+            {
+                // Order among the active ones.
+                const size_t at = size_t(it - active.begin());
+                ImGui::SameLine(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - 2 * 70 * g_dpi - ImGui::GetStyle().ItemSpacing.x);
+                ImGui::BeginDisabled(at == 0);
+                if (ImGui::Button(T("Subir", "Up"), ImVec2(70 * g_dpi, 0)))
+                    std::swap(active[at], active[at - 1]), changed = true;
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                ImGui::BeginDisabled(at + 1 == active.size());
+                if (!changed && ImGui::Button(T("Descer", "Down"), ImVec2(70 * g_dpi, 0)))
+                    std::swap(active[at], active[at + 1]), changed = true;
+                ImGui::EndDisabled();
+            }
+            if (!m.description.empty())
+                Paragraph(m.description.c_str(), kMuted);
+            auto count = [](size_t n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); };
+            std::string what = count(m.files.size(), T("arquivo", "file"), T("arquivos", "files")) + ", " +
+                               count(m.texts.size(), T("arquivo de textos", "text file"), T("arquivos de textos", "text files")) + ", " +
+                               count(size_t(m.pictures), T("imagem HD", "HD picture"), T("imagens HD", "HD pictures"));
+            if (m.files.empty() && m.texts.empty() && m.pictures == 0)
+                what += T("  (pasta sem files\\, texts\\ nem hd\\?)", "  (no files\\, texts\\ or hd\\ folder?)");
+            ImGui::TextColored(kMuted, "%s", what.c_str());
+            ImGui::PopID();
+            if (changed)
+                break; // the rows point into a list that just changed order
+        }
+        ImGui::EndDisabled();
+        EndCard();
+
+        // Files that more than one active mod replaces.
+        const auto conflicts = vm::Conflicts(vm::Active(root, active));
+        if (!conflicts.empty())
+        {
+            BeginCard("modsconflicts", kAmber);
+            CardTitle(kIcoWarning, T("Mods trocando o mesmo arquivo", "Mods replacing the same file"), kAmber);
+            size_t shown = std::min<size_t>(conflicts.size(), 8);
+            for (size_t i = 0; i < shown; i++)
+            {
+                const auto& c = conflicts[i];
+                std::string line = c.file + "  -  " + T("vale: ", "wins: ") + c.mods.back();
+                ImGui::Bullet();
+                ImGui::SameLine();
+                ImGui::TextWrapped("%s", line.c_str());
+            }
+            if (conflicts.size() > shown)
+                ImGui::TextColored(kMuted, T("... e mais %d", "... and %d more"), int(conflicts.size() - shown));
+            EndCard();
+        }
+
+        if (changed)
+        {
+            SaveSettings(g_settings);
+            g_message = T("Mods salvos: valem na próxima vez que o jogo abrir.", "Mods saved: they apply the next time the game starts.");
+            g_messageError = false;
+        }
+        if (reload)
+            listedAt = 0;
+    }
+
     void PageReport()
     {
         BeginCard("report", kRed);
@@ -2225,6 +2432,7 @@ namespace
         };
         page(kIcoHome, T("Início", "Home"), Page::Home);
         page(kIcoStar, T("Conquistas", "Achievements"), Page::Achievements);
+        page(kIcoMods, T("Mods", "Mods"), Page::Mods);
         page(kIcoCloud, T("Nuvem", "Cloud"), Page::Cloud);
         page(kIcoInstall, installed ? T("Reinstalar jogo", "Reinstall game") : T("Instalar jogo", "Install game"), Page::Install);
         page(kIcoSettings, T("Opções", "Options"), Page::Options);
@@ -2391,6 +2599,9 @@ namespace
         case Page::Achievements:
             PageHeader(T("Conquistas", "Achievements"), T("Os objetivos do jogo que você já cumpriu e os que faltam.", "The goals of the game you have met and the ones still missing."));
             break;
+        case Page::Mods:
+            PageHeader(T("Mods", "Mods"), T("Liga, desliga e ordena os mods da pasta mods\\.", "Turn on, turn off and order the mods in the mods\\ folder."));
+            break;
         case Page::Cloud:
             PageHeader(T("Nuvem", "Cloud"), T("Seus saves e conquistas no seu Google Drive.", "Your saves and achievements in your Google Drive."));
             break;
@@ -2423,6 +2634,7 @@ namespace
         {
         case Page::Home: PageHome(); break;
         case Page::Achievements: PageAchievements(); break;
+        case Page::Mods: PageMods(); break;
         case Page::Cloud: PageCloud(); break;
         case Page::Install: PageInstall(); break;
         case Page::Options: PageOptions(); break;
@@ -2512,6 +2724,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     // After a self-update: wait for the old launcher, delete its .old file; never auto-install the same
     // commit twice (if the downloaded exe were not that commit, this would loop).
     g_autoUpdateSkipped = update::Startup(argc, argv);
+    g_mainLauncher = update::MainLauncher();
     // The install was taken to another disk: this old launcher opens that one.
     {
         bool direct = false;
@@ -2609,7 +2822,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             std::wstring p = argv[i + 1];
             g_openKeyboard = p == L"keyboard";
             g_openAudio = p == L"audio";
-            g_page = p == L"achievements" ? Page::Achievements : p == L"cloud" ? Page::Cloud : p == L"install" ? Page::Install : p == L"options" || p == L"keyboard" || p == L"audio" ? Page::Options : p == L"report" ? Page::Report : Page::Home;
+            g_page = p == L"achievements" ? Page::Achievements : p == L"mods" ? Page::Mods : p == L"cloud" ? Page::Cloud : p == L"install" ? Page::Install : p == L"options" || p == L"keyboard" || p == L"audio" ? Page::Options : p == L"report" ? Page::Report : Page::Home;
         }
         else if (std::wstring(argv[i]) == L"--moved-from")
             g_movedFrom = argv[i + 1], g_page = Page::Home;
@@ -2676,10 +2889,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                 }
             }
             // Automatic install: source checkout (pull + build) or package (download the new launcher).
-            bool wantAuto = g_settings.autoUpdate && u.state == update::State::Available && u.remote != g_autoUpdateSkipped &&
+            // Never from a launcher outside build\: update.ps1 rebuilds build\, so this one would stay old and update again.
+            bool wantAuto = g_settings.autoUpdate && g_mainLauncher.empty() && u.state == update::State::Available && u.remote != g_autoUpdateSkipped &&
                             (!update::RepoRoot().empty() || !u.sha256.empty()) && !Building() && !FilesBusy() && !CloudBusy();
             // The launcher updated itself: rebuild the game for that commit (after the launcher is current).
-            bool wantRebuild = g_settings.autoUpdate && !wantAuto && u.state != update::State::Available && u.state != update::State::Installing &&
+            bool wantRebuild = g_settings.autoUpdate && g_mainLauncher.empty() && !wantAuto && u.state != update::State::Available && u.state != update::State::Installing &&
                                u.state != update::State::Installed && GameOutdated() && PlanSettled() && BuildCommit() != g_rebuildSkipped &&
                                !Building() && !FilesBusy() && !CloudBusy();
             static uint64_t lastGameCheck = 0;

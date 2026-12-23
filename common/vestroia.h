@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace vestroia
 {
@@ -83,6 +84,8 @@ namespace vestroia
         int achievementLanguage = 0;  // 0 auto, 1 PT, 2 EN, 3 DE, 4 FR, 5 ES, 6 IT
         bool achievementPopup = true; // notice on screen when one is unlocked
         int subtitles = 2;            // opening and cutscenes: 0 off, 1 small, 2 medium, 3 large
+        // [mods] active (common/mods.h): folders of mods\ that are on, in priority order (the last one wins)
+        std::vector<std::wstring> mods;
     };
     fs::path SettingsPath();
     Settings LoadSettings();

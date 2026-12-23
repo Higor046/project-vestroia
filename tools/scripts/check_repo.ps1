@@ -12,7 +12,7 @@ try {
     foreach ($f in $files) {
         $reason = $null
         if ($f -match '\.(xex|iso|arc|past|pam|dmp)$') { $reason = "game/disc or dump file" }
-        elseif ($f -match '^(game|subtitles|hd|ppc|shaders_pc|userdata[^/]*|build[^/]*|dist|test_runs|logs)/') { $reason = "generated / game-derived / player data folder" }
+        elseif ($f -match '^(game|subtitles|hd|mods|ppc|shaders_pc|userdata[^/]*|build[^/]*|dist|test_runs|logs)/') { $reason = "generated / game-derived / player data folder" }
         elseif ($f -match '(^|/)image\.bin$') { $reason = "decrypted executable image" }
         elseif ($f -match 'ppc_recomp\.|ppc_func_mapping|shader_cache\.cpp|d3d_trace_gen\.cpp|stubs\.gen\.cpp') { $reason = "generated from the game" }
         elseif ($f -match '\.xdbf$|(^|/)unlocked\.tsv$') { $reason = "achievements of the game / player data" }

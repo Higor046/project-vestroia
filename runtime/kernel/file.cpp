@@ -2,7 +2,7 @@
 #include "objects.h"
 #include "thread.h"
 #include "../hooks/subtitles.h"
-#include "translation.h"
+#include "archive_overlay.h"
 #include "../memory.h"
 
 #include <algorithm>
@@ -34,7 +34,7 @@ namespace rt
         std::string guestPath;
         bool isDirectory = false;
         uint64_t position = 0;
-        translation::Source translated = translation::Source::None;
+        archive::Source translated = archive::Source::None;
         // directory enumeration
         std::vector<fs::directory_entry> entries;
         size_t enumIndex = 0;
@@ -159,12 +159,12 @@ namespace rt
         LOGI("Symlink %s -> %s", from.c_str(), to.c_str());
     }
 
-    // Reads into guest memory. The Portuguese translation answers some reads of the game archive itself.
+    // Reads into guest memory. The translation and the mods answer some reads of the game archive itself.
     static BOOL ReadHost(FileObject& f, uint64_t offset, uint32_t buffer, uint32_t length, DWORD& read)
     {
         uint32_t replaced = 0;
-        if (f.translated != translation::Source::None
-            && translation::Read(f.translated, f.hostPath, offset, HostWritePointer(buffer), length, replaced))
+        if (f.translated != archive::Source::None
+            && archive::Read(f.translated, f.hostPath, offset, HostWritePointer(buffer), length, replaced))
         {
             read = replaced;
             return TRUE;
@@ -254,7 +254,7 @@ namespace rt
             SetIosb(iosb, STATUS_OBJECT_PATH_NOT_FOUND, 0);
             return STATUS_OBJECT_PATH_NOT_FOUND;
         }
-        p = translation::Redirect(p);
+        p = archive::Redirect(p); // translation and mods (archive_overlay.h)
         voices::FileOpened(p);
 
         HostInfo info = QueryHost(p);
@@ -286,7 +286,7 @@ namespace rt
         auto f = std::make_shared<FileObject>();
         f->hostPath = p;
         f->guestPath = guest;
-        f->translated = translation::Classify(p);
+        f->translated = archive::Classify(p);
         f->header = AllocSystem(0x20);
         InitDispatcherHeader(f->header, kNotificationEvent, 1);
 

@@ -36,6 +36,10 @@ namespace vestroia::update
     std::vector<std::string> SplitLines(const std::string& s);
     // Source checkout this launcher was built in, empty for a package.
     std::filesystem::path RepoRoot();
+    // Source checkout, this launcher in another build folder than <repo>\build\ (build_launcher\ = launcher only, no
+    // Bakugan.exe): the launcher in build\, the one update.ps1 and build.cmd keep current. Empty otherwise. Updating from
+    // here would rebuild build\ and leave this one old, so the launcher sends the player there instead.
+    std::filesystem::path MainLauncher();
     // Starts a check on a background thread (no-op while one is running).
     void CheckAsync();
     Status Get();

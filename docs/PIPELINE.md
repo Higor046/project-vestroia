@@ -712,6 +712,43 @@ arquivo da língua, não há legenda, e a opção nem aparece.
   O Whisper marca o início até 0,4 s antes, solta a última palavra esticada cedo demais e às vezes **pula frases inteiras no fim
   do arquivo**. Sempre conferir pelos dois lados: todo som sem legenda, e cada legenda contra o que se ouve na janela dela.
 
+## Launcher fora de build\ e o loop de atualização (2026-12-23)
+- Bug: o launcher de `build_launcher\` (só o launcher, `-DVESTROIA_LAUNCHER_ONLY=ON`) se achava desatualizado e
+  rodava o `update.ps1`. O `build.cmd` compila `build\`, e o script reabria o launcher de `build_launcher\`, ainda
+  velho. Com isso ele recompilava para sempre. Além disso, o "Jogar" procurava `Bakugan.exe` ao lado do launcher,
+  mas o status olhava em `build\`: dizia "pronto para jogar" e não abria nada.
+- Correções:
+  - `update.ps1` reabre `build\ProjectVestroia.exe` depois de compilar;
+  - `update::MainLauncher()`: num checkout, o launcher fora de `build\` mostra o cartão "Launcher da pasta errada",
+    com o botão "Abrir o launcher de build\", e não se atualiza nem recompila sozinho;
+  - no checkout, o "Jogar" abre `<repo>\build\Bakugan.exe`.
+- Teste: `VESTROIA_UPDATE_TEST_COMMIT=b516373` + `build_launcher\ProjectVestroia.exe` → o cartão aparece e, em 30 s,
+  nenhum `update.ps1` é iniciado.
+
+## Mods (2026-12-23)
+- O jeito de usar e o formato estão em [MODDING.md](MODDING.md), e o plano inteiro em [PLANO_MODS.md](PLANO_MODS.md).
+  Esta entrega cobre a fase 0.1, a fase 1 e o núcleo da fase 4.
+- `runtime/kernel/archive_overlay.{h,cpp}`: a camada sobre `d00.bin`/`d00.arc` saiu de `translation.cpp` e virou
+  etapas em ordem:
+  1. a tradução (`translation::Apply`, o mesmo resultado de antes: 1815 textos, 22 arquivos do inglês, 8 telas de
+     idioma, 17 imagens com palavras);
+  2. os mods (`mod_layer.cpp`).
+
+  Os dados feitos na 1ª leitura (`AddLater`) generalizam as antigas `Picture`.
+- `common/mods.{h,cpp}`: pasta `mods\`, `mod.ini`, conflitos e `settings.ini` `[mods] active`. A página "Mods" do
+  launcher usa esse código.
+- `Bakugan.exe --archive-extract <media> <saída> <lista>` e `tools/modkit/arc.py list|info|extract`.
+- Índice do arquivo: é uma **árvore binária de busca** (raiz em +0x14, filhos nos campos 3 e 4 do registro) e tem
+  **220 nomes repetidos**. A busca chega na 1ª ou na última cópia conforme o nome, então os mods trocam todas as
+  cópias. Detalhes em MODDING.md, "Formato do arquivo".
+- Testado com mods locais em `mods\` (fora do git), pela rota `menu`:
+  - `files\spani\main\main_swe.dat` com o menu francês e com o alemão ao mesmo tempo: o conflito saiu no log e o
+    alemão (o último) ganhou;
+  - `texts\pt-BR.txt` (common.26) mudou o texto do menu;
+  - `files\movie\client_4_3.pam` (arquivo solto): o 1º logo virou o da Nelvana;
+  - `hd\` com uma carta: o mod foi lido antes do pacote `hd\`. Nenhuma carta aparece na rota `menu`, então a imagem
+    em si não foi vista na tela.
+
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
 
@@ -869,7 +906,7 @@ Só começar depois que o jogo estiver estável e jogável do início ao fim. Or
         que é enviado pela rede, testar versus local com dois saves com personagens diferentes.
 11. **Pular vídeos de abertura / tela de idioma** — opção no menu (item 5); hook no player de vídeos
     (`runtime/hooks/movie_player.cpp`) encerrando o vídeo na hora e idioma salvo em `userdata\`.
-12. **Sistema de mods** — pasta `mods\<nome>\` que sobrepõe arquivos de `game\` na camada de arquivos
+12. **Sistema de mods** — *núcleo feito em 2026-12-23 (ver "Mods" e docs/MODDING.md); o resto em docs/PLANO_MODS.md.* — pasta `mods\<nome>\` que sobrepõe arquivos de `game\` na camada de arquivos
     (`runtime/kernel/` → `game:`), com ordem de prioridade; pacotes de textura HD carregados por hash
     no upload de textura do renderizador nativo; hooks de código C++ substituindo `sub_XXXXXXXX`.
 13. **Save states** — snapshot do bloco fixo de 4 GB do guest + estado das threads/objetos do kernel e da

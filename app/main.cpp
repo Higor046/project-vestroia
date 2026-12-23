@@ -4,6 +4,7 @@
 #include "../runtime/memory.h"
 #include "../runtime/kernel/game_achievements.h"
 #include "../runtime/kernel/thread.h"
+#include "../runtime/kernel/translation.h"
 #include "../runtime/xenia_glue/xe_glue.h"
 #include "../runtime/gpu/gpu.h"
 #include "first_run.h"
@@ -15,6 +16,7 @@
 #include <csignal>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -169,6 +171,7 @@ int main(int argc, char** argv)
     const char* logPath = defaultLog.c_str();
     int dumpAfter = 0;
     fs::path extractIso, extractTo;
+    fs::path archiveMedia, archiveOut, archiveList; // --archive-extract (tools/modkit/arc.py)
     // GUI-subsystem build: no console of our own. Output goes to the terminal we were started from,
     // or to a new console with --console; the log file (logs\) always has everything.
     bool wantConsole = false;
@@ -190,12 +193,41 @@ int main(int argc, char** argv)
         else if (a == "--log" && i + 1 < argc) logPath = argv[++i];
         else if (a == "--dump-after" && i + 1 < argc) dumpAfter = atoi(argv[++i]);
         else if (a == "--extract-iso" && i + 2 < argc) { extractIso = argv[++i]; extractTo = argv[++i]; }
+        else if (a == "--archive-extract" && i + 3 < argc) { archiveMedia = argv[++i]; archiveOut = argv[++i]; archiveList = argv[++i]; }
         else
         {
             printf("usage: bakugan [--game <extracted game dir>] [--user <data dir>] [--trace] [--log file]\n"
-                   "               [--extract-iso <iso> <dir>]\n");
+                   "               [--extract-iso <iso> <dir>]\n"
+                   "               [--archive-extract <game\\media> <out dir> <list file: one archive name per line>]\n");
             return 1;
         }
+    }
+    // Files of the game's archive, unpacked, for mods (tools/modkit/arc.py). Nothing else runs, no log.
+    if (!archiveMedia.empty())
+    {
+        std::ifstream list(archiveList);
+        int done = 0, failed = 0;
+        for (std::string name; std::getline(list, name);)
+        {
+            if (!name.empty() && name.back() == '\r')
+                name.pop_back();
+            if (name.empty())
+                continue;
+            const auto data = rt::translation::GameFile(archiveMedia, name);
+            const fs::path out = archiveOut / fs::path(vestroia::Widen(name));
+            std::error_code ec;
+            fs::create_directories(out.parent_path(), ec);
+            std::ofstream f(out, std::ios::binary);
+            if (data.empty() || !f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size())))
+            {
+                printf("failed: %s\n", name.c_str());
+                failed++;
+                continue;
+            }
+            done++;
+        }
+        printf("%d extracted, %d failed\n", done, failed);
+        return failed ? 1 : 0;
     }
 
     LogOpen(logPath);

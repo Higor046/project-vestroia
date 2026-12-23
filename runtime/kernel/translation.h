@@ -12,17 +12,15 @@
 #include <unordered_map>
 #include <vector>
 
+namespace rt::archive { class Builder; }
+
 namespace rt::translation
 {
-    enum class Source : uint8_t { None, Index, Archive };
-
-    // For a host file being opened: whether reads of it have to go through Read().
-    Source Classify(const std::filesystem::path& hostPath);
+    // The translation's stage of the layer over the game's archive (archive_overlay.h): the Swedish entries become the
+    // Portuguese texts, the English voices, video and menu images. False if the archive is not as expected (no Portuguese).
+    bool Apply(archive::Builder& builder);
     // Loose files: the English version of a Swedish voice or video (other paths come back unchanged).
     std::filesystem::path Redirect(const std::filesystem::path& hostPath);
-    // Answers a read that the translation replaces. False: read the real file.
-    bool Read(Source source, const std::filesystem::path& hostPath, uint64_t offset, void* dst, uint32_t length,
-              uint32_t& read);
 
     // --- pieces (no game state) ---
     // "<section>.<index><tab><text>" lines; '#' starts a comment; \n = line break, \\ = backslash,

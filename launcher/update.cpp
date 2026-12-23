@@ -326,6 +326,18 @@ namespace vestroia::update
         return {};
     }
 
+    fs::path MainLauncher()
+    {
+        fs::path repo = RepoRoot();
+        if (repo.empty())
+            return {};
+        fs::path main = repo / "build" / "ProjectVestroia.exe";
+        std::error_code ec;
+        if (!fs::exists(main, ec) || fs::equivalent(main, SelfPath(), ec))
+            return {};
+        return main;
+    }
+
     void InstallAsync()
     {
         std::string sha;

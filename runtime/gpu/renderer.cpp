@@ -22,6 +22,7 @@
 #include "../common.h"
 
 #include <algorithm>
+#include <bit>
 #include <atomic>
 #include <cmath>
 #include <filesystem>
@@ -3677,6 +3678,9 @@ float4 main(float4 p : SV_Position) : SV_Target
         // same step as last time (camera, characters walking). A value that jumps between pictures - the mouth picked
         // from a sheet of mouths while talking, a sprite frame - would show half-way between two of them.
         std::vector<float> s_prevDelta;
+        std::vector<uint64_t> s_prevMoved;                  // per draw of the previous frame: 256 bits, register moved (s_prevDelta valid)
+        std::vector<float> s_deltaSpare;                    // buffers swapped with s_prevDelta / s_prevMoved each frame
+        std::vector<uint64_t> s_movedSpare;
         // A value on a sheet's grid (a multiple of 1/32) that moves to another one by a whole cell or more: the picture
         // was swapped (the mouth's place on the sheet of mouths goes 0.5, 0.25, 0 while talking: steps, not motion).
         bool OnGrid(float v) { return std::fabs(v) <= 4 && std::fabs(v * 32 - std::round(v * 32)) < 2e-3f; }
@@ -3734,7 +3738,14 @@ float4 main(float4 p : SV_Position) : SV_Target
                                     // that moved in blended-candidate draws and why each one was left at the new value.
                                     uint64_t unmatched = 0, altMatchable = 0, jumpDraws = 0, stillDraws = 0;
                                     uint64_t cutNoPrev = 0, cutFewMatched = 0, cutJumps = 0;
-                                    uint64_t regsMoved = 0, regsBlended = 0, rejNoHistory = 0, rejStart = 0, rejReverse = 0, rejRate = 0, rejSwapped = 0; };
+                                    uint64_t regsMoved = 0, regsBlended = 0, rejNoHistory = 0, rejStart = 0, rejReverse = 0, rejRate = 0, rejSwapped = 0;
+                                    // Phase 2 questions: draws with some registers blended and others left at the new value
+                                    // (a matrix could come out crooked), and how much a blended row that keeps its length
+                                    // (rotation) shrinks half-way (linear blend instead of a rotation).
+                                    uint64_t partialDraws = 0, partialRegs = 0, rotRows = 0, rotShrink1 = 0, rotShrink3 = 0, bigTurnDraws = 0;
+                                    double rotShrinkMax = 0;
+                                    double allocMs = 0, matchMs = 0, mixMs = 0; // parts of blendMs (interpolated frames)
+                                    };
         ComPtr<ID3D12GraphicsCommandList> s_resolveReal, s_resolveReplay; // static lists: resolve the timestamps
         ComPtr<ID3D12CommandAllocator> s_resolveAllocator;
         uint64_t s_timestampFreq = 0;
@@ -3844,6 +3855,7 @@ float4 main(float4 p : SV_Position) : SV_Target
                 s_prevKeys.clear();
                 s_prevAltKeys.clear();
                 s_prevDelta.clear();
+                s_prevMoved.clear();
                 return false;
             }
             if (!s_restoreList)
@@ -3906,7 +3918,9 @@ float4 main(float4 p : SV_Position) : SV_Target
             LARGE_INTEGER tb;
             QueryPerformanceCounter(&tb);
 
-            // Match the draws with the previous frame and blend their vertex constants.
+            // Match the draws with the previous frame and blend their vertex constants. Only the registers that
+            // changed are looked at (a bit per register: about a third of a character's in battle), and the buffers
+            // are kept from frame to frame: ~400 draws a frame in battle.
             size_t n = s_drawConstants.size();
             std::vector<uint64_t> keys(n), altKeys(n);
             std::vector<float> real;
@@ -3924,7 +3938,13 @@ float4 main(float4 p : SV_Position) : SV_Target
                 prevByKey[s_prevKeys[j]].push_back(j);
             std::unordered_map<uint64_t, uint32_t> used;
             std::vector<int32_t> blend(n, -1);
-            std::vector<float> delta(n * 1024, 0.0f);
+            std::vector<float>& delta = s_deltaSpare; // valid only for the registers in `moved`
+            delta.resize(n * 1024);
+            std::vector<uint64_t>& moved = s_movedSpare; // 256 bits per draw: the register changed since the pair
+            moved.assign(n * 4, 0);
+            const bool history = s_prevMoved.size() == s_prevKeys.size() * 4 && s_prevDelta.size() >= s_prevKeys.size() * 1024;
+            auto prevMoved = [&](uint32_t j, uint32_t reg) { return history && (s_prevMoved[size_t(j) * 4 + (reg >> 6)] >> (reg & 63) & 1); };
+            const double allocMs = since(tb);
             size_t matched = 0, jumps = 0, still = 0;
             std::vector<uint8_t> prevPaired(s_prevKeys.size(), 0);
             std::vector<uint32_t> unpaired;
@@ -3947,37 +3967,47 @@ float4 main(float4 p : SV_Position) : SV_Target
                 matched++;
                 const float* a = &s_prevConsts[size_t(j) * 1024];
                 const float* b = &real[i * 1024];
-                // How each constant of this draw moved the frame before (none if the pair had no pair itself).
-                const float* history = size_t(j + 1) * 1024 <= s_prevDelta.size() ? &s_prevDelta[size_t(j) * 1024] : nullptr;
-                bool jump = false, changed = false;
-                for (uint32_t reg = 0; reg < 256 && !jump; reg++)
+                if (memcmp(a, b, 4096) == 0) // nothing moved (most draws of menus and interface): no work
                 {
+                    still++;
+                    continue;
+                }
+                bool jump = false, changed = false;
+                float* d = &delta[i * 1024];
+                uint64_t* mask = &moved[i * 4];
+                for (uint32_t reg = 0; reg < 256; reg++)
+                {
+                    const float* x = a + reg * 4;
+                    const float* y = b + reg * 4;
+                    if (x[0] == y[0] && x[1] == y[1] && x[2] == y[2] && x[3] == y[3])
+                        continue;
                     float m = 0;
+                    bool finite = true;
                     for (uint32_t c = 0; c < 4; c++)
                     {
-                        float x = a[reg * 4 + c], y = b[reg * 4 + c];
-                        if (std::isfinite(x) && std::isfinite(y))
-                            m = std::max(m, std::max(std::fabs(x), std::fabs(y)));
+                        finite &= std::isfinite(x[c]) && std::isfinite(y[c]);
+                        m = std::max(m, std::max(std::fabs(x[c]), std::fabs(y[c])));
                     }
+                    if (!finite)
+                        continue; // never blended
+                    mask[reg >> 6] |= 1ull << (reg & 63);
+                    changed = true;
+                    const float* h = prevMoved(j, reg) ? &s_prevDelta[size_t(j) * 1024 + reg * 4] : nullptr;
                     for (uint32_t c = 0; c < 4; c++)
                     {
-                        uint32_t k = reg * 4 + c;
-                        float x = a[k], y = b[k];
-                        if (!std::isfinite(x) || !std::isfinite(y) || x == y)
-                            continue;
-                        changed = true;
+                        float step = y[c] - x[c];
+                        d[reg * 4 + c] = step;
                         // A value that changes by most of its register's size is a discontinuity - unless it moves
                         // the same way as the frame before: a fast camera or a position passing near zero
                         // (-4.1 -> 0.08 with the rest of the matrix the same) is motion, not a cut.
-                        if (m > 1e-6f && std::fabs(y - x) > 0.75f * m && !(history && history[k] != 0 && Steady(y - x, history[k])))
+                        if (!jump && step != 0 && m > 1e-6f && std::fabs(step) > 0.75f * m && !(h && h[c] != 0 && Steady(step, h[c])))
+                        {
                             jump = true;
+                            if (s_ipTrace)
+                                s_traceJump.Add(reg, a, b);
+                        }
                     }
-                    if (jump && s_ipTrace)
-                        s_traceJump.Add(reg, a, b);
                 }
-                for (uint32_t k = 0; k < 1024; k++)
-                    if (std::isfinite(a[k]) && std::isfinite(b[k]))
-                        delta[i * 1024 + k] = b[k] - a[k];
                 if (jump)
                     jumps++;
                 else if (changed)
@@ -4005,11 +4035,24 @@ float4 main(float4 p : SV_Position) : SV_Target
             // light turning) only stay at their new value. Still draws (interface, menus) do not count.
             size_t moving = matched - still; // the jumping draws included
             bool cut = s_prevKeys.empty() || matched * 2 < n || jumps * 2 > moving;
+            s_ipStats.matchMs += since(tb) - allocMs;
+            s_ipStats.allocMs += allocMs;
+            LARGE_INTEGER tm;
+            QueryPerformanceCounter(&tm);
             s_ipStats.draws += n;
             s_ipStats.matched += matched;
             s_ipStats.unmatched += n - matched;
             s_ipStats.jumpDraws += jumps;
             s_ipStats.stillDraws += still;
+            auto keep = [&] {
+                s_prevKeys.swap(keys);
+                s_prevAltKeys.swap(altKeys);
+                s_prevConsts.swap(real);
+                s_prevDelta.swap(s_deltaSpare);
+                s_prevMoved.swap(s_movedSpare);
+                real.clear();
+                s_frameVs.swap(real); // reuse the old buffer's memory for the next frame
+            };
             if (cut)
             {
                 s_ipStats.cuts++;
@@ -4019,88 +4062,161 @@ float4 main(float4 p : SV_Position) : SV_Target
                     s_ipStats.cutFewMatched++;
                 else
                     s_ipStats.cutJumps++;
-                s_prevKeys.swap(keys);
-                s_prevAltKeys.swap(altKeys);
-                s_prevConsts.swap(real);
-                s_prevDelta.swap(delta);
+                keep();
                 return false;
             }
             size_t blended = 0;
+            InterpolationStats st; // counted here, added to s_ipStats after the loop (kept in registers)
             const uint32_t replays = s_list.replays; // in-between frames recorded: k-th at (k + 1) / (replays + 1)
-            float mixed[1024];
             bool blendReg[256];
+            float rotLen[256][2]; // blended rotation rows: squared length before and after (0 = not a rotation)
+            static const float zeros[4] = {};
             for (size_t i = 0; i < n; i++)
             {
                 if (blend[i] < 0)
                     continue;
-                const float* a = &s_prevConsts[size_t(blend[i]) * 1024];
+                const uint32_t j = uint32_t(blend[i]);
+                const float* a = &s_prevConsts[size_t(j) * 1024];
                 const float* b = &real[i * 1024];
-                memset(blendReg, 0, sizeof(blendReg));
-                const float* now = &delta[i * 1024];
-                const float* before = size_t(blend[i] + 1) * 1024 <= s_prevDelta.size() ? &s_prevDelta[size_t(blend[i]) * 1024] : nullptr;
+                const uint64_t* mask = &moved[i * 4];
+                uint32_t regs[256], count = 0;
+                for (uint32_t w = 0; w < 4; w++)
+                    for (uint64_t bits = mask[w]; bits; bits &= bits - 1)
+                        regs[count++] = w * 64 + uint32_t(std::countr_zero(bits));
+                uint32_t rejectedHere = 0; // registers of this draw left at the new value (not a sheet swap)
+                bool bigTurn = false;      // a row turned more than 90 degrees: which way is unknown
                 bool any = false;
-                for (uint32_t reg = 0; reg < 256; reg++)
+                for (uint32_t q = 0; q < count; q++)
                 {
-                    bool moved = false;
-                    for (uint32_t k = reg * 4; k < reg * 4 + 4; k++)
-                        moved |= now[k] != 0;
-                    if (!moved) // still: the new value (the same)
-                        continue;
-                    s_ipStats.regsMoved++;
+                    const uint32_t reg = regs[q];
+                    blendReg[reg] = false;
+                    rotLen[reg][0] = 0;
+                    st.regsMoved++;
+                    const float* x = a + reg * 4;
+                    const float* y = b + reg * 4;
+                    const float* now = &delta[i * 1024 + reg * 4];
+                    // How the register moved the frame before (0 = it was still; none at all on the first frame).
+                    const float* before = prevMoved(j, reg) ? &s_prevDelta[size_t(j) * 1024 + reg * 4] : (history ? zeros : nullptr);
+                    // A row whose xyz turned but kept its length is a rotation (of the object or the camera, with or
+                    // without a scale; a sprite or mouth picked from a sheet does not do that): always blended - a
+                    // turning bone or wheel would otherwise leave its matrix half old, half new - and its length kept
+                    // (a straight blend makes a fast turn shrink: up to 90% seen when a Bakugan rolls).
+                    // Squared lengths (same length within 0.2% = within 0.4% squared).
+                    float sa = x[0] * x[0] + x[1] * x[1] + x[2] * x[2], sb = y[0] * y[0] + y[1] * y[1] + y[2] * y[2];
+                    float turned = std::max({ std::fabs(now[0]), std::fabs(now[1]), std::fabs(now[2]) });
+                    bool rotation = sa > 1e-6f && std::fabs(sa - sb) < 0.004f * sa && turned * turned > 1e-8f * sa;
+                    if (rotation)
+                    {
+                        st.rotRows++;
+                        if (x[0] * y[0] + x[1] * y[1] + x[2] * y[2] < 0)
+                            bigTurn = true;
+                        if (s_ipTrace) // diagnostics: how much a straight blend would shrink the row half-way
+                        {
+                            float mx = (x[0] + y[0]) * 0.5f, my = (x[1] + y[1]) * 0.5f, mz = (x[2] + y[2]) * 0.5f;
+                            double shrink = 1.0 - std::sqrt((mx * mx + my * my + mz * mz) / (0.5 * (sa + sb)));
+                            st.rotShrink1 += shrink > 0.01;
+                            st.rotShrink3 += shrink > 0.03;
+                            st.rotShrinkMax = std::max(st.rotShrinkMax, shrink);
+                        }
+                    }
                     // Steady per component; the first reason a register is not blended is counted. A component
                     // whose step is negligible next to the register's size (under 1%: the tiny drift of a bone's
                     // rotation next to its translation) does not decide.
                     float size = 0;
-                    for (uint32_t k = reg * 4; k < reg * 4 + 4; k++)
-                        if (std::isfinite(a[k]) && std::isfinite(b[k]))
-                            size = std::max(size, std::max(std::fabs(a[k]), std::fabs(b[k])));
-                    uint64_t* reject = before ? nullptr : &s_ipStats.rejNoHistory;
-                    for (uint32_t k = reg * 4; k < reg * 4 + 4 && !reject; k++)
+                    for (uint32_t c = 0; c < 4; c++)
+                        size = std::max(size, std::max(std::fabs(x[c]), std::fabs(y[c])));
+                    uint64_t* reject = before || rotation ? nullptr : &st.rejNoHistory;
+                    for (uint32_t c = 0; c < 4 && !reject; c++)
                     {
-                        if (Swapped(a[k], b[k]))
-                            reject = &s_ipStats.rejSwapped;
-                        else if (std::fabs(now[k]) < 0.01f * size)
+                        if (Swapped(x[c], y[c]))
+                            reject = &st.rejSwapped;
+                        else if (rotation || std::fabs(now[c]) < 0.01f * size)
                             continue;
-                        else if (!Steady(now[k], before[k]))
-                            reject = before[k] == 0 ? &s_ipStats.rejStart
-                                     : (now[k] > 0) != (before[k] > 0) ? &s_ipStats.rejReverse : &s_ipStats.rejRate;
+                        else if (!Steady(now[c], before[c]))
+                            reject = before[c] == 0 ? &st.rejStart
+                                     : (now[c] > 0) != (before[c] > 0) ? &st.rejReverse : &st.rejRate;
                     }
                     if (reject) // jumping (or starting, turning, speeding up): the new value
                     {
-                        if (s_ipTrace && reject == &s_ipStats.rejReverse)
+                        if (reject != &st.rejSwapped && reject != &st.rejNoHistory)
+                            rejectedHere++;
+                        if (s_ipTrace && reject == &st.rejReverse)
                             s_traceReverse.Add(reg, a, b);
-                        else if (s_ipTrace && reject == &s_ipStats.rejRate)
+                        else if (s_ipTrace && reject == &st.rejRate)
                             s_traceRate.Add(reg, a, b);
                         (*reject)++;
                         continue;
                     }
-                    s_ipStats.regsBlended++;
+                    st.regsBlended++;
                     blendReg[reg] = true;
+                    if (rotation)
+                    {
+                        rotLen[reg][0] = sa;
+                        rotLen[reg][1] = sb;
+                    }
                     any = true;
                 }
-                // Over the copy each in-between list reads (it holds the real values; write-combined memory:
-                // built here, written in one sequential copy).
+                if (bigTurn) // the whole draw at its new place
+                {
+                    st.bigTurnDraws++;
+                    any = false;
+                }
+                if (any && rejectedHere)
+                {
+                    st.partialDraws++;
+                    st.partialRegs += rejectedHere;
+                }
+                // Into the copy each in-between list reads: it holds the real values, so only the blended registers
+                // are written (16 bytes each, in register order: write-combined memory).
                 for (uint32_t r = 0; any && r < replays; r++)
                 {
+                    float* out = s_drawConstants[i].replay[r];
+                    if (!out)
+                        continue;
                     const float t = float(r + 1) / float(replays + 1);
-                    memcpy(mixed, b, sizeof(mixed));
-                    for (uint32_t reg = 0; reg < 256; reg++)
-                        if (blendReg[reg])
-                            for (uint32_t k = reg * 4; k < reg * 4 + 4; k++)
-                                if (std::isfinite(a[k]) && std::isfinite(b[k]))
-                                    mixed[k] = a[k] + (b[k] - a[k]) * t;
-                    if (s_drawConstants[i].replay[r])
-                        memcpy(s_drawConstants[i].replay[r], mixed, sizeof(mixed));
+                    for (uint32_t q = 0; q < count; q++)
+                    {
+                        const uint32_t reg = regs[q];
+                        if (!blendReg[reg])
+                            continue;
+                        float m[4];
+                        const float* x = a + reg * 4;
+                        const float* step = &delta[i * 1024 + reg * 4];
+                        for (uint32_t c = 0; c < 4; c++)
+                            m[c] = x[c] + step[c] * t;
+                        if (rotLen[reg][0] > 0)
+                        {
+                            // Back to the length it has at t (exactly the spherical blend at t = 0.5).
+                            float lm = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+                            float want = rotLen[reg][0] + (rotLen[reg][1] - rotLen[reg][0]) * t;
+                            if (lm > 1e-12f)
+                            {
+                                float k = std::sqrt(want / lm);
+                                m[0] *= k, m[1] *= k, m[2] *= k;
+                            }
+                        }
+                        memcpy(out + reg * 4, m, 16);
+                    }
                 }
                 blended += any;
             }
             s_ipStats.blended += blended;
-            s_prevKeys.swap(keys);
-            s_prevAltKeys.swap(altKeys);
-            s_prevConsts.swap(real);
-            s_prevDelta.swap(delta);
-            real.clear();
-            s_frameVs.swap(real); // reuse the old buffer's memory for the next frame
+            s_ipStats.bigTurnDraws += st.bigTurnDraws;
+            s_ipStats.partialDraws += st.partialDraws;
+            s_ipStats.partialRegs += st.partialRegs;
+            s_ipStats.regsBlended += st.regsBlended;
+            s_ipStats.regsMoved += st.regsMoved;
+            s_ipStats.rejNoHistory += st.rejNoHistory;
+            s_ipStats.rejRate += st.rejRate;
+            s_ipStats.rejReverse += st.rejReverse;
+            s_ipStats.rejStart += st.rejStart;
+            s_ipStats.rejSwapped += st.rejSwapped;
+            s_ipStats.rotRows += st.rotRows;
+            s_ipStats.rotShrink1 += st.rotShrink1;
+            s_ipStats.rotShrink3 += st.rotShrink3;
+            s_ipStats.rotShrinkMax = std::max(s_ipStats.rotShrinkMax, st.rotShrinkMax);
+            s_ipStats.mixMs += since(tm);
+            keep();
 
             s_ipStats.blendMs += since(tb);
             // Second execution: every resource back to its state at the start of the frame, then the same lists.
@@ -4375,6 +4491,14 @@ float4 main(float4 p : SV_Position) : SV_Target
                      (unsigned long long)s.cutNoPrev, (unsigned long long)s.cutFewMatched, (unsigned long long)s.cutJumps,
                      (unsigned long long)s.regsMoved, pct(s.regsBlended, s.regsMoved), pct(s.rejStart, s.regsMoved), pct(s.rejReverse, s.regsMoved),
                      pct(s.rejRate, s.regsMoved), pct(s.rejSwapped, s.regsMoved), pct(s.rejNoHistory, s.regsMoved));
+                LOGI("[gpu] 60 fps rows and matrices: blended draws %llu, with some registers left new %llu (%llu registers); "
+                     "rotation rows %llu (with BAKUGAN_FPS60_TRACE, how much a straight blend would shrink: > 1%% %llu, > 3%% %llu, up to %.2f%%; length kept); draws with a row turned over 90 degrees %llu",
+                     (unsigned long long)s.blended, (unsigned long long)s.partialDraws, (unsigned long long)s.partialRegs,
+                     (unsigned long long)s.rotRows, (unsigned long long)s.rotShrink1, (unsigned long long)s.rotShrink3, 100.0 * s.rotShrinkMax,
+                     (unsigned long long)s.bigTurnDraws);
+                LOGI("[gpu] 60 fps blend cost per interpolated frame: buffers %.2f ms, match %.2f ms, mix %.2f ms",
+                     s.allocMs / std::max<double>(double(s.interpolated + s.cuts), 1), s.matchMs / std::max<double>(double(s.interpolated + s.cuts), 1),
+                     s.mixMs / std::max<double>(double(s.interpolated), 1));
                 if (s_ipTrace)
                 {
                     s_traceJump.Log("jump");

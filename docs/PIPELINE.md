@@ -1150,6 +1150,27 @@ depende do tempo do quadro real.
 - **Pendente:** mistura sobe a 2–4 ms em cenas com ~300 draws (percorre os 256 registros de cada draw) → Fase 2
   (só os registros usados pelo shader, SIMD).
 
+#### Fase 2 feita (2026-12-23): rotações, matrizes inteiras e custo da mistura
+- **Medido antes** (`test_runs\battle_r1_fase2_medir_*`, partida real com lançamentos, 100%, forçado): 20–55% dos
+  draws misturados tinham alguns registros deixados no valor novo (~10 por draw: linhas de ossos que mudaram de
+  direção) → matriz torta no intermediário; linhas que giram encolhiam com a média linear — em geral ~1%, mas em
+  trechos do lançamento / Bakugan rolando até 25–91%.
+- **Linha de rotação** = xyz mudou mas o comprimento ficou (±0,2%): rotação do objeto ou da câmera (a linha de
+  P·V·W mantém o comprimento quando W ou V giram); sprite/boca de folha não faz isso. Ela é **sempre misturada**
+  (só a troca de folha, `Swapped`, ainda vale) e volta ao **comprimento** interpolado depois da média (na metade
+  é exatamente a interpolação esférica da linha). Linha que girou **mais de 90°** num quadro (produto escalar
+  negativo): o draw inteiro fica no valor novo (não dá para saber o sentido). Resultado
+  (`…_fase2_rot_*`): registros misturados 99–100%, draws com matriz parcial 3–23% (antes 20–55%).
+- **Custo:** bits por draw com os registros que mudaram (só eles são vistos na comparação e na mistura), buffers
+  mantidos entre quadros (`s_prevMoved`, `s_deltaSpare`), comprimentos ao quadrado, escrita direta só dos
+  registros misturados na cópia de cada lista, contadores locais. Partida com ~400 draws/quadro: **~9,3 ms →
+  ~3,3 ms** (`…_fase2_custo4_*`; linha `[gpu] 60 fps blend cost …`). Sobra ~58 ns por registro em movimento;
+  se precisar, dividir a mistura em 2 threads.
+- **Não feito, com motivo:** classificação pelo microcódigo do shader (as linhas de rotação resolvem a maior parte:
+  99–100% misturados; o tradutor não tem metadados de uso das constantes — seria um analisador novo); casamento de
+  reserva sem endereço (draws sem par 1–5%, e só ~5% deles achariam par assim); efeitos que leem o quadro anterior
+  (nenhum defeito nos dumps de menu, arena e batalha).
+
 ### Feito: anti-aliasing da cena 3D (FXAA / SMAA) (2026-12-15)
 - **Opção** `[graphics] aa`: 0 desligado (padrão), 1 FXAA, 2 SMAA. Menu de pausa (vale na hora) e launcher.
 - **Onde:** no `render::Resolve`, logo depois do resolve da cena 3D — o primeiro resolve de cor do quadro

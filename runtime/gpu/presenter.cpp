@@ -408,8 +408,34 @@ namespace rt::gpu::detail
             if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))))
                 return false;
             EnableDred();
+            // Diagnostics: BAKUGAN_D3D12_DEBUG=1 turns on the D3D12 debug layer (Windows "Graphics Tools") and sends
+            // its warnings and errors to the log (slow; for tests only).
+            static const bool debugLayer = getenv("BAKUGAN_D3D12_DEBUG") != nullptr;
+            if (debugLayer)
+            {
+                ComPtr<ID3D12Debug> debug;
+                if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
+                    debug->EnableDebugLayer();
+                else
+                    LOGW("[gpu] D3D12 debug layer not available");
+            }
             if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&s_device))))
                 return false;
+            if (debugLayer)
+            {
+                ComPtr<ID3D12InfoQueue1> iq;
+                DWORD cookie = 0;
+                if (SUCCEEDED(s_device->QueryInterface(IID_PPV_ARGS(&iq))))
+                    iq->RegisterMessageCallback(
+                        [](D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id, LPCSTR text, void*) {
+                            static std::atomic<int> logged{ 0 };
+                            if (severity <= D3D12_MESSAGE_SEVERITY_WARNING && logged++ < 200)
+                                LOGW("[d3d12] %s %d: %s", severity <= D3D12_MESSAGE_SEVERITY_ERROR ? "error" : "warning", int(id), text);
+                        },
+                        D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie);
+                else
+                    LOGW("[gpu] D3D12 debug layer: no message callback (ID3D12InfoQueue1)");
+            }
             D3D12_COMMAND_QUEUE_DESC qd = {};
             qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
             if (FAILED(s_device->CreateCommandQueue(&qd, IID_PPV_ARGS(&s_queue))))
@@ -648,6 +674,55 @@ namespace rt::gpu::detail
             return GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)) ? pmc.PageFaultCount : 0;
         }
 
+        // Frame pacing (diagnostics, phase 0 of the interpolation plan), logged every 10 s: intervals between Present
+        // calls as a histogram + mean / spread / 95th percentile, and from DXGI how many screen refreshes the
+        // frames that reached the screen covered (a frame held for 2 refreshes at 60 fps is a stutter).
+        void RecordPacing(LARGE_INTEGER t, LARGE_INTEGER freq)
+        {
+            static LARGE_INTEGER last = {}, windowStart = {};
+            static std::vector<double> intervals;
+            static DXGI_FRAME_STATISTICS stats0 = {};
+            static bool haveStats0 = false;
+            if (!windowStart.QuadPart)
+                windowStart = t;
+            if (last.QuadPart)
+                intervals.push_back(double(t.QuadPart - last.QuadPart) * 1000.0 / double(freq.QuadPart));
+            last = t;
+            if (double(t.QuadPart - windowStart.QuadPart) / double(freq.QuadPart) < 10.0)
+                return;
+            windowStart = t;
+            DXGI_FRAME_STATISTICS stats = {};
+            bool haveStats = SUCCEEDED(s_swapChain->GetFrameStatistics(&stats));
+            if (intervals.size() >= 2)
+            {
+                static const double edges[] = { 4, 10, 14, 19, 25, 30, 36, 50 }; // ms
+                uint32_t buckets[std::size(edges) + 1] = {};
+                double sum = 0, sumSq = 0;
+                for (double v : intervals)
+                {
+                    sum += v;
+                    sumSq += v * v;
+                    size_t b = 0;
+                    while (b < std::size(edges) && v >= edges[b])
+                        b++;
+                    buckets[b]++;
+                }
+                double count = double(intervals.size()), mean = sum / count;
+                double sd = std::sqrt(std::max(sumSq / count - mean * mean, 0.0));
+                std::sort(intervals.begin(), intervals.end());
+                double p95 = intervals[std::min(intervals.size() - 1, size_t(count * 0.95))];
+                char shown[96] = "n/a";
+                if (haveStats && haveStats0 && stats.SyncRefreshCount > stats0.SyncRefreshCount && stats.PresentCount >= stats0.PresentCount)
+                    snprintf(shown, sizeof(shown), "%u frames over %u refreshes",
+                             stats.PresentCount - stats0.PresentCount, stats.SyncRefreshCount - stats0.SyncRefreshCount);
+                LOGI("[gpu] present pacing: %zu intervals, mean %.1f ms, spread %.1f, 95%% under %.1f; <4 %u, 4-10 %u, 10-14 %u, 14-19 %u, 19-25 %u, 25-30 %u, 30-36 %u, 36-50 %u, >=50 %u; on screen %s",
+                     intervals.size(), mean, sd, p95, buckets[0], buckets[1], buckets[2], buckets[3], buckets[4], buckets[5], buckets[6], buckets[7], buckets[8], shown);
+            }
+            intervals.clear();
+            stats0 = stats;
+            haveStats0 = haveStats;
+        }
+
         void SubmitAndPresent(bool wait = true)
         {
             LARGE_INTEGER freq, t0, t1;
@@ -658,6 +733,7 @@ namespace rt::gpu::detail
             s_queue->ExecuteCommandLists(1, lists);
             s_swapChain->Present(s_vsync ? 1 : 0, 0); // without VSync the guest paces itself on the emulated vblank
             QueryPerformanceCounter(&t1);
+            RecordPacing(t1, freq);
             {
                 static LARGE_INTEGER fpsStart = t1;
                 static uint64_t fpsPresents = 0, fpsGameStart = 0;

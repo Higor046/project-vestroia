@@ -89,7 +89,6 @@ namespace rt::gpu::render
         ID3D12Device* s_device = nullptr;
         ID3D12CommandQueue* s_queue = nullptr;
         ComPtr<ID3D12CommandAllocator> s_allocator;
-        ComPtr<ID3D12GraphicsCommandList> s_list;
         bool s_listOpen = false;
         // Every command list of the frame is kept (closed) until the end-of-frame wait: with 60 fps on,
         // Swap executes them a second time to draw the in-between frame (see "60 fps" below).
@@ -108,6 +107,121 @@ namespace rt::gpu::render
             }
             return s_listPool[s_listUsed++];
         }
+
+        // 60 fps: the in-between frame(s) are recorded while the real frame is recorded, into lists of their own
+        // (one stream per in-between frame, each with its own allocator and pool). D3D12 does not allow executing a
+        // command list again while its last execution is still running (debug layer error 553), so re-executing the
+        // real lists needed a wait for the GPU; separate lists can be queued right behind the real frame. Every
+        // command goes to all the lists (Recorder below) except the draw's vertex shader constants: each in-between
+        // list reads its own copy, rewritten with the blended values once the frame is complete.
+        constexpr uint32_t kMaxReplays = 3;
+        struct ReplayStream
+        {
+            ComPtr<ID3D12CommandAllocator> allocator;
+            std::vector<ComPtr<ID3D12GraphicsCommandList>> pool;
+            size_t used = 0;
+            std::vector<ID3D12CommandList*> lists; // closed lists of this frame, in order
+        };
+        ReplayStream s_replay[kMaxReplays];
+        bool s_replayBroken = false; // an in-between list or constant copy could not be made: plain frame
+        ID3D12GraphicsCommandList* NextReplayList(uint32_t k)
+        {
+            ReplayStream& r = s_replay[k];
+            if (!r.allocator && FAILED(s_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&r.allocator))))
+                return nullptr;
+            if (r.used == r.pool.size())
+            {
+                ComPtr<ID3D12GraphicsCommandList> list;
+                if (FAILED(s_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, r.allocator.Get(), nullptr, IID_PPV_ARGS(&list))))
+                    return nullptr;
+                list->Close();
+                r.pool.push_back(list);
+            }
+            ID3D12GraphicsCommandList* list = r.pool[r.used++].Get();
+            list->Reset(r.allocator.Get(), nullptr);
+            return list;
+        }
+
+        // The frame's command recording: the real list and the in-between lists of the frame.
+        struct Recorder
+        {
+            ID3D12GraphicsCommandList* real = nullptr;
+            ID3D12GraphicsCommandList* replay[kMaxReplays] = {};
+            uint32_t replays = 0;
+            Recorder* operator->() { return this; }
+            template <class F> void Each(F&& f)
+            {
+                f(real);
+                for (uint32_t k = 0; k < replays; k++)
+                    f(replay[k]);
+            }
+            // The draw's VS constants: the real ones, and each in-between list its own copy.
+            void SetVsConstants(UINT param, D3D12_GPU_VIRTUAL_ADDRESS realAddress, const D3D12_GPU_VIRTUAL_ADDRESS* replayAddress)
+            {
+                real->SetGraphicsRootConstantBufferView(param, realAddress);
+                for (uint32_t k = 0; k < replays; k++)
+                    replay[k]->SetGraphicsRootConstantBufferView(param, replayAddress ? replayAddress[k] : realAddress);
+            }
+            void Close() { Each([&](ID3D12GraphicsCommandList* l) { l->Close(); }); }
+            void ResourceBarrier(UINT n, const D3D12_RESOURCE_BARRIER* b) { Each([&](ID3D12GraphicsCommandList* l) { l->ResourceBarrier(n, b); }); }
+            void SetGraphicsRootDescriptorTable(UINT p, D3D12_GPU_DESCRIPTOR_HANDLE h) { Each([&](ID3D12GraphicsCommandList* l) { l->SetGraphicsRootDescriptorTable(p, h); }); }
+            void SetGraphicsRootSignature(ID3D12RootSignature* r) { Each([&](ID3D12GraphicsCommandList* l) { l->SetGraphicsRootSignature(r); }); }
+            void SetPipelineState(ID3D12PipelineState* pso) { Each([&](ID3D12GraphicsCommandList* l) { l->SetPipelineState(pso); }); }
+            void OMSetRenderTargets(UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* rt, BOOL single, const D3D12_CPU_DESCRIPTOR_HANDLE* ds)
+            {
+                Each([&](ID3D12GraphicsCommandList* l) { l->OMSetRenderTargets(n, rt, single, ds); });
+            }
+            void DrawInstanced(UINT a, UINT b, UINT c, UINT d) { Each([&](ID3D12GraphicsCommandList* l) { l->DrawInstanced(a, b, c, d); }); }
+            void DrawIndexedInstanced(UINT a, UINT b, UINT c, INT d, UINT e) { Each([&](ID3D12GraphicsCommandList* l) { l->DrawIndexedInstanced(a, b, c, d, e); }); }
+            void CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* src, const D3D12_BOX* box)
+            {
+                Each([&](ID3D12GraphicsCommandList* l) { l->CopyTextureRegion(dst, x, y, z, src, box); });
+            }
+            void ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE rt, const FLOAT color[4], UINT n, const D3D12_RECT* rects)
+            {
+                Each([&](ID3D12GraphicsCommandList* l) { l->ClearRenderTargetView(rt, color, n, rects); });
+            }
+            void ClearDepthStencilView(D3D12_CPU_DESCRIPTOR_HANDLE ds, D3D12_CLEAR_FLAGS f, FLOAT d, UINT8 st, UINT n, const D3D12_RECT* rects)
+            {
+                Each([&](ID3D12GraphicsCommandList* l) { l->ClearDepthStencilView(ds, f, d, st, n, rects); });
+            }
+            void SetGraphicsRootConstantBufferView(UINT p, D3D12_GPU_VIRTUAL_ADDRESS a) { Each([&](ID3D12GraphicsCommandList* l) { l->SetGraphicsRootConstantBufferView(p, a); }); }
+            void SetGraphicsRoot32BitConstants(UINT p, UINT n, const void* data, UINT offset)
+            {
+                Each([&](ID3D12GraphicsCommandList* l) { l->SetGraphicsRoot32BitConstants(p, n, data, offset); });
+            }
+            void RSSetViewports(UINT n, const D3D12_VIEWPORT* v) { Each([&](ID3D12GraphicsCommandList* l) { l->RSSetViewports(n, v); }); }
+            void RSSetScissorRects(UINT n, const D3D12_RECT* r) { Each([&](ID3D12GraphicsCommandList* l) { l->RSSetScissorRects(n, r); }); }
+            void IASetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY t) { Each([&](ID3D12GraphicsCommandList* l) { l->IASetPrimitiveTopology(t); }); }
+            void IASetVertexBuffers(UINT s, UINT n, const D3D12_VERTEX_BUFFER_VIEW* v) { Each([&](ID3D12GraphicsCommandList* l) { l->IASetVertexBuffers(s, n, v); }); }
+            void IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW* v) { Each([&](ID3D12GraphicsCommandList* l) { l->IASetIndexBuffer(v); }); }
+            void SetDescriptorHeaps(UINT n, ID3D12DescriptorHeap* const* h) { Each([&](ID3D12GraphicsCommandList* l) { l->SetDescriptorHeaps(n, h); }); }
+            void EndQuery(ID3D12QueryHeap* h, D3D12_QUERY_TYPE t, UINT i) { Each([&](ID3D12GraphicsCommandList* l) { l->EndQuery(h, t, i); }); }
+            void OMSetStencilRef(UINT r) { Each([&](ID3D12GraphicsCommandList* l) { l->OMSetStencilRef(r); }); }
+            void OMSetBlendFactor(const FLOAT f[4]) { Each([&](ID3D12GraphicsCommandList* l) { l->OMSetBlendFactor(f); }); }
+        };
+        Recorder s_list;
+
+        // Opens the in-between lists that go with a freshly opened real list (0 = none). All or none: on failure
+        // the frame is marked broken (no in-between frame) and the opened ones are closed.
+        void OpenReplayLists(uint32_t count)
+        {
+            s_list.replays = 0;
+            for (uint32_t k = 0; k < count; k++)
+            {
+                ID3D12GraphicsCommandList* l = NextReplayList(k);
+                if (!l)
+                {
+                    for (uint32_t j = 0; j < k; j++)
+                        s_list.replay[j]->Close();
+                    s_replayBroken = true;
+                    LOGE("[gpu] 60 fps: could not create an in-between command list");
+                    return;
+                }
+                s_list.replay[k] = l;
+            }
+            s_list.replays = count;
+        }
         // 60 fps by interpolation (video option): live switch, and the resource states at the start of the
         // frame (first state seen by Transition) to put every resource back before the second execution.
         std::atomic<bool> s_fps60{ false };
@@ -115,10 +229,16 @@ namespace rt::gpu::render
         // (readback 0-1) and after the in-between one (readback 2-3).
         ComPtr<ID3D12QueryHeap> s_ipQueries;
         ComPtr<ID3D12Resource> s_ipReadback;
+        bool s_ipQueryStarted = false; // this frame wrote timestamp 0 (the query heap is created on the first in-between frame)
         std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES> s_frameStartStates;
         // Per draw of the frame: match key and its vertex shader constants in the upload ring (4 KB).
-        struct DrawConstants { uint64_t key; float* vs; };
+        // altKey: the same without the vertex fetch address (diagnostics: would a match without the address find a pair?).
+        // replay[k]: the copy of the draw's VS constants read by in-between list k (upload ring; starts as the real
+        // values, the blended ones are written over it); s_frameVs[index * 1024] holds a CPU copy of the real values
+        // (reading the write-combined ring back is slow: ~5 ms a frame in the arena).
+        struct DrawConstants { uint64_t key; uint64_t altKey; float* replay[kMaxReplays]; };
         std::vector<DrawConstants> s_drawConstants;
+        std::vector<float> s_frameVs;
         bool s_failed = false;
         ComPtr<ID3D12RootSignature> s_rootSignature;
         ComPtr<ID3D12DescriptorHeap> s_srvHeap, s_samplerHeap, s_rtvHeap, s_dsvHeap;
@@ -438,8 +558,9 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             bool ok = SUCCEEDED(s_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s_allocator)));
             if (ok)
             {
-                s_list = NextList();
-                ok = s_list != nullptr;
+                ComPtr<ID3D12GraphicsCommandList> first = NextList();
+                s_list.real = first.Get(); // owned by s_listPool
+                ok = s_list.real != nullptr;
             }
             auto heap = [&](D3D12_DESCRIPTOR_HEAP_TYPE type, UINT count, bool visible, ComPtr<ID3D12DescriptorHeap>& out) {
                 D3D12_DESCRIPTOR_HEAP_DESC d = {};
@@ -519,19 +640,23 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             if (!s_listOpen)
                 return;
             s_list->Close();
-            ID3D12CommandList* lists[] = { s_list.Get() };
+            ID3D12CommandList* lists[] = { s_list.real };
             s_queue->ExecuteCommandLists(1, lists);
-            s_frameLists.push_back(s_list.Get());
+            s_frameLists.push_back(s_list.real);
+            uint32_t replays = s_list.replays;
+            for (uint32_t k = 0; k < replays; k++)
+                s_replay[k].lists.push_back(s_list.replay[k]);
             ComPtr<ID3D12GraphicsCommandList> next = NextList();
             if (next)
-                s_list = next;
+                s_list.real = next.Get();
             else
             {
                 // Out of memory for a new list: reuse this one (the frame can no longer be re-executed).
                 s_frameLists.clear();
                 s_frameLists.push_back(nullptr);
             }
-            s_list->Reset(s_allocator.Get(), nullptr);
+            s_list.real->Reset(s_allocator.Get(), nullptr);
+            OpenReplayLists(replays);
             ID3D12DescriptorHeap* heaps[] = { s_srvHeap.Get(), s_samplerHeap.Get() };
             s_list->SetDescriptorHeaps(2, heaps);
             s_list->SetGraphicsRootSignature(s_rootSignature.Get());
@@ -539,6 +664,7 @@ void main(triangle V v[3], inout TriangleStream<V> s)
         }
 
         void WaitReplayDone(); // the last frame may still be on the GPU (presented without waiting; defined with InterpolatedFrame)
+        uint32_t ReplaysWanted(); // in-between frames to record this frame (defined with InterpolatedFrame)
 
         void ApplyRenderScale();
 
@@ -554,15 +680,27 @@ void main(triangle V v[3], inout TriangleStream<V> s)
             s_frameLists.clear();
             s_frameStartStates.clear();
             s_drawConstants.clear();
+            s_frameVs.clear();
             if (ComPtr<ID3D12GraphicsCommandList> first = NextList())
-                s_list = first;
-            s_list->Reset(s_allocator.Get(), nullptr);
+                s_list.real = first.Get();
+            s_list.real->Reset(s_allocator.Get(), nullptr);
+            s_replayBroken = false;
+            uint32_t replays = ReplaysWanted();
+            for (uint32_t k = 0; k < kMaxReplays; k++)
+            {
+                s_replay[k].lists.clear();
+                s_replay[k].used = 0;
+                if (k < replays && s_replay[k].allocator)
+                    s_replay[k].allocator->Reset(); // the GPU is done with the last frame (WaitReplayDone)
+            }
+            OpenReplayLists(replays);
             ID3D12DescriptorHeap* heaps[] = { s_srvHeap.Get(), s_samplerHeap.Get() };
             s_list->SetDescriptorHeaps(2, heaps);
             s_list->SetGraphicsRootSignature(s_rootSignature.Get());
             s_listOpen = true;
-            detail::GpuTimestamp(s_list.Get(), 0); // GPU frame time: start of the title's frame
-            if (s_ipQueries && s_fps60.load(std::memory_order_relaxed))
+            detail::GpuTimestamp(s_list.real, 0); // GPU frame time: start of the title's frame
+            s_ipQueryStarted = s_ipQueries && s_fps60.load(std::memory_order_relaxed);
+            if (s_ipQueryStarted)
                 s_list->EndQuery(s_ipQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
         }
 
@@ -3109,13 +3247,33 @@ float4 main(float4 p : SV_Position) : SV_Target
         if (!UploadAlloc(4096, 256, vsc) || !UploadAlloc(4096, 256, psc) || !UploadAlloc(512, 256, shared))
             return;
         memcpy(vsc.cpu, &regs[REG_VS_CONST], 256 * 16);
+        D3D12_GPU_VIRTUAL_ADDRESS vsReplay[kMaxReplays];
+        for (uint32_t r = 0; r < kMaxReplays; r++)
+            vsReplay[r] = vsc.gpu;
         if (s_fps60.load(std::memory_order_relaxed))
         {
             // Match key for the same draw in the previous frame: shaders, first vertex fetch address,
             // primitive and count (repeats are matched in order).
             uint64_t k[5] = { vsSource.container ? vsSource.containerHash : vsSource.codeHash, psSource.container ? psSource.containerHash : psSource.codeHash,
                               uint64_t(regs[REG_FETCH] & ~3u), uint64_t(prim) | (uint64_t(count) << 8), uint64_t(regs[REG_PA_CL_VTE_CNTL]) };
-            s_drawConstants.push_back({ XXH3_64bits(k, sizeof(k)), reinterpret_cast<float*>(vsc.cpu) });
+            uint64_t key = XXH3_64bits(k, sizeof(k));
+            k[2] = 0;
+            DrawConstants dc = { key, XXH3_64bits(k, sizeof(k)), {} };
+            for (uint32_t r = 0; r < s_list.replays; r++)
+            {
+                Alloc copy;
+                if (!UploadAlloc(4096, 256, copy))
+                {
+                    s_replayBroken = true; // the in-between lists would read the real address: no in-between frame
+                    break;
+                }
+                memcpy(copy.cpu, &regs[REG_VS_CONST], 256 * 16);
+                dc.replay[r] = reinterpret_cast<float*>(copy.cpu);
+                vsReplay[r] = copy.gpu;
+            }
+            s_drawConstants.push_back(dc);
+            const float* vsConst = reinterpret_cast<const float*>(&regs[REG_VS_CONST]);
+            s_frameVs.insert(s_frameVs.end(), vsConst, vsConst + 1024);
         }
         memcpy(psc.cpu, &regs[REG_PS_CONST], 256 * 16);
         uint32_t* sc = reinterpret_cast<uint32_t*>(shared.cpu);
@@ -3250,7 +3408,7 @@ float4 main(float4 p : SV_Position) : SV_Target
         s_list->OMSetBlendFactor(blendFactor);
         s_list->OMSetStencilRef((regs[0x210D] & 0xFF));
         s_list->SetPipelineState(pso);
-        s_list->SetGraphicsRootConstantBufferView(0, vsc.gpu);
+        s_list.SetVsConstants(0, vsc.gpu, vsReplay);
         s_list->SetGraphicsRootConstantBufferView(1, psc.gpu);
         s_list->SetGraphicsRootConstantBufferView(2, shared.gpu);
         D3D12_GPU_DESCRIPTOR_HANDLE srvBase = s_srvHeap->GetGPUDescriptorHandleForHeapStart();
@@ -3512,6 +3670,7 @@ float4 main(float4 p : SV_Position) : SV_Target
         // vertex address, primitive/count, viewport mode; repeats in order); frames that look like a
         // scene change / camera cut are not interpolated.
         std::vector<uint64_t> s_prevKeys;
+        std::vector<uint64_t> s_prevAltKeys; // DrawConstants::altKey of the previous frame (diagnostics)
         std::vector<float> s_prevConsts; // 1024 floats per draw
         // Per draw of the previous frame, how much each constant had moved since the one before (1024 floats per draw;
         // 0 for a draw without a match). A register is blended only while it moves steadily - same direction, about the
@@ -3531,6 +3690,35 @@ float4 main(float4 p : SV_Position) : SV_Target
             const float r = now / before;
             return r > 0.4f && r < 2.5f;
         }
+        // BAKUGAN_FPS60_TRACE=1: per constant register, how often it made a draw jump / was left unblended (reversed,
+        // speed change), with the last values seen; the most frequent ones go to the log with the statistics.
+        struct RegTrace
+        {
+            uint32_t count[256] = {};
+            float from[256][4] = {}, to[256][4] = {};
+            void Add(uint32_t reg, const float* a, const float* b)
+            {
+                count[reg]++;
+                memcpy(from[reg], a + reg * 4, 16);
+                memcpy(to[reg], b + reg * 4, 16);
+            }
+            void Log(const char* what)
+            {
+                uint32_t order[256];
+                for (uint32_t i = 0; i < 256; i++)
+                    order[i] = i;
+                std::partial_sort(order, order + 6, order + 256, [&](uint32_t x, uint32_t y) { return count[x] > count[y]; });
+                for (uint32_t i = 0; i < 6 && count[order[i]]; i++)
+                {
+                    uint32_t r = order[i];
+                    LOGI("[gpu] 60 fps trace %s: c%u x%u, last (%g, %g, %g, %g) -> (%g, %g, %g, %g)", what, r, count[r],
+                         from[r][0], from[r][1], from[r][2], from[r][3], to[r][0], to[r][1], to[r][2], to[r][3]);
+                }
+                *this = {};
+            }
+        };
+        const bool s_ipTrace = getenv("BAKUGAN_FPS60_TRACE") != nullptr;
+        RegTrace s_traceJump, s_traceReverse, s_traceRate;
         ComPtr<ID3D12CommandAllocator> s_restoreAllocator;
         ComPtr<ID3D12GraphicsCommandList> s_restoreList;
         ComPtr<ID3D12Fence> s_fence;
@@ -3539,7 +3727,14 @@ float4 main(float4 p : SV_Position) : SV_Target
         double s_swapIntervalMs = 33.3;
         LARGE_INTEGER s_lastSwap = {};
         struct InterpolationStats { uint64_t frames = 0, interpolated = 0, cuts = 0, draws = 0, matched = 0, blended = 0, paused = 0, gpuSamples = 0;
-                                    double passMs = 0, waitMs = 0, captureMs = 0, blendMs = 0, realGpuMs = 0, replayGpuMs = 0, lateWaitMs = 0; };
+                                    double passMs = 0, waitMs = 0, captureMs = 0, blendMs = 0, realGpuMs = 0, replayGpuMs = 0, lateWaitMs = 0;
+                                    // Why something was not blended (diagnostics, phase 0 of the interpolation plan):
+                                    // draws without a pair (and how many a match without the vertex address would pair),
+                                    // matched draws with a jump / without any change; scene changes by cause; registers
+                                    // that moved in blended-candidate draws and why each one was left at the new value.
+                                    uint64_t unmatched = 0, altMatchable = 0, jumpDraws = 0, stillDraws = 0;
+                                    uint64_t cutNoPrev = 0, cutFewMatched = 0, cutJumps = 0;
+                                    uint64_t regsMoved = 0, regsBlended = 0, rejNoHistory = 0, rejStart = 0, rejReverse = 0, rejRate = 0, rejSwapped = 0; };
         ComPtr<ID3D12GraphicsCommandList> s_resolveReal, s_resolveReplay; // static lists: resolve the timestamps
         ComPtr<ID3D12CommandAllocator> s_resolveAllocator;
         uint64_t s_timestampFreq = 0;
@@ -3624,12 +3819,30 @@ float4 main(float4 p : SV_Position) : SV_Target
             }
         }
 
+        // In-between frames to record with the frame that starts now: none with 60 fps off or while the speed guard
+        // keeps them paused (recording them costs CPU time); they come back when the pause may end.
+        uint32_t ReplaysWanted()
+        {
+            if (!s_fps60.load(std::memory_order_relaxed))
+                return 0;
+            static const bool force = getenv("BAKUGAN_FPS60_FORCE") != nullptr;
+            if (!force && s_ipPausedUntil.QuadPart)
+            {
+                LARGE_INTEGER now;
+                QueryPerformanceCounter(&now);
+                if (now.QuadPart < s_ipPausedUntil.QuadPart)
+                    return 0;
+            }
+            return 1;
+        }
+
         // Returns false when the frame has to be presented the normal way (no in-between frame).
         bool InterpolatedFrame(ID3D12Resource* front, uint32_t w, uint32_t h)
         {
             if (s_frameLists.empty() || !s_frameLists[0])
             {
                 s_prevKeys.clear();
+                s_prevAltKeys.clear();
                 s_prevDelta.clear();
                 return false;
             }
@@ -3676,12 +3889,13 @@ float4 main(float4 p : SV_Position) : SV_Target
             QueryPerformanceFrequency(&f);
             QueryPerformanceCounter(&t0);
             auto since = [&](const LARGE_INTEGER& a) { LARGE_INTEGER b; QueryPerformanceCounter(&b); return double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart); };
-            if (s_resolveReal)
+            if (s_resolveReal && s_ipQueryStarted)
             {
                 ID3D12CommandList* resolve[] = { s_resolveReal.Get() };
                 s_queue->ExecuteCommandLists(1, resolve);
             }
-            WaitGpu(); // the real frame is done: its constants in the upload ring can be rewritten
+            // No wait for the GPU: the in-between frame has lists of its own (recorded with the real ones) reading
+            // their own copies of the VS constants, so it is queued right behind the real frame.
             s_ipStats.waitMs += since(t0);
             LARGE_INTEGER tc;
             QueryPerformanceCounter(&tc);
@@ -3694,12 +3908,15 @@ float4 main(float4 p : SV_Position) : SV_Target
 
             // Match the draws with the previous frame and blend their vertex constants.
             size_t n = s_drawConstants.size();
-            std::vector<uint64_t> keys(n);
-            std::vector<float> real(n * 1024);
+            std::vector<uint64_t> keys(n), altKeys(n);
+            std::vector<float> real;
+            real.swap(s_frameVs); // the real constants (CPU copy); s_frameVs gets a spare buffer back below
+            if (real.size() != n * 1024)
+                return false;
             for (size_t i = 0; i < n; i++)
             {
                 keys[i] = s_drawConstants[i].key;
-                memcpy(&real[i * 1024], s_drawConstants[i].vs, 4096);
+                altKeys[i] = s_drawConstants[i].altKey;
             }
             std::unordered_map<uint64_t, std::vector<uint32_t>> prevByKey;
             prevByKey.reserve(s_prevKeys.size());
@@ -3708,33 +3925,55 @@ float4 main(float4 p : SV_Position) : SV_Target
             std::unordered_map<uint64_t, uint32_t> used;
             std::vector<int32_t> blend(n, -1);
             std::vector<float> delta(n * 1024, 0.0f);
-            size_t matched = 0, jumps = 0;
+            size_t matched = 0, jumps = 0, still = 0;
+            std::vector<uint8_t> prevPaired(s_prevKeys.size(), 0);
+            std::vector<uint32_t> unpaired;
             for (size_t i = 0; i < n; i++)
             {
                 auto it = prevByKey.find(keys[i]);
                 if (it == prevByKey.end())
+                {
+                    unpaired.push_back(uint32_t(i));
                     continue;
+                }
                 uint32_t& u = used[keys[i]];
                 if (u >= it->second.size())
+                {
+                    unpaired.push_back(uint32_t(i));
                     continue;
+                }
                 uint32_t j = it->second[u++];
+                prevPaired[j] = 1;
                 matched++;
                 const float* a = &s_prevConsts[size_t(j) * 1024];
                 const float* b = &real[i * 1024];
+                // How each constant of this draw moved the frame before (none if the pair had no pair itself).
+                const float* history = size_t(j + 1) * 1024 <= s_prevDelta.size() ? &s_prevDelta[size_t(j) * 1024] : nullptr;
                 bool jump = false, changed = false;
                 for (uint32_t reg = 0; reg < 256 && !jump; reg++)
                 {
-                    float d = 0, m = 0;
+                    float m = 0;
                     for (uint32_t c = 0; c < 4; c++)
                     {
                         float x = a[reg * 4 + c], y = b[reg * 4 + c];
-                        if (!std::isfinite(x) || !std::isfinite(y))
-                            continue;
-                        d = std::max(d, std::fabs(y - x));
-                        m = std::max(m, std::max(std::fabs(x), std::fabs(y)));
+                        if (std::isfinite(x) && std::isfinite(y))
+                            m = std::max(m, std::max(std::fabs(x), std::fabs(y)));
                     }
-                    changed |= d > 0;
-                    jump |= m > 1e-6f && d > 0.75f * m; // a register that changes by most of its size: discontinuity
+                    for (uint32_t c = 0; c < 4; c++)
+                    {
+                        uint32_t k = reg * 4 + c;
+                        float x = a[k], y = b[k];
+                        if (!std::isfinite(x) || !std::isfinite(y) || x == y)
+                            continue;
+                        changed = true;
+                        // A value that changes by most of its register's size is a discontinuity - unless it moves
+                        // the same way as the frame before: a fast camera or a position passing near zero
+                        // (-4.1 -> 0.08 with the rest of the matrix the same) is motion, not a cut.
+                        if (m > 1e-6f && std::fabs(y - x) > 0.75f * m && !(history && history[k] != 0 && Steady(y - x, history[k])))
+                            jump = true;
+                    }
+                    if (jump && s_ipTrace)
+                        s_traceJump.Add(reg, a, b);
                 }
                 for (uint32_t k = 0; k < 1024; k++)
                     if (std::isfinite(a[k]) && std::isfinite(b[k]))
@@ -3743,50 +3982,125 @@ float4 main(float4 p : SV_Position) : SV_Target
                     jumps++;
                 else if (changed)
                     blend[i] = int32_t(j);
+                else
+                    still++;
             }
-            bool cut = s_prevKeys.empty() || matched * 2 < n || jumps * 4 > matched;
+            // Diagnostics: draws without a pair that a match without the vertex address would pair (in order,
+            // with previous draws left without a pair).
+            if (!unpaired.empty() && s_prevAltKeys.size() == s_prevKeys.size())
+            {
+                std::unordered_map<uint64_t, std::vector<uint32_t>> freeByAlt;
+                for (uint32_t j = 0; j < s_prevAltKeys.size(); j++)
+                    if (!prevPaired[j])
+                        freeByAlt[s_prevAltKeys[j]].push_back(j);
+                std::unordered_map<uint64_t, uint32_t> usedAlt;
+                for (uint32_t i : unpaired)
+                {
+                    auto it = freeByAlt.find(altKeys[i]);
+                    if (it != freeByAlt.end() && usedAlt[altKeys[i]]++ < it->second.size())
+                        s_ipStats.altMatchable++;
+                }
+            }
+            // A scene change / camera cut moves (almost) every moving draw at once; a few jumping draws (particles, a
+            // light turning) only stay at their new value. Still draws (interface, menus) do not count.
+            size_t moving = matched - still; // the jumping draws included
+            bool cut = s_prevKeys.empty() || matched * 2 < n || jumps * 2 > moving;
             s_ipStats.draws += n;
             s_ipStats.matched += matched;
+            s_ipStats.unmatched += n - matched;
+            s_ipStats.jumpDraws += jumps;
+            s_ipStats.stillDraws += still;
             if (cut)
             {
                 s_ipStats.cuts++;
+                if (s_prevKeys.empty())
+                    s_ipStats.cutNoPrev++;
+                else if (matched * 2 < n)
+                    s_ipStats.cutFewMatched++;
+                else
+                    s_ipStats.cutJumps++;
                 s_prevKeys.swap(keys);
+                s_prevAltKeys.swap(altKeys);
                 s_prevConsts.swap(real);
                 s_prevDelta.swap(delta);
                 return false;
             }
             size_t blended = 0;
+            const uint32_t replays = s_list.replays; // in-between frames recorded: k-th at (k + 1) / (replays + 1)
+            float mixed[1024];
+            bool blendReg[256];
             for (size_t i = 0; i < n; i++)
             {
                 if (blend[i] < 0)
                     continue;
                 const float* a = &s_prevConsts[size_t(blend[i]) * 1024];
                 const float* b = &real[i * 1024];
-                float* out = s_drawConstants[i].vs; // holds b
+                memset(blendReg, 0, sizeof(blendReg));
                 const float* now = &delta[i * 1024];
                 const float* before = size_t(blend[i] + 1) * 1024 <= s_prevDelta.size() ? &s_prevDelta[size_t(blend[i]) * 1024] : nullptr;
                 bool any = false;
                 for (uint32_t reg = 0; reg < 256; reg++)
                 {
-                    bool moved = false, steady = before != nullptr;
-                    for (uint32_t k = reg * 4; k < reg * 4 + 4 && steady; k++)
-                    {
+                    bool moved = false;
+                    for (uint32_t k = reg * 4; k < reg * 4 + 4; k++)
                         moved |= now[k] != 0;
-                        steady = Steady(now[k], before[k]) && !Swapped(a[k], b[k]);
-                    }
-                    if (!moved || !steady) // still, or jumping: the new value
+                    if (!moved) // still: the new value (the same)
                         continue;
+                    s_ipStats.regsMoved++;
+                    // Steady per component; the first reason a register is not blended is counted. A component
+                    // whose step is negligible next to the register's size (under 1%: the tiny drift of a bone's
+                    // rotation next to its translation) does not decide.
+                    float size = 0;
                     for (uint32_t k = reg * 4; k < reg * 4 + 4; k++)
                         if (std::isfinite(a[k]) && std::isfinite(b[k]))
-                            out[k] = a[k] + (b[k] - a[k]) * 0.5f;
+                            size = std::max(size, std::max(std::fabs(a[k]), std::fabs(b[k])));
+                    uint64_t* reject = before ? nullptr : &s_ipStats.rejNoHistory;
+                    for (uint32_t k = reg * 4; k < reg * 4 + 4 && !reject; k++)
+                    {
+                        if (Swapped(a[k], b[k]))
+                            reject = &s_ipStats.rejSwapped;
+                        else if (std::fabs(now[k]) < 0.01f * size)
+                            continue;
+                        else if (!Steady(now[k], before[k]))
+                            reject = before[k] == 0 ? &s_ipStats.rejStart
+                                     : (now[k] > 0) != (before[k] > 0) ? &s_ipStats.rejReverse : &s_ipStats.rejRate;
+                    }
+                    if (reject) // jumping (or starting, turning, speeding up): the new value
+                    {
+                        if (s_ipTrace && reject == &s_ipStats.rejReverse)
+                            s_traceReverse.Add(reg, a, b);
+                        else if (s_ipTrace && reject == &s_ipStats.rejRate)
+                            s_traceRate.Add(reg, a, b);
+                        (*reject)++;
+                        continue;
+                    }
+                    s_ipStats.regsBlended++;
+                    blendReg[reg] = true;
                     any = true;
+                }
+                // Over the copy each in-between list reads (it holds the real values; write-combined memory:
+                // built here, written in one sequential copy).
+                for (uint32_t r = 0; any && r < replays; r++)
+                {
+                    const float t = float(r + 1) / float(replays + 1);
+                    memcpy(mixed, b, sizeof(mixed));
+                    for (uint32_t reg = 0; reg < 256; reg++)
+                        if (blendReg[reg])
+                            for (uint32_t k = reg * 4; k < reg * 4 + 4; k++)
+                                if (std::isfinite(a[k]) && std::isfinite(b[k]))
+                                    mixed[k] = a[k] + (b[k] - a[k]) * t;
+                    if (s_drawConstants[i].replay[r])
+                        memcpy(s_drawConstants[i].replay[r], mixed, sizeof(mixed));
                 }
                 blended += any;
             }
             s_ipStats.blended += blended;
             s_prevKeys.swap(keys);
+            s_prevAltKeys.swap(altKeys);
             s_prevConsts.swap(real);
             s_prevDelta.swap(delta);
+            real.clear();
+            s_frameVs.swap(real); // reuse the old buffer's memory for the next frame
 
             s_ipStats.blendMs += since(tb);
             // Second execution: every resource back to its state at the start of the frame, then the same lists.
@@ -3822,10 +4136,10 @@ float4 main(float4 p : SV_Position) : SV_Target
                 s_restoreList->ResourceBarrier(UINT(barriers.size()), barriers.data());
             s_restoreList->Close();
             std::vector<ID3D12CommandList*> lists;
-            lists.reserve(s_frameLists.size() + 2);
+            lists.reserve(s_replay[0].lists.size() + 2);
             lists.push_back(s_restoreList.Get());
-            lists.insert(lists.end(), s_frameLists.begin(), s_frameLists.end());
-            if (s_resolveReplay)
+            lists.insert(lists.end(), s_replay[0].lists.begin(), s_replay[0].lists.end());
+            if (s_resolveReplay && s_ipQueryStarted)
                 lists.push_back(s_resolveReplay.Get());
             s_queue->ExecuteCommandLists(UINT(lists.size()), lists.data());
             // The in-between frame, without waiting for the GPU: the command processor goes on with the
@@ -3951,9 +4265,11 @@ float4 main(float4 p : SV_Position) : SV_Target
             s_list->EndQuery(s_ipQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
         s_list->Close();
         s_listOpen = false;
-        ID3D12CommandList* lists[] = { s_list.Get() };
+        ID3D12CommandList* lists[] = { s_list.real };
         s_queue->ExecuteCommandLists(1, lists);
-        s_frameLists.push_back(s_list.Get());
+        s_frameLists.push_back(s_list.real);
+        for (uint32_t k = 0; k < s_list.replays; k++)
+            s_replay[k].lists.push_back(s_list.replay[k]);
         if (!fps60)
             s_prevKeys.clear();
         if (front)
@@ -4009,6 +4325,9 @@ float4 main(float4 p : SV_Position) : SV_Target
                         s_ipBackoffSec = 2.0; // 20 s at full speed: forget earlier failures
                 }
             }
+            // The speed guard above runs every frame; the in-between frame also needs its lists (not recorded while paused).
+            if (s_list.replays == 0 || s_replayBroken || s_replay[0].lists.empty())
+                interpolate = false;
             LARGE_INTEGER p0, p1, pf;
             QueryPerformanceCounter(&p0);
             bool interpolated = interpolate && InterpolatedFrame(front->resource.Get(), w, h);
@@ -4027,7 +4346,13 @@ float4 main(float4 p : SV_Position) : SV_Target
                 double& avg = interpolated ? s_presentInterpMs : s_presentPlainMs;
                 avg += (presentMs - avg) * 0.05;
             }
-            if (fps60 && (s_ipStats.frames % 300) == 299)
+            // BAKUGAN_FPS60_STATS_FRAMES=<n>: statistics every n game frames (default 300, ~10 s).
+            static const uint64_t statsFrames = [] {
+                const char* e = getenv("BAKUGAN_FPS60_STATS_FRAMES");
+                long v = e ? atol(e) : 0;
+                return uint64_t(v >= 10 ? v : 300);
+            }();
+            if (fps60 && s_ipStats.frames >= statsFrames)
             {
                 double perFrame = double(std::max<uint64_t>(s_ipStats.frames, 1));
                 double gpuSamples = double(std::max<uint64_t>(s_ipStats.gpuSamples, 1));
@@ -4040,6 +4365,22 @@ float4 main(float4 p : SV_Position) : SV_Target
                      s_ipStats.draws ? 100.0 * double(s_ipStats.matched) / double(s_ipStats.draws) : 0.0,
                      s_ipStats.draws ? 100.0 * double(s_ipStats.blended) / double(s_ipStats.draws) : 0.0,
                      s_ipStats.interpolated ? s_ipStats.passMs / double(s_ipStats.interpolated) : 0.0);
+                auto pct = [](uint64_t part, uint64_t whole) { return whole ? 100.0 * double(part) / double(whole) : 0.0; };
+                const InterpolationStats& s = s_ipStats;
+                LOGI("[gpu] 60 fps why not: draws %llu = matched %llu (moving %llu, still %llu, jump %llu) + no pair %llu (%.0f%% would pair without the vertex address); "
+                     "scene changes: no previous %llu, few matched %llu, many jumps %llu; "
+                     "moving registers %llu: blended %.0f%%, start/new pair %.0f%%, reversed %.0f%%, speed change %.0f%%, sheet swap %.0f%%, no history %.0f%%",
+                     (unsigned long long)s.draws, (unsigned long long)s.matched, (unsigned long long)(s.matched - s.stillDraws - s.jumpDraws),
+                     (unsigned long long)s.stillDraws, (unsigned long long)s.jumpDraws, (unsigned long long)s.unmatched, pct(s.altMatchable, s.unmatched),
+                     (unsigned long long)s.cutNoPrev, (unsigned long long)s.cutFewMatched, (unsigned long long)s.cutJumps,
+                     (unsigned long long)s.regsMoved, pct(s.regsBlended, s.regsMoved), pct(s.rejStart, s.regsMoved), pct(s.rejReverse, s.regsMoved),
+                     pct(s.rejRate, s.regsMoved), pct(s.rejSwapped, s.regsMoved), pct(s.rejNoHistory, s.regsMoved));
+                if (s_ipTrace)
+                {
+                    s_traceJump.Log("jump");
+                    s_traceReverse.Log("reversed");
+                    s_traceRate.Log("speed change");
+                }
                 s_ipStats = {};
             }
         }

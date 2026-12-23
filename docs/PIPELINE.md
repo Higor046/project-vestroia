@@ -1048,6 +1048,108 @@ esses comandos, sem mexer no código do jogo (exceto 60 fps). Detalhes do render
 - **Contador de FPS** (`[graphics] fps_counter`, F3 no jogo, menu de pausa, launcher): canto superior
   esquerdo, "Jogo NN fps" (quadros do jogo) e "Tela NN fps" (apresentações).
 
+### Plano: interpolação melhor a 60 fps e depois 120 fps (aprovado 2026-12-23)
+Limitações do método atual (acima): (1) `WaitGpu` antes de misturar (as constantes são reescritas no lugar)
+→ na batalha a proteção desliga o 60 fps neste PC; (2) `Steady` não mistura o 1º quadro de um movimento, a
+aceleração forte nem o 1º quadro depois de um corte; (3) decisão por registro, não por matriz (matriz torta
+por um quadro); (4) média linear encolhe o que gira rápido; (5) casamento pelo endereço do vertex buffer
+deixa partículas/UI dinâmica sem par; (6) vértices animados não interpolam; (7) ritmo da apresentação
+depende do tempo do quadro real.
+- **Fase 0 — medir:** motivos de rejeição por cena (sem par, pulo, `Steady`, `Swapped`, corte), histograma
+  do intervalo entre apresentações, conjunto fixo de cenas com `BAKUGAN_PRESENT_DUMP` (menus, quarto com
+  fala, seleção de arena, lançamento, Gate Card, câmera da batalha) = referência "antes".
+- **Fase 1 — sem espera da GPU (base do 120):** draws leem as constantes de VS de um buffer DEFAULT que recebe
+  uma cópia antes de cada execução (`[cópia reais][listas][cópia misturadas][restauração][listas]`, uma
+  submissão); mistura só nos registros usados, pula draws sem mudança, SIMD. Meta: quadro extra < 2 ms de CPU.
+- **Fase 2 — qualidade:** classificar constantes pelo fluxo no microcódigo (posição → sempre mistura; só
+  texcoord → regra de folha/boca; cor/fade → mistura); agrupar por matriz (`dp4` da mesma entrada); slerp
+  quando mundo vier separado da projeção; casamento de reserva sem endereço; regra de pulo revista e motivo de
+  cada corte no log; conferir efeitos que leem o quadro anterior.
+- **Fase 3 — vértices animados** (depois do 120): misturar a posição dos vértices de draws casados.
+- **Fase 4 — ritmo:** apresentar por horário (frações iguais do intervalo suavizado), alinhado ao vblank.
+- **Fase 5 — 120 fps:** `fps_target` 30/60/120/Auto; N intermediários (α = i/(N+1)) numa submissão, cada um
+  na sua textura, fila na thread de ritmo; proteção em degraus 120 → 60 → 30; cada execução ≤ ~8 ms de GPU.
+  Depois: 144 Hz/VRR com α pelo horário do vblank.
+
+#### Fase 0 feita (2026-12-23): medições
+- **Ferramentas:** linha `[gpu] 60 fps why not: …` junto das estatísticas (draws com/sem par, quantos parariam sem o
+  endereço do vertex buffer, motivo de cada corte de cena, motivo de cada registro não misturado);
+  `BAKUGAN_FPS60_STATS_FRAMES=<n>` (padrão 300); `BAKUGAN_FPS60_TRACE=1` lista os registros que mais pulam /
+  mudam de direção / de velocidade com os últimos valores; `[gpu] present pacing: …` a cada 10 s (histograma do
+  intervalo entre Presents, média, dispersão, p95 e "N frames over M refreshes" do DXGI). Resumo em tabela:
+  `tools\venv\Scripts\python.exe tools\scripts\test\ipstats.py <bakugan.log>`.
+- **Rodadas** (`arena r1`, configurações do usuário: escala 150%, SMAA, VSync; `BAKUGAN_FPS60_FORCE=1`):
+  `test_runs\arena_r1_fase0_force_*`, `…_fase0_trace_*`, `…_fase0_dump_*` (dump de 16 quadros aos 104 s +
+  `dump_sheet.png` = referência "antes").
+- **Menus:** 95–100% dos draws casados, mas **0 com constantes em movimento** — as animações de menu são por
+  vértice; o 60 fps não muda nada neles (Fase 3 é o que daria efeito ali). Ritmo: 85% dos intervalos em 14–19 ms,
+  ~10% em 10–14; ~1,5% dos refreshes repetem quadro (595 quadros em 604 refreshes).
+- **Arena 3D (forçado):** só **11–21 de 60** quadros interpolados; os cortes são quase todos "many jumps"
+  (36–49 por 60 quadros). Registros em movimento: 40–56% misturados, 19–28% rejeitados por "mudou de
+  direção" e 24–29% por "mudou de velocidade". Draws sem par: 1–3% (o casamento não é o problema).
+  - **Pulo falso:** a regra "mudou mais de 75% do tamanho" pega translação que passa perto de zero
+    (`c16 (…, -4.12) → (…, 0.08)` com a rotação quase igual) e câmera rápida (`c7 w 5.4 → 26.6`); direções que
+    viram de verdade (`c200–c224`, partículas/luz) também contam e empurram o quadro todo para "corte".
+  - **Ossos:** `c53–c102` são matrizes de ossos 3x4 (escala ~0,033, translação ~35); componentes minúsculos
+    (0,0062 → 0,0062187) trocam de direção ou de ritmo e o registro inteiro fica sem mistura → personagem a 30.
+  - **GPU:** quadro real 23–26 ms + intermediário 20–22 ms na 1050 Ti a 150% → o limite ali é a GPU (o jogo
+    cai a 11–18 fps forçado; 249 quadros em 572 refreshes). A 120 fps nessa escala não cabe; medir a 100%.
+- **Conclusão para as próximas fases:** (a) a regra de pulo deve medir o passo contra a escala do objeto (parte
+  3x3), não contra o próprio valor, e o corte de cena deve olhar a câmera, não a contagem de draws; (b) `Steady`
+  deve ignorar componentes de passo desprezível (e na Fase 2 ser trocado pela classificação por shader);
+  (c) Fase 3 sobe de importância para os menus.
+
+#### Correções rápidas feitas (2026-12-23), antes da Fase 1
+- **Pulo com histórico:** um componente que muda mais de 75% do tamanho do registro só é pulo se **não** andou
+  do mesmo jeito no quadro anterior (`Steady` contra `s_prevDelta` do par) — câmera rápida e translação
+  passando por zero viram movimento.
+- **Corte de cena** quando mais da metade dos draws **em movimento** pula (`jumps * 2 > matched - still`), em vez
+  de 25% de todos os casados (interface parada não conta; partículas que pulam só ficam no valor novo).
+- **`Steady` ignora componentes desprezíveis** (passo < 1% do maior valor do registro); a troca de folha
+  (`Swapped`) continua testada antes, em todos os componentes.
+- **Resultado** (`test_runs\arena_r1_fix1_trace_*`, mesmas condições): arena **52–59 de 60** quadros
+  interpolados (antes 11–21), registros misturados **88–96%** (antes 40–56%), cortes 0–5 por 60 quadros.
+  Dump aos 104 s (`dump_sheet.png`, `mouth_sheet.png`): braço/mão no meio entre os reais, boca vai direto de
+  fechada para aberta, olhos sem meio-termo, sem fantasmas.
+
+#### Fase 1, 1ª tentativa (2026-12-23): o plano original não vale — redesenho
+- **Tentado:** constantes de VS de cada draw num slot de um buffer da GPU, preenchido por cópias na fila (prólogo
+  antes de cada envio; cópia dos misturados na lista de restauração), sem `WaitGpu`.
+- **Por que não serve:** a camada de validação (`BAKUGAN_D3D12_DEBUG=1`, nova) acusou **error 553** — o D3D12
+  não deixa executar uma command list de novo enquanto a execução anterior dela não terminou na GPU. O
+  `WaitGpu` antes do quadro intermediário existe por isso também, não só pelas constantes. Revertido; sem o
+  erro depois (`test_runs\arena_r1_fase1b_debug_*`). Pelo mesmo motivo, 3 intermediários (120 fps) não podem
+  reexecutar as mesmas listas em sequência sem esperar a GPU entre um e outro.
+- **Mantido:** cópia das constantes na CPU no momento do draw (`s_frameVs`); a mistura não lê mais a memória de
+  upload (write-combined): **5,2–5,6 ms → 0,7–1,0 ms** por quadro na arena (`…_fase1b_*`). Os timestamps de GPU só
+  são resolvidos depois de escritos (sumiu o error 1319 do 1º quadro).
+- **Custo que sobra no thread da GPU** (arena, 150%, forçado): espera do quadro real 4–6 ms + mistura ~1 ms + espera
+  do intermediário no começo do próximo quadro 5–6 ms ≈ 11 ms, com 9–11 ms de folga → a proteção ainda pausa.
+- **Novo desenho da Fase 1:** gravar as listas do(s) intermediário(s) **junto** com as do quadro real (cada
+  comando vai para K+1 listas, um alocador por lista; o `SetGraphicsRootConstantBufferView(0, …)` de cada lista
+  aponta para a sua cópia das constantes, escrita no fim do quadro antes do envio). Listas diferentes → sem
+  error 553, sem `WaitGpu`, e 120 fps = K = 3. Queries de tempo e dumps de resolve só na lista real.
+
+#### Fase 1 feita (2026-12-23): intermediário gravado junto com o quadro real
+- **Como:** `s_list` virou um `Recorder` (`renderer.cpp`) que repete cada comando na lista real e nas listas do(s)
+  intermediário(s) (`s_replay[k]`: alocador, pool e listas próprios; `kMaxReplays = 3`). Única exceção:
+  `SetVsConstants` — cada lista do intermediário lê a sua cópia das constantes de VS (alocada no upload ring no
+  draw, já com os valores reais); no fim do quadro só os draws misturados são sobrescritos (α = (k+1)/(K+1)).
+  `FlushMidFrame` fecha e guarda as listas do intermediário e abre outras; o envio é
+  `[restauração][listas do intermediário][timestamps]` logo atrás do quadro real, sem esperar a GPU.
+  Queries e dumps vão para todas as listas (com dumps não há intermediário).
+- **Gravação só quando serve:** `ReplaysWanted()` no `BeginFrame` = 0 com 60 fps desligado ou com a proteção em
+  pausa (antes do fim da pausa); a proteção continua avaliando as janelas todo quadro. Falha ao criar lista ou
+  cópia → `s_replayBroken`, quadro normal.
+- **Validação:** `BAKUGAN_D3D12_DEBUG=1` sem nenhum erro (`test_runs\arena_r1_fase1c_debug_*`); dump aos 104 s com a
+  câmera descendo: cada intermediário entre os dois reais (`…_fase1c_*\dump_sheet.png`).
+- **Resultado:** espera do quadro real no thread da GPU **4–6 ms → 0,1 ms**. Com escala 100% (sem forçar,
+  `…_fase1c_guard100_*`): a proteção **não pausou** na arena; jogo 26–30 fps, tela ~55 fps, 46–59 de 60
+  quadros interpolados (antes a proteção desligava o 60 fps nessa cena). Com 150% + SMAA a GPU (1050 Ti) não dá
+  conta: quadro real 17–20 ms + intermediário ~11 ms por quadro do jogo — a proteção decide.
+- **Pendente:** mistura sobe a 2–4 ms em cenas com ~300 draws (percorre os 256 registros de cada draw) → Fase 2
+  (só os registros usados pelo shader, SIMD).
+
 ### Feito: anti-aliasing da cena 3D (FXAA / SMAA) (2026-12-15)
 - **Opção** `[graphics] aa`: 0 desligado (padrão), 1 FXAA, 2 SMAA. Menu de pausa (vale na hora) e launcher.
 - **Onde:** no `render::Resolve`, logo depois do resolve da cena 3D — o primeiro resolve de cor do quadro

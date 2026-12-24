@@ -76,7 +76,7 @@ namespace vestroia
         int aa = 0;               // 3D scene anti-aliasing: 0 off, 1 FXAA, 2 SMAA
         int anisotropy = 8;       // texture filtering: 1 (off), 2, 4, 8, 16
         int renderScale = 100;    // internal resolution in percent: 100, 150, 200, 300, 400
-        bool fps60 = false;       // 60 fps by interpolation (game logic stays at 30)
+        int fpsTarget = 30;       // 30 (the game's own), 60 or 120 by interpolation (game logic stays at 30)
         int preset = 4;           // 0 low, 1 medium, 2 high, 3 ultra, 4 custom
         bool fpsCounter = false;  // frame rate overlay (game / screen), F3 in game
         bool hdTextures = true;   // HD pictures from the "hd" folder next to the game, when it exists

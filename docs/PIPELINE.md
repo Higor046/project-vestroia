@@ -1199,6 +1199,31 @@ depende do tempo do quadro real.
   como antes; 60 fps desligado: normal. Log: `[gpu] 60 fps pacing: …` e `60 fps arrival after the emulated vblank …`.
 - Monitor do usuário: o DWM informa refresh de 16,668 ms (60 Hz).
 
+#### Fase 5 feita (2026-12-23): 120 fps
+- **Opção** `[graphics] fps_target` = 30 / 60 / 120 (menu de pausa e launcher: "Quadros por segundo"). `fps60` continua
+  sendo gravado (1 se > 30) e é lido quando `fps_target` não existe (configurações antigas abrem em 60).
+- **Intermediárias por quadro:** 60 → 1, 120 → 3 (t = ¼, ½, ¾; `kMaxReplays = 3`). Com VSync, no máximo o que a tela
+  mostra: refreshes por quadro do jogo − 1 (tela de 60 Hz: 1; 120/144 Hz: 3), vindo do DWM e consultado 1×/s.
+- **GPU:** cada intermediária tem sua lista "depois" (copia a imagem para a vaga da fila e devolve os recursos ao
+  estado do início do quadro para a próxima): `restore, replay0…, depois0, replay1…, depois1, replay2…, depois2`.
+  As listas "depois" dividem um alocador (criadas e fechadas uma por vez: lista nova nasce gravando — criar 3 de
+  uma vez falhava). Timestamps por lista (real 0/1, intermediária k 2+2k/3+2k) e resolve por N.
+- **Ritmo:** as imagens dividem igualmente o tempo emulado desde o quadro anterior (30 fps: 8,3 ms com 3
+  intermediárias); o atraso cobre a intermediária que mais precisa (pronta + distância até a real); a real é
+  agendada primeiro e as intermediárias de trás para frente, cada uma com um refresh só dela (senão sai). Sem VSync
+  as imagens vão no horário exato (sem refresh).
+- **Guarda de velocidade em degraus:** jogo < 27,5 fps com 3 intermediárias → **120 → 60** (10 s, dobrando até 300 s);
+  volta para 120 depois de 10 s a 30 fps com folga para o dobro do custo; com 1 intermediária, pausa como antes.
+- **Medido** (batalha r1, 100%, tela de 60 Hz, então 120 sem VSync): partes leves **117–119 imagens/s**, ~95% dos
+  intervalos em 4–10 ms; imagens capturadas P P P R em sequência, com passos regulares. Na batalha pesada, 3
+  intermediárias não cabem na GTX 1050 Ti (o jogo cai para 12–16 fps forçado); sem forçar, a guarda desceu para 60,
+  voltou para 120 e desceu de novo, como planejado. 120 com VSync numa tela de 60 Hz: 1,00 intermediária por quadro.
+  Camada de depuração a 120: 0 erros. 30 fps: normal.
+- **Ruído nas medidas:** três processos `pagentactivationruntimestarter.exe` (abertos desde 22/12) usam ~1 núcleo
+  cada; nas rodadas da noite de 23/12 a parte só de CPU (mistura, tradução) ficou 2–3× mais lenta e o jogo caiu para
+  17–21 fps na batalha **também com a versão da fase 4** (`…_fase4_ref_*`) — não é regressão. Comparar sempre A/B
+  na mesma hora.
+
 ### Feito: anti-aliasing da cena 3D (FXAA / SMAA) (2026-12-15)
 - **Opção** `[graphics] aa`: 0 desligado (padrão), 1 FXAA, 2 SMAA. Menu de pausa (vale na hora) e launcher.
 - **Onde:** no `render::Resolve`, logo depois do resolve da cena 3D — o primeiro resolve de cor do quadro

@@ -608,7 +608,7 @@ namespace rt::gpu::detail
             RendererSetAnisotropy(settings.anisotropy);
             RendererSetAntiAliasing(settings.aa);
             RendererSetRenderScale(settings.renderScale);
-            RendererSetFps60(settings.fps60);
+            RendererSetFpsTarget(settings.fpsTarget);
             hd::SetEnabled(settings.hdTextures);
             s_showFps = settings.fpsCounter;
             if (ok && !postfx::Init(s_device.Get()))
@@ -1265,6 +1265,8 @@ namespace rt::gpu::detail
             }
         }
     }
+
+    bool PresenterVsync() { return s_vsync; }
 
     // The display's last vblank and refresh period, from the desktop compositor (IDXGIOutput::WaitForVBlank
     // returns at once on some systems). Cheap: called once per game frame.

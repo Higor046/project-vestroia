@@ -53,8 +53,11 @@ namespace rt::gpu
         void RendererSetAntiAliasing(int mode);
         // Internal resolution in percent (100, 150, 200, 300, 400): EDRAM surfaces rendered that much larger.
         void RendererSetRenderScale(int percent);
-        // 60 fps by interpolation (renderer.cpp InterpolatedFrame / presenter pacing thread).
-        void RendererSetFps60(bool on);
+        // Frame rate by interpolation (renderer.cpp InterpolatedFrame / presenter pacing thread): 30 (the game's
+        // own, off), 60 (one in-between picture per game frame) or 120 (three; with VSync no more than the display
+        // shows).
+        void RendererSetFpsTarget(int fps);
+        bool PresenterVsync();
         void PresenterSetFpsCounter(bool on);
         ID3D12Resource* PresenterQueueTarget(uint32_t slot, uint32_t width, uint32_t height);
         void PresenterQueueFrames(uint32_t count, const int64_t* due, const char* kinds);

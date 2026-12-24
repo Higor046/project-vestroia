@@ -1848,8 +1848,18 @@ namespace
             g_settings.windowScale = scales[scale];
             changed = true;
         }
-        changed |= ImGui::Checkbox(T("60 fps (o jogo roda a 30; os quadros do meio são redesenhados)", "60 fps (the game runs at 30; in-between frames are redrawn)"),
-                                   &g_settings.fps60);
+        {
+            // Frame rate: the game runs at 30; 60 and 120 redraw in-between frames (120: with VSync, up to the display).
+            const char* fpsNames[] = { T("30 (original)", "30 (original)"), T("60 (quadros do meio redesenhados)", "60 (in-between frames redrawn)"),
+                                       T("120 (precisa de tela de 120 Hz)", "120 (needs a 120 Hz display)") };
+            int item = g_settings.fpsTarget >= 120 ? 2 : g_settings.fpsTarget >= 60 ? 1 : 0;
+            ImGui::SetNextItemWidth(320 * g_dpi);
+            if (ImGui::Combo(T("Quadros por segundo (o jogo roda a 30)", "Frames per second (the game runs at 30)"), &item, fpsNames, 3))
+            {
+                g_settings.fpsTarget = item == 2 ? 120 : item == 1 ? 60 : 30;
+                changed = true;
+            }
+        }
         changed |= ImGui::Checkbox(T("Mostrar contador de FPS no jogo (F3 liga/desliga)", "Show the FPS counter in game (F3 toggles)"), &g_settings.fpsCounter);
         changed |= ImGui::Checkbox(T("Cartas em HD (da pasta \"hd\", ao lado da pasta do jogo)", "HD cards (from the \"hd\" folder, next to the game folder)"),
                                    &g_settings.hdTextures);

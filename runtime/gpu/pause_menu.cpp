@@ -40,7 +40,7 @@ namespace rt::gpu::detail
     void RendererSetAnisotropy(int level);
     void RendererSetAntiAliasing(int mode);
     void RendererSetRenderScale(int percent);
-    void RendererSetFps60(bool on);
+    void RendererSetFpsTarget(int fps);
     void PresenterSetFpsCounter(bool on);
     void PresenterSetFullscreen(bool on);
     bool PresenterFullscreen();
@@ -473,12 +473,22 @@ namespace rt::gpu::menu
                     custom = true;
                 }
             }
-            if (ImGui::Checkbox(T("60 fps (quadros intermediários)", "60 fps (in-between frames)"), &s_settings.fps60))
             {
-                detail::RendererSetFps60(s_settings.fps60);
-                changed = true;
+                // Frame rate: the game runs at 30; 60 and 120 add in-between pictures (120 needs a 120 Hz display
+                // with VSync on).
+                const char* fpsNames[] = { T("30 (original)", "30 (original)"), T("60 (quadros intermediários)", "60 (in-between frames)"),
+                                           T("120 (quadros intermediários)", "120 (in-between frames)") };
+                int item = s_settings.fpsTarget >= 120 ? 2 : s_settings.fpsTarget >= 60 ? 1 : 0;
+                ImGui::SetNextItemWidth(comboW);
+                if (ImGui::Combo(T("Quadros por segundo", "Frames per second"), &item, fpsNames, 3))
+                {
+                    s_settings.fpsTarget = item == 2 ? 120 : item == 1 ? 60 : 30;
+                    detail::RendererSetFpsTarget(s_settings.fpsTarget);
+                    changed = true;
+                }
+                if (ImGui::IsItemHovered() && s_settings.fpsTarget >= 120)
+                    ImGui::SetTooltip("%s", T("Com VSync, só o que a tela mostra (tela de 60 Hz: 60 fps).", "With VSync, only what the display shows (60 Hz display: 60 fps)."));
             }
-            ImGui::SameLine(0, 30 * ImGui::GetStyle().FontScaleMain);
             if (ImGui::Checkbox(T("Contador de FPS (F3)", "FPS counter (F3)"), &s_settings.fpsCounter))
             {
                 detail::PresenterSetFpsCounter(s_settings.fpsCounter);

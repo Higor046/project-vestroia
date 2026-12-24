@@ -156,7 +156,11 @@ namespace vestroia
         s.aa = std::clamp(get(L"graphics", L"aa", s.aa), 0, 2);
         s.anisotropy = std::clamp(get(L"graphics", L"anisotropy", s.anisotropy), 1, 16);
         s.renderScale = std::clamp(get(L"graphics", L"render_scale", s.renderScale), 100, 400);
-        s.fps60 = get(L"graphics", L"fps60", s.fps60) != 0;
+        // fps_target (30/60/120); older settings only have fps60 (on/off).
+        int fps = get(L"graphics", L"fps_target", 0);
+        if (!fps)
+            fps = get(L"graphics", L"fps60", 0) ? 60 : 30;
+        s.fpsTarget = fps >= 120 ? 120 : fps >= 60 ? 60 : 30;
         s.preset = std::clamp(get(L"graphics", L"preset", s.preset), 0, 4);
         s.fpsCounter = get(L"graphics", L"fps_counter", s.fpsCounter) != 0;
         s.hdTextures = get(L"graphics", L"hd_textures", s.hdTextures) != 0;
@@ -237,7 +241,8 @@ namespace vestroia
         put(L"graphics", L"aa", std::to_wstring(s.aa));
         put(L"graphics", L"anisotropy", std::to_wstring(s.anisotropy));
         put(L"graphics", L"render_scale", std::to_wstring(s.renderScale));
-        put(L"graphics", L"fps60", s.fps60 ? L"1" : L"0");
+        put(L"graphics", L"fps_target", std::to_wstring(s.fpsTarget).c_str());
+        put(L"graphics", L"fps60", s.fpsTarget > 30 ? L"1" : L"0"); // for older versions
         put(L"graphics", L"preset", std::to_wstring(s.preset));
         put(L"graphics", L"fps_counter", s.fpsCounter ? L"1" : L"0");
         put(L"graphics", L"hd_textures", s.hdTextures ? L"1" : L"0");

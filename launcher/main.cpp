@@ -6,6 +6,7 @@
 //   ProjectVestroia.exe --page <home|achievements|cloud|install|options|keyboard|report>   opens on that page
 //   ProjectVestroia.exe --install-iso <iso>   starts the install right away (launcher reopened in the chosen folder)
 //   ProjectVestroia.exe --moved-from <dir>    after the install was copied to this folder (relocate.h)
+//   ProjectVestroia.exe --prepare / --play    RecompLauncher's setup step and Play, no window (recomp.h)
 // Saves in the player's Google Drive: launcher/cloud.cpp (and its --cloud-... command lines).
 // Updates: launcher/update.cpp checks GitHub at start and every 15 min (Options: check_updates).
 // Controllers (Xbox, DualShock 4, DualSense...) come through vestroia::pad (SDL3), read only while
@@ -18,6 +19,7 @@
 #include "mods.h"
 #include "pad_glyphs.h"
 #include "rebuild.h"
+#include "recomp.h"
 #include "relocate.h"
 #include "update.h"
 #include "vestroia.h"
@@ -1824,7 +1826,7 @@ namespace
             }
         }
         EndCard();
-        if (installed && !repo && state != 1)
+        if (installed && !repo && state != 1 && !recomp::Active()) // RecompLauncher moves its games itself
             MoveCard();
     }
 
@@ -2055,6 +2057,22 @@ namespace
         if (ImGui::Combo(T("Tema (launcher e menu do jogo)", "Theme (launcher and in-game menu)"), &g_settings.theme, themes, 3))
             changed = g_themeChanged = true;
         changed |= ImGui::Checkbox(T("Fechar o launcher ao abrir o jogo", "Close the launcher when the game starts"), &g_settings.closeOnPlay);
+        if (recomp::Active())
+        {
+            EndCard();
+            BeginCard("updates");
+            CardTitle(kIcoSync, T("Atualizações", "Updates"), kRedText);
+            ImGui::TextColored(kMuted, "%s%s", T("Versão: ", "Version: "), BuildLabel().c_str());
+            Paragraph(T("O RecompLauncher mantém o Project Vestroia atualizado: cada versão nova chega por ele, e o jogo é compilado de novo antes de abrir.",
+                        "RecompLauncher keeps Project Vestroia up to date: every new version comes through it, and the game is built again before it starts."),
+                      kMuted);
+            EndCard();
+            BeginCard("gamebuild");
+            CardTitle(kIcoBuild, T("Jogo compilado neste PC", "Game compiled on this PC"), kRedText);
+            GameBuildStatus();
+            EndCard();
+            return changed;
+        }
         if (ImGui::Checkbox(T("Procurar atualizações automaticamente (ao abrir e a cada 15 min)", "Check for updates automatically (at start and every 15 min)"),
                             &g_settings.checkUpdates))
         {
@@ -2731,6 +2749,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     }
     if (int code = 0; cloud::CommandLine(argc, argv, code)) // helper after the game, tests
         return code;
+    if (int code = 0; recomp::CommandLine(argc, argv, code)) // RecompLauncher: --prepare (setup step), --play
+        return code;
     // After a self-update: wait for the old launcher, delete its .old file; never auto-install the same
     // commit twice (if the downloaded exe were not that commit, this would loop).
     g_autoUpdateSkipped = update::Startup(argc, argv);
@@ -2740,7 +2760,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         bool direct = false;
         for (int i = 1; i < argc; ++i)
             direct |= std::wstring(argv[i]) == L"--install-iso" || std::wstring(argv[i]) == L"--moved-from";
-        if (!direct && update::RepoRoot().empty() && relocate::ForwardToMoved())
+        if (!direct && update::RepoRoot().empty() && !recomp::Active() && relocate::ForwardToMoved())
             return 0;
     }
     // Single instance: bring the existing launcher to the front (not for a test run with its own settings).
@@ -2882,7 +2902,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         TickMove();
         TickCloud();
         TickPlan();
-        if (g_settings.checkUpdates)
+        // Under RecompLauncher it installs every release itself (recomp.h): no check, no self-update, no automatic rebuild.
+        if (g_settings.checkUpdates && !recomp::Active())
         {
             update::Status u = update::Get();
             if (u.state == update::State::Idle || (u.state != update::State::Checking && GetTickCount64() - u.finishedAt > kUpdateEveryMs))

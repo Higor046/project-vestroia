@@ -1,6 +1,7 @@
 // Update check (see update.h).
 #include "update.h"
 #include "http.h"
+#include "recomp.h"
 #include "vestroia.h"
 
 #include <windows.h>
@@ -396,6 +397,8 @@ namespace vestroia::update
 
     void CheckAsync()
     {
+        if (recomp::Active()) // RecompLauncher installs every release itself: never a check or a self-update under it
+            return;
         if (g_running.exchange(true))
             return;
         // Never a password prompt or a credential window from a background check.

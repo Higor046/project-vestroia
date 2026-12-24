@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <thread>
 
@@ -27,11 +28,14 @@ namespace vestroia::rebuild
 
         // Bootstrap: Git (winget), clone or fetch <dir>\source, check out the launcher's commit (falls
         // back to origin/main), then that commit's setup.ps1. Written to %TEMP% at every start.
-        constexpr const char* kBootstrap = R"PS(param([string]$Dir, [string]$Repo, [string]$Commit, [string]$GameDir)
+        // -Hidden (RecompLauncher's setup step, RunHidden): no window to keep open, UTF-8 output. -NoTools: nothing is
+        // installed with winget (a missing tool is an error).
+        constexpr const char* kBootstrap = R"PS(param([string]$Dir, [string]$Repo, [string]$Commit, [string]$GameDir, [switch]$Hidden, [switch]$NoTools)
 $ErrorActionPreference = "Continue"
 $ProgressPreference = "SilentlyContinue"
+if ($Hidden) { try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {} }
 try { $Host.UI.RawUI.WindowTitle = "Project Vestroia - recompilando o jogo" } catch {}
-function Fail($t) { Write-Host ""; Write-Host "##FAIL $t" -ForegroundColor Red; Read-Host "Aperte Enter para fechar" | Out-Null; exit 1 }
+function Fail($t) { Write-Host ""; Write-Host "##FAIL $t" -ForegroundColor Red; if (-not $Hidden) { Read-Host "Aperte Enter para fechar" | Out-Null }; exit 1 }
 function RefreshPath { $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") }
 Write-Host "Project Vestroia - recompilar o jogo a partir dos SEUS arquivos (pasta game)" -ForegroundColor Yellow
 $src = Join-Path $Dir "source"
@@ -46,6 +50,7 @@ if (Test-Path (Join-Path $src "build\build.ninja")) {
 Write-Host "Pode minimizar esta janela, mas nao feche."
 RefreshPath
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    if ($NoTools) { Fail "o Git nao esta instalado." }
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Fail "winget nao encontrado: instale o 'Instalador de Aplicativo' pela Microsoft Store." }
     Write-Host ""; Write-Host "Instalando o Git..." -ForegroundColor Cyan
     winget install --id Git.Git -e --accept-package-agreements --accept-source-agreements --disable-interactivity
@@ -67,9 +72,11 @@ if ($Commit) {
 }
 git -C $src -c advice.detachedHead=false checkout --force $target
 if ($LASTEXITCODE -ne 0) { Fail "git checkout $target falhou." }
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $src "tools\scripts\setup.ps1") -GameDir $(if ($GameDir) { $GameDir } else { Join-Path $Dir "game" }) -Deploy $Dir -InstallPrereqs -ResetSubmodules -NoPause
+$setupArgs = @("-GameDir", $(if ($GameDir) { $GameDir } else { Join-Path $Dir "game" }), "-Deploy", $Dir, "-ResetSubmodules", "-NoPause")
+if (-not $NoTools) { $setupArgs += "-InstallPrereqs" }
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $src "tools\scripts\setup.ps1") @setupArgs
 $code = $LASTEXITCODE
-if ($code -ne 0) { Read-Host "Aperte Enter para fechar" | Out-Null }
+if ($code -ne 0 -and -not $Hidden) { Read-Host "Aperte Enter para fechar" | Out-Null }
 exit $code
 )PS";
 
@@ -125,7 +132,8 @@ exit $code
             // Not part of Bakugan.exe: the launcher, documentation, repository and test tooling. The build
             // scripts only matter when something is rebuilt anyway; gen_*.py run inside the game's build.
             if (StartsWith(path, "launcher/") || StartsWith(path, "docs/") || StartsWith(path, ".github/") || StartsWith(path, ".claude/") ||
-                path == "assets/logo.png" || path == "LICENSE" || path == ".gitignore" || path == ".gitattributes" || path == "build_xenia.cmd")
+                path == "assets/logo.png" || path == "LICENSE" || path == ".gitignore" || path == ".gitattributes" || path == "build_xenia.cmd" ||
+                path == "recomplauncher.json")
                 return Part::Other;
             if (StartsWith(path, "tools/scripts/") && !StartsWith(path, "tools/scripts/gen_") && path != "tools/scripts/vsenv.cmd")
                 return Part::Other;
@@ -282,20 +290,24 @@ exit $code
         return update::RepoRoot().empty() && fs::exists(ExeDir() / "source" / ".git", ec);
     }
 
-    bool Start(std::string& error)
+    namespace
     {
-        std::lock_guard lock(g_mutex);
-        if (g_state == State::Running)
-            return true;
-        std::wstring cmd;
-        fs::path repo = update::RepoRoot();
-        if (!repo.empty())
+        // The build's command line: setup.ps1 of the checkout, or the bootstrap (written to %TEMP%) for a package.
+        bool BuildCommand(bool hidden, bool installTools, std::wstring& cmd, std::string& error)
         {
-            cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + (repo / "tools" / "scripts" / "setup.ps1").wstring() +
-                  L"\" -InstallPrereqs";
-        }
-        else
-        {
+            // Started from PowerShell 7 (a terminal, a test), its module path would make Windows PowerShell load the
+            // 7.x modules, and Expand-Archive fails there. Without the variable it uses its own.
+            SetEnvironmentVariableW(L"PSModulePath", nullptr);
+            fs::path repo = update::RepoRoot();
+            if (!repo.empty())
+            {
+                cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + (repo / "tools" / "scripts" / "setup.ps1").wstring() + L"\"";
+                if (installTools)
+                    cmd += L" -InstallPrereqs";
+                if (hidden)
+                    cmd += L" -NoPause";
+                return true;
+            }
             wchar_t temp[MAX_PATH + 1];
             DWORD n = GetTempPathW(MAX_PATH + 1, temp);
             if (!n || n > MAX_PATH)
@@ -317,7 +329,108 @@ exit $code
             std::wstring dir = ExeDir().wstring();
             cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + script.wstring() + L"\" -Dir \"" + dir + L"\" -Repo \"" +
                   Widen(std::string(kRepoUrl) + ".git") + L"\" -Commit \"" + Widen(BuildCommit()) + L"\" -GameDir \"" + GameFiles().wstring() + L"\"";
+            if (hidden)
+                cmd += L" -Hidden";
+            if (!installTools)
+                cmd += L" -NoTools";
+            return true;
         }
+
+        // Pipe bytes -> text: UTF-8 when valid (the bootstrap switches the console to it), else the OEM code page.
+        std::string ToUtf8(const std::string& bytes)
+        {
+            if (bytes.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), int(bytes.size()), nullptr, 0) > 0)
+                return bytes;
+            int n = MultiByteToWideChar(CP_OEMCP, 0, bytes.data(), int(bytes.size()), nullptr, 0);
+            std::wstring w(size_t(n), L'\0');
+            MultiByteToWideChar(CP_OEMCP, 0, bytes.data(), int(bytes.size()), w.data(), n);
+            return Narrow(w);
+        }
+    }
+
+    int RunHidden(bool installTools, const std::function<void(const std::string&)>& line)
+    {
+        std::wstring cmd;
+        std::string error;
+        if (!BuildCommand(true, installTools, cmd, error))
+        {
+            line("##FAIL " + error);
+            return 1;
+        }
+        SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
+        HANDLE readEnd = nullptr, writeEnd = nullptr;
+        if (!CreatePipe(&readEnd, &writeEnd, &sa, 0))
+        {
+            line("##FAIL CreatePipe failed");
+            return 1;
+        }
+        SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
+        HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+        STARTUPINFOW si = { sizeof(si) };
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = nul;
+        si.hStdOutput = writeEnd;
+        si.hStdError = writeEnd;
+        PROCESS_INFORMATION pi = {};
+        BOOL started = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, ExeDir().c_str(), &si, &pi);
+        DWORD startError = GetLastError();
+        CloseHandle(writeEnd);
+        if (nul != INVALID_HANDLE_VALUE)
+            CloseHandle(nul);
+        if (!started)
+        {
+            CloseHandle(readEnd);
+            line("##FAIL CreateProcess failed (" + std::to_string(startError) + ")");
+            return 1;
+        }
+        CloseHandle(pi.hThread);
+        std::string pending;
+        char buffer[4096];
+        DWORD got = 0;
+        auto flush = [&](bool all) {
+            size_t start = 0;
+            for (size_t i = 0; i < pending.size(); ++i)
+                if (pending[i] == '\n' || pending[i] == '\r')
+                {
+                    if (i > start)
+                        line(ToUtf8(pending.substr(start, i - start)));
+                    start = i + 1;
+                }
+            pending.erase(0, start);
+            if (all && !pending.empty())
+            {
+                line(ToUtf8(pending));
+                pending.clear();
+            }
+        };
+        while (ReadFile(readEnd, buffer, sizeof(buffer), &got, nullptr) && got)
+        {
+            pending.append(buffer, got);
+            flush(false);
+        }
+        flush(true);
+        CloseHandle(readEnd);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD code = 1;
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hProcess);
+        return int(code);
+    }
+
+    Plan AnalyzeNow(bool allowFetch)
+    {
+        Analyze(allowFetch);
+        return GetPlan();
+    }
+
+    bool Start(std::string& error)
+    {
+        std::lock_guard lock(g_mutex);
+        if (g_state == State::Running)
+            return true;
+        std::wstring cmd;
+        if (!BuildCommand(false, true, cmd, error))
+            return false;
         STARTUPINFOW si = { sizeof(si) };
         PROCESS_INFORMATION pi = {};
         if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, ExeDir().c_str(), &si, &pi))

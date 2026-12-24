@@ -1,0 +1,62 @@
+# A numbered version (tag vX.Y.Z, pushed by hand): builds the launcher and publishes the release
+# ProjectVestroia-vX.Y.Z-Windows-x64.zip with ProjectVestroia.exe, recomplauncher.json and LICENSE, marked as GitHub's
+# latest release. RecompLauncher (launcher/recomp.h) installs that zip; its recomplauncher.json says how to set the game
+# up from the player's own copy and start it. Release notes: docs/releases/<tag>.md, or GitHub's generated ones.
+# Only the launcher is built here: the game (Bakugan.exe) needs the player's own copy and never goes online.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Submodules (launcher only)
+        run: git submodule update --init --depth 1 third_party/imgui third_party/miniz third_party/SDL
+
+      - name: Ninja
+        run: python -m pip install --disable-pip-version-check ninja
+
+      - name: Build
+        shell: cmd
+        env: # Google sign-in of the cloud saves (docs/GOOGLE_DRIVE.md); without them the launcher builds without it
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DVESTROIA_LAUNCHER_ONLY=ON || exit /b 1
+          ninja -C build ProjectVestroia || exit /b 1
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $dir = "dist\ProjectVestroia"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item build\ProjectVestroia.exe, recomplauncher.json, LICENSE $dir
+          Compress-Archive -Path "$dir\*" -DestinationPath "dist\ProjectVestroia-$tag-Windows-x64.zip" -Force
+          Get-ChildItem dist -File | ForEach-Object { "$($_.Name)  $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $zip = "dist\ProjectVestroia-$tag-Windows-x64.zip"
+          $notes = "docs\releases\$tag.md"
+          if (Test-Path $notes) {
+            gh release create $tag $zip --title "Project Vestroia $tag" --notes-file $notes --verify-tag --latest
+          } else {
+            gh release create $tag $zip --title "Project Vestroia $tag" --generate-notes --verify-tag --latest
+          }
+          if ($LASTEXITCODE -ne 0) { exit 1 }

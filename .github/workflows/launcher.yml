@@ -2,6 +2,8 @@
 # release "launcher-latest" with version.txt ("commit <sha>", "sha256 <hex>"). Launchers downloaded
 # from GitHub read version.txt and replace themselves with the new exe (launcher/update.cpp).
 # Only the launcher is built here: the game (Bakugan.exe) needs the user's own ISO and never goes online.
+# The rolling release is a pre-release, so GitHub's "latest release" stays the newest version tag (release.yml):
+# RecompLauncher installs that one, a zip with recomplauncher.json.
 name: launcher
 
 on:
@@ -53,12 +55,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "launcher-latest"
-          $notes = "Launcher do Project Vestroia, compilado automaticamente do commit $env:GITHUB_SHA.`n`nO launcher se atualiza sozinho a partir desta release. O jogo (Bakugan.exe) não vem aqui: ele é gerado a partir da sua própria cópia do jogo."
+          $notes = "Launcher do Project Vestroia, compilado automaticamente do commit $env:GITHUB_SHA.`n`nO launcher se atualiza sozinho a partir desta release. O jogo (Bakugan.exe) não vem aqui: ele é gerado a partir da sua própria cópia do jogo.`n`nNo RecompLauncher, o Project Vestroia vem das versões numeradas (vX.Y.Z)."
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "Launcher (automático)" --notes $notes --target $env:GITHUB_SHA --latest
+            gh release create $tag --title "Launcher (automático)" --notes $notes --target $env:GITHUB_SHA --prerelease --latest=false
           } else {
-            gh release edit $tag --notes $notes --latest
+            gh release edit $tag --notes $notes --prerelease --latest=false
           }
           if ($LASTEXITCODE -ne 0) { exit 1 }
           gh release upload $tag build\ProjectVestroia.exe build\version.txt --clobber

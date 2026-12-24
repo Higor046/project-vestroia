@@ -749,6 +749,48 @@ arquivo da língua, não há legenda, e a opção nem aparece.
   - `hd\` com uma carta: o mod foi lido antes do pacote `hd\`. Nenhuma carta aparece na rota `menu`, então a imagem
     em si não foi vista na tela.
 
+## RecompLauncher (2026-12-23)
+- O [RecompLauncher](https://recomplauncher.com) instala recomps a partir da release do próprio projeto no GitHub e lê o
+  `recomplauncher.json` que vem no zip. O guia deles é o
+  [DEVELOPERS.md](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md).
+- `recomplauncher.json` (raiz do repositório):
+  - a cópia do jogo é a ISO ou a pasta com o `default.xex`, conferida pelo título `41560857`;
+  - o `prepare` roda `ProjectVestroia.exe --prepare --game=<cópia>` com `keeps_copy`: o jogo fica em `game\`, e depois de
+    uma atualização o passo roda de novo sem a cópia;
+  - a opção obrigatória das ferramentas de compilação (licença do Visual Studio) passa `--install-tools`;
+  - o Play é `ProjectVestroia.exe --play`;
+  - também traz saves, pastas, botões, o código de saída 252 e os requisitos do README.
+- `launcher/recomp.{h,cpp}`:
+  - `--prepare` não abre janela e escreve `progress <0..1> <texto>` no stdout:
+    1. copia a pasta ou extrai a ISO para `game.partial` e confere o SHA-256 do `default.xex` (`wrong-input game ...` e
+       código 3 quando a cópia não serve); só então ela vira `game\` (`PromoteGameFolder`);
+    2. se o jogo já é desta versão, imprime `progress 1 Already built`; se a atualização não mexe no jogo, usa
+       `rebuild::AnalyzeNow` + `MarkCurrent`;
+    3. senão, apaga o `game_build.txt` (o arquivo de "pronto" do json) e chama `rebuild::RunHidden`: o mesmo bootstrap
+       do "Recompilar o jogo", com `-Hidden` e, sem `--install-tools`, `-NoTools`;
+    4. converte os `##STEP n/8` do `setup.ps1` e o `[a/b]` do Ninja em progresso; as outras linhas seguem para o log.
+  - `--play` abre o `Bakugan.exe`, espera e devolve o código de saída dele; sem o jogo compilado, devolve 252.
+- Com `RECOMPLAUNCHER=1` (`recomp::Active`): nada de procurar atualização, se atualizar sozinho ou recompilar sozinho, e
+  nada de mover a instalação. O login do Google vai para `RECOMPLAUNCHER_DATA`. A página Opções explica isso.
+- Releases:
+  - `.github/workflows/release.yml`: uma tag `vX.Y.Z` gera `ProjectVestroia-vX.Y.Z-Windows-x64.zip` (exe, json e LICENSE)
+    como a "latest" do GitHub, com as notas de `docs/releases/<tag>.md`;
+  - a `launcher-latest` (autoatualização de quem baixou só o exe) virou pré-lançamento, para não ser a release que o
+    RecompLauncher instala.
+- Testado numa pasta à parte (`D:\rl_test`, com `RECOMPLAUNCHER=1` e `RECOMPLAUNCHER_DATA`):
+  - os erros: `--play` sem o jogo (252), `--prepare` sem cópia, pasta sem `default.xex` e arquivo que não é ISO
+    (`wrong-input`, código 3);
+  - a cópia da pasta `game` (progresso dentro de cada arquivo) e a compilação inteira sem janela: 14 min, progresso de 0
+    a 1, com `Bakugan.exe`, DLLs, `shaders_pc\` e `game_build.txt` no lugar;
+  - de novo sem a cópia, e de novo com a cópia por cima: `progress 1 Already built`;
+  - `--play`: o jogo abriu, desenhou e, fechado pela janela, o `--play` terminou junto.
+
+  Não testado: a extração a partir de uma ISO de verdade (só o caso do arquivo inválido) e o RecompLauncher em si.
+- Lançado do PowerShell 7, o `PSModulePath` dele fazia o Windows PowerShell carregar o `Expand-Archive` 7.x, que falha
+  (FFmpeg). `BuildCommand` agora tira essa variável antes de iniciar a compilação.
+- Para aparecer no catálogo: uma conta de desenvolvedor em recomplauncher.com (entrando com o GitHub dono do repositório)
+  e o envio em https://recomplauncher.com/submit?platform=pc. Só o dono do repositório pode fazer isso.
+
 ## Roadmap pós-estabilidade (melhorias para PC)
 Só começar depois que o jogo estiver estável e jogável do início ao fim. Ordem sugerida:
 

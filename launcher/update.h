@@ -9,6 +9,7 @@
 //    swaps it for the running one (the old file becomes ProjectVestroia.exe.old, deleted next start)
 //    and the launcher restarts itself.
 // Nothing here ever asks for a password: git runs with prompts disabled and no window.
+// Started by RecompLauncher (recomp::Active): no check and no self-update, it installs every release itself.
 // Test: VESTROIA_UPDATE_TEST_COMMIT=<older commit> makes the launcher believe it was built from it.
 #pragma once
 #include <cstdint>

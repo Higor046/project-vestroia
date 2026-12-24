@@ -226,9 +226,9 @@ namespace vestroia
     bool InstallFromIso(const fs::path& iso, const fs::path& root, ExtractProgress* progress, std::string& error)
     {
         std::error_code ec;
-        fs::path partial = root / "game.partial", target = root / "game", old = root / "game.old";
+        fs::path partial = root / "game.partial";
         fs::remove_all(partial, ec);
-        fs::remove_all(old, ec);
+        fs::remove_all(root / "game.old", ec);
         if (!ExtractIso(iso, partial, progress, error))
         {
             fs::remove_all(partial, ec);
@@ -239,6 +239,14 @@ namespace vestroia
             std::lock_guard lock(progress->mutex);
             progress->current = "...";
         }
+        return PromoteGameFolder(root, error);
+    }
+
+    bool PromoteGameFolder(const fs::path& root, std::string& error)
+    {
+        std::error_code ec;
+        fs::path partial = root / "game.partial", target = root / "game", old = root / "game.old";
+        fs::remove_all(old, ec);
         // Something else may have emptied the folder meanwhile (a browser cleaning its temp folder).
         if (!fs::exists(partial / "default.xex", ec))
         {

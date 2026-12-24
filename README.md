@@ -3,6 +3,8 @@
 **Recompilação estática de _Bakugan: Battle Brawlers_ (Xbox 360) para PC (Windows).**
 *A static recompilation of Bakugan: Battle Brawlers (Xbox 360) to native Windows — English below.*
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 > ⚠️ Este repositório **não contém nenhum arquivo do jogo**, nem código ou shaders gerados a partir dele.
 > Para usar, você precisa da **sua própria cópia** do jogo (ISO da versão americana). Tudo o que deriva
 > do jogo é gerado localmente a partir da sua ISO.
@@ -21,6 +23,12 @@ Jogável e estável nos menus, Battle Arena e no início do modo história. Em t
 - Windows 10 1803+ / 11 (64 bits), GPU com DirectX 12
 - Visual Studio 2022+ (ou Build Tools) com MSVC x64, LLVM/Clang (`clang-cl`), CMake, Ninja, Python 3.12, Git
 - Sua ISO de *Bakugan: Battle Brawlers* (Xbox 360, USA)
+
+## Jogar pelo RecompLauncher
+No [RecompLauncher](https://recomplauncher.com), instale o Project Vestroia e escolha a sua cópia (a ISO ou a pasta com o
+`default.xex`). Ele compila o jogo no seu PC sem abrir janela (marque a opção das ferramentas de compilação; a primeira vez
+leva de 15 a 40 minutos) e o Play abre o jogo direto. Ele também traz cada versão nova (o `recomplauncher.json` deste
+repositório diz como; as versões ficam nas releases `vX.Y.Z`).
 
 ## Jogar (pelo launcher)
 1. Baixe o `ProjectVestroia.exe` da release
@@ -90,6 +98,8 @@ copy of the game; recompiled code and shaders are generated locally from your IS
   [launcher-latest](https://github.com/Higor046/project-vestroia/releases/tag/launcher-latest) release, put it in
   a permanent folder, **Install game** (pick the disk and your ISO), then **Build the game**: the launcher clones this source,
   installs the build tools once (winget) and compiles `Bakugan.exe` from your own game files.
+- Or play from [RecompLauncher](https://recomplauncher.com): pick your copy (the disc image or the folder with
+  `default.xex`), it builds the game with no window and Play starts it (`recomplauncher.json`, releases `vX.Y.Z`).
 - Cloud (optional, free): sign in with Google in the launcher to keep saves and achievements in **your own** Google Drive.
 - Build by hand: Windows 10 1803+, VS 2022+ MSVC x64, LLVM `clang-cl`, CMake, Ninja, Python 3.12, Git;
   `tools\scripts\setup.ps1 -GameDir <folder with default.xex> [-InstallPrereqs]` (see `docs/PIPELINE.md`).

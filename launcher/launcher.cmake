@@ -34,7 +34,7 @@ file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/google_client.h CONTENT
 set(LAUNCHER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/launcher)
 add_executable(ProjectVestroia WIN32
     ${LAUNCHER_DIR}/main.cpp ${LAUNCHER_DIR}/update.cpp ${LAUNCHER_DIR}/rebuild.cpp ${LAUNCHER_DIR}/relocate.cpp
-    ${LAUNCHER_DIR}/http.cpp ${LAUNCHER_DIR}/google_auth.cpp ${LAUNCHER_DIR}/cloud.cpp
+    ${LAUNCHER_DIR}/http.cpp ${LAUNCHER_DIR}/google_auth.cpp ${LAUNCHER_DIR}/cloud.cpp ${LAUNCHER_DIR}/recomp.cpp
     ${LAUNCHER_DIR}/launcher.rc)
 target_include_directories(ProjectVestroia PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(ProjectVestroia PRIVATE VestroiaCommon ImGui miniz d3d11 dxgi d3dcompiler comdlg32 shell32 ole32 winhttp dwmapi

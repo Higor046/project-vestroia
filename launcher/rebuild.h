@@ -12,6 +12,7 @@
 // Otherwise setup.ps1 redoes only the parts whose inputs changed (ppc\ and shaders_pc\ stamps; Ninja
 // recompiles only the changed files, and unchanged ppc\ files keep their date).
 #pragma once
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,10 @@ namespace vestroia::rebuild
     // Starts the build window; false + error if it could not start.
     bool Start(std::string& error);
     State Poll(int* exitCode = nullptr);
+    // The same build with no window (RecompLauncher's setup step, recomp.h): every output line goes to `line` (UTF-8),
+    // including setup.ps1's "##STEP n/total", "##FAIL" and "##DONE"; waits and returns the exit code. installTools =
+    // false: a missing build tool is an error instead of a winget install.
+    int RunHidden(bool installTools, const std::function<void(const std::string&)>& line);
 
     // "built:" line of game_build.txt (date and time of the last compilation here), "" if unknown.
     std::string GameBuilt();
@@ -49,6 +54,7 @@ namespace vestroia::rebuild
     // commits already in <launcher>\source are used (update checks turned off).
     void AnalyzeAsync(bool allowFetch);
     Plan GetPlan();
+    Plan AnalyzeNow(bool allowFetch); // same, on this thread
     // The update does not touch the game: game_build.txt gets the launcher's commit, no build.
     bool MarkCurrent(std::string& error);
 }

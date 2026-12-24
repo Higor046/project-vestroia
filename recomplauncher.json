@@ -1,0 +1,63 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Project Vestroia",
+  "repo": "Higor046/project-vestroia",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your copy of Bakugan: Battle Brawlers for Xbox 360 (USA): its disc image (.iso), or its extracted folder with default.xex.",
+      "help": "Only the USA release works. The game is built from it on your PC; nothing from the game is downloaded.",
+      "formats": [{ "type": "file", "extensions": ["iso"] }, { "type": "folder" }],
+      "check": { "ids": ["41560857"] }
+    }
+  ],
+  "start": {
+    "program": ["ProjectVestroia.exe"],
+    "args": ["--play"]
+  },
+  "prepare": {
+    "program": ["ProjectVestroia.exe"],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "Building the game from your copy",
+    "done": ["{install}/game/default.xex", "{install}/Bakugan.exe", "{install}/game_build.txt"],
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "build_tools",
+        "label": "Microsoft Visual Studio Build Tools and the other build tools",
+        "note": "Needed to build the game on your PC: installed with winget if this PC doesn't have them (VS Build Tools C++, LLVM, CMake, Ninja, Python, Git; about 8 GB). Windows may ask for permission.",
+        "os": ["windows"],
+        "required": true,
+        "args": ["--install-tools"],
+        "license": { "name": "Microsoft Visual Studio license terms", "url": "https://visualstudio.microsoft.com/license-terms/" }
+      }
+    ]
+  },
+  "saves": ["{install}/userdata/content", "{install}/userdata/achievements"],
+  "folders": {
+    "game": [{ "path": "{install}/game" }],
+    "saves": [{ "path": "{install}/userdata/content" }],
+    "logs": [{ "path": "{install}/logs" }],
+    "mods": [{ "path": "{install}/mods" }]
+  },
+  "actions": [
+    { "id": "mods", "label": "Open Mods Folder", "help": "One folder per mod; turn them on and order them in the Project Vestroia launcher (Mods page).", "open": "mods" },
+    { "id": "saves", "label": "Saves", "open": "saves" },
+    { "id": "logs", "label": "Logs", "help": "One log per run. The newest one goes with a bug report.", "open": "logs" }
+  ],
+  "exit_codes": {
+    "252": "The game has not been built yet. Press Set Up Again on the game's page."
+  },
+  "system": {
+    "windows": {
+      "version": "10.0.17134",
+      "graphics": { "d3d12": "12" }
+    },
+    "minimum": {
+      "os": "Windows 10 1803+ / 11 (64-bit)",
+      "gpu": "GPU with DirectX 12"
+    },
+    "notes": "The first setup installs the build tools (about 8 GB) and builds the game on your PC: 15 to 40 minutes. Later updates rebuild only what changed."
+  }
+}

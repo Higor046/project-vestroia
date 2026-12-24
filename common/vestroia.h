@@ -54,6 +54,8 @@ namespace vestroia
     bool ExtractIso(const fs::path& iso, const fs::path& out, ExtractProgress* progress, std::string& error);
     // Full install: extracts into <root>\game.partial, then renames to <root>\game.
     bool InstallFromIso(const fs::path& iso, const fs::path& root, ExtractProgress* progress, std::string& error);
+    // Last part of an install: <root>\game.partial (complete) becomes <root>\game; the old one goes only once it is in place.
+    bool PromoteGameFolder(const fs::path& root, std::string& error);
 
     // ---- settings.ini (next to the executables) ----
     struct Settings

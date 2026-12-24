@@ -63,6 +63,10 @@ namespace vestroia::google
                 GetEnvironmentVariableW(L"VESTROIA_CLOUD_TEST_DIR", dir, MAX_PATH);
                 return fs::path(dir) / "google.dat";
             }
+            // Started by RecompLauncher: everything stays in the game's own data folder, which it moves and backs up.
+            wchar_t data[MAX_PATH] = {};
+            if (DWORD n = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", data, MAX_PATH); n && n < MAX_PATH)
+                return fs::path(data) / "google.dat";
             PWSTR path = nullptr;
             fs::path result;
             if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &path)))

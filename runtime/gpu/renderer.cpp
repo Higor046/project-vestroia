@@ -3723,8 +3723,29 @@ float4 main(float4 p : SV_Position) : SV_Target
         };
         const bool s_ipTrace = getenv("BAKUGAN_FPS60_TRACE") != nullptr;
         RegTrace s_traceJump, s_traceReverse, s_traceRate;
-        ComPtr<ID3D12CommandAllocator> s_restoreAllocator;
-        ComPtr<ID3D12GraphicsCommandList> s_restoreList;
+        ComPtr<ID3D12CommandAllocator> s_restoreAllocator, s_afterAllocator;
+        ComPtr<ID3D12GraphicsCommandList> s_restoreList, s_afterList; // after: copies the in-between picture out
+        // Pacing (phase 4 of the interpolation plan). The game's frames start on the emulated vblank (kernel
+        // video.cpp: an exact 16.667 ms schedule) and reach Swap a few ms later, so each picture gets the emulated
+        // time it stands for - the real frame its vblank, the in-between one the vblank before - and is shown a fixed
+        // delay later: evenly spaced whatever the game's processing time. The delay covers the GPU work of the
+        // in-between picture (measured with timestamps) and is put mid-way between two display vblanks.
+        int64_t s_emuBase = 0;         // emulated vblank grid: time of the vblank number s_emuBaseCount
+        uint32_t s_emuBaseCount = 0;
+        int64_t s_paceLastDue = 0;     // its present time
+        uint32_t s_paceLastCount = 0;  // emulated vblank of the last paced game frame
+        int64_t s_paceFrameE = 0;      // emulated time of the last interpolated frame (for the GPU ready time)
+        double s_paceDelayMs = 0.0;    // emulated time -> on screen (0: not set yet)
+        double s_paceReady[64] = {};   // the in-between picture done on the GPU, after its frame's emulated vblank (ms)
+        uint32_t s_paceReadyCount = 0;
+        int64_t s_paceSlack = 0;       // since when the delay could be a refresh shorter (0: it could not)
+        struct PaceStats { uint64_t frames = 0, pictures = 0, late = 0, dropped = 0, rebased = 0, pushed = 0, readySamples = 0;
+                           double delayMs = 0, readyMs = 0, readyMaxMs = 0;
+                           // Diagnostics: arrival after the last emulated vblank (ms buckets 4,8,12,16.7,25,33,more),
+                           // emulated vblanks between frames (1,2,3,4+).
+                           uint64_t sinceVblank[7] = {}, vblanks[4] = {};
+                           double displayMs = 0; } s_paceStats;
+
         ComPtr<ID3D12Fence> s_fence;
         uint64_t s_fenceValue = 0;
         HANDLE s_fenceEvent = nullptr;
@@ -3823,6 +3844,21 @@ float4 main(float4 p : SV_Position) : SV_Target
                         s_ipStats.realGpuMs += double(t[1] - t[0]) * tick;
                         s_ipStats.replayGpuMs += double(t[3] - t[2]) * tick;
                         s_ipStats.gpuSamples++;
+                        // Pacing: when the in-between picture was done, after its frame's emulated vblank.
+                        UINT64 gpuNow = 0, cpuNow = 0;
+                        LARGE_INTEGER qf;
+                        QueryPerformanceFrequency(&qf);
+                        if (s_paceFrameE && SUCCEEDED(s_queue->GetClockCalibration(&gpuNow, &cpuNow)) && gpuNow >= t[3])
+                        {
+                            double ready = double(int64_t(cpuNow) - s_paceFrameE) * 1000.0 / double(qf.QuadPart) - double(gpuNow - t[3]) * tick;
+                            if (ready > 0 && ready < 100.0)
+                            {
+                                s_paceReady[s_paceReadyCount++ % 64] = ready;
+                                s_paceStats.readyMs += ready;
+                                s_paceStats.readyMaxMs = std::max(s_paceStats.readyMaxMs, ready);
+                                s_paceStats.readySamples++;
+                            }
+                        }
                     }
                     D3D12_RANGE none = { 0, 0 };
                     s_ipReadback->Unmap(0, &none);
@@ -3848,6 +3884,156 @@ float4 main(float4 p : SV_Position) : SV_Target
         }
 
         // Returns false when the frame has to be presented the normal way (no in-between frame).
+        // Pacing: present times for the pictures of the game frame that just reached Swap (arrival: now) - slot 0
+        // the in-between picture (if `between`), slot 1 the real one - queued on the presenter. 0 = not shown.
+        void PaceFrame(int64_t arrival, bool between, bool realOnly)
+        {
+            LARGE_INTEGER f;
+            QueryPerformanceFrequency(&f);
+            const double ticksPerMs = double(f.QuadPart) / 1000.0;
+            const double emuPeriod = 16.667 * ticksPerMs; // kernel video.cpp VblankLoop
+            int64_t eq;
+            uint32_t ec;
+            detail::CommandProcessorLastVblank(eq, ec);
+            if (!eq)
+                eq = arrival, ec = s_emuBaseCount;
+            // The emulated vblank's ideal time (its thread wakes up late by up to ~1 ms, never early).
+            double ideal = double(s_emuBase) + double(int32_t(ec - s_emuBaseCount)) * emuPeriod;
+            double late = double(eq) - ideal;
+            if (!s_emuBase || late < 0 || late > 4.0 * ticksPerMs)
+            {
+                if (s_emuBase && late > 0)
+                    s_paceStats.rebased++; // the vblanks stopped (pause menu): a new grid
+                s_emuBase = eq;
+                s_emuBaseCount = ec;
+                ideal = double(eq);
+            }
+            const int64_t E = int64_t(ideal);
+            {
+                double c = double(arrival - E) / ticksPerMs;
+                static const double edges[6] = { 4, 8, 12, 16.7, 25, 33 };
+                int b = 0;
+                while (b < 6 && c >= edges[b])
+                    b++;
+                s_paceStats.sinceVblank[b]++;
+            }
+            uint32_t d = s_paceLastCount ? ec - s_paceLastCount : 2;
+            if (s_paceLastCount)
+                s_paceStats.vblanks[std::clamp<int>(int(d), 1, 4) - 1]++;
+            s_paceLastCount = ec;
+            int64_t display = 0;
+            double displayPeriod = 0;
+            bool haveDisplay = detail::PresenterDisplayVblank(display, displayPeriod);
+            if (!haveDisplay)
+                displayPeriod = emuPeriod;
+            s_paceStats.displayMs = displayPeriod / ticksPerMs;
+            // The delay: the in-between picture (one emulated vblank before its frame's) must be done (90% of the
+            // last 64 frames), scaled (~2 ms) and presented before its display vblank, which may come up to a quarter
+            // refresh early. It moves seldom - each change costs a repeated or a dropped picture -: up at once when
+            // needed, down a refresh at a time after 3 s with a refresh to spare.
+            const double refreshMs = displayPeriod / ticksPerMs;
+            double readyMs = 15.0;
+            if (s_paceReadyCount >= 16)
+            {
+                uint32_t n = std::min<uint32_t>(s_paceReadyCount, 64);
+                double sorted[64];
+                std::copy(s_paceReady, s_paceReady + n, sorted);
+                std::nth_element(sorted, sorted + n * 9 / 10, sorted + n);
+                readyMs = sorted[n * 9 / 10];
+            }
+            const double needed = readyMs + 16.667 + 2.0 + 0.25 * refreshMs + 1.0;
+            if (s_paceDelayMs < needed)
+            {
+                s_paceDelayMs = needed + 2.0;
+                s_paceSlack = 0;
+            }
+            else if (s_paceDelayMs - refreshMs > needed + 1.0)
+            {
+                if (!s_paceSlack)
+                    s_paceSlack = arrival;
+                else if (arrival - s_paceSlack > 3 * f.QuadPart)
+                {
+                    s_paceDelayMs -= refreshMs;
+                    s_paceSlack = 0;
+                }
+            }
+            else
+                s_paceSlack = 0;
+            s_paceDelayMs = std::min(s_paceDelayMs, 100.0);
+            int64_t X[2] = { between ? E - int64_t(emuPeriod * std::clamp<uint32_t>(d / 2, 1, 2)) : 0, E };
+            int64_t due[2] = {};
+            for (int i = 0; i < 2; i++)
+            {
+                if (!X[i])
+                    continue;
+                double show = double(X[i]) + s_paceDelayMs * ticksPerMs;
+                double t;
+                if (haveDisplay)
+                {
+                    // The display vblank from a quarter refresh before `show` on, presented half a refresh before it.
+                    double vblank = double(display) + std::ceil((show - 0.25 * displayPeriod - double(display)) / displayPeriod) * displayPeriod;
+                    t = vblank - 0.5 * displayPeriod;
+                }
+                else
+                    t = show - 0.5 * displayPeriod;
+                if (s_paceLastDue && t < double(s_paceLastDue) + 0.5 * displayPeriod)
+                {
+                    // Same refresh as the picture before (the game caught up, or a shorter delay): the in-between
+                    // picture is left out; a real one goes a refresh later (the next in-between one makes room).
+                    if (i == 0)
+                    {
+                        s_paceStats.dropped++;
+                        continue;
+                    }
+                    t = double(s_paceLastDue) + displayPeriod;
+                    s_paceStats.pushed++;
+                }
+                due[i] = int64_t(t);
+                if (due[i] < arrival)
+                    s_paceStats.late++;
+                s_paceLastDue = due[i];
+                s_paceStats.pictures++;
+            }
+            s_paceStats.frames++;
+            s_paceStats.delayMs += s_paceDelayMs;
+            if (!realOnly)
+                s_paceFrameE = E;
+            const char kinds[2] = { 'P', 'R' };
+            if (realOnly)
+                detail::PresenterQueueFrames(1, &due[1], &kinds[1]);
+            else
+                detail::PresenterQueueFrames(2, due, kinds);
+        }
+
+        // A game frame without an in-between picture (scene change) while the pictures are paced: the real one
+        // goes through the presenter's queue as well, on the same grid. false: present it directly.
+        bool PacedRealFrame(ID3D12Resource* front, uint32_t w, uint32_t h)
+        {
+            if (!s_afterList || !s_paceLastCount)
+                return false;
+            ID3D12Resource* slot = detail::PresenterQueueTarget(0, w, h);
+            if (!slot)
+                return false;
+            s_afterAllocator->Reset();
+            s_afterList->Reset(s_afterAllocator.Get(), nullptr);
+            D3D12_TEXTURE_COPY_LOCATION dst = {};
+            dst.pResource = slot;
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            D3D12_TEXTURE_COPY_LOCATION src = {};
+            src.pResource = front;
+            src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            D3D12_RESOURCE_DESC rd = slot->GetDesc(), fd = front->GetDesc();
+            D3D12_BOX box = { 0, 0, 0, std::min<UINT>({ w, UINT(rd.Width), UINT(fd.Width) }), std::min<UINT>({ h, rd.Height, fd.Height }), 1 };
+            s_afterList->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+            s_afterList->Close();
+            ID3D12CommandList* lists[] = { s_afterList.Get() };
+            s_queue->ExecuteCommandLists(1, lists);
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+            PaceFrame(now.QuadPart, false, true);
+            return true;
+        }
+
         bool InterpolatedFrame(ID3D12Resource* front, uint32_t w, uint32_t h)
         {
             if (s_frameLists.empty() || !s_frameLists[0])
@@ -3861,14 +4047,18 @@ float4 main(float4 p : SV_Position) : SV_Target
             if (!s_restoreList)
             {
                 if (FAILED(s_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s_restoreAllocator))) ||
-                    FAILED(s_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s_restoreAllocator.Get(), nullptr, IID_PPV_ARGS(&s_restoreList))))
+                    FAILED(s_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s_restoreAllocator.Get(), nullptr, IID_PPV_ARGS(&s_restoreList))) ||
+                    FAILED(s_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s_afterAllocator))) ||
+                    FAILED(s_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s_afterAllocator.Get(), nullptr, IID_PPV_ARGS(&s_afterList))))
                 {
                     s_restoreList.Reset();
+                    s_afterList.Reset();
                     s_fps60 = false;
                     LOGE("[gpu] 60 fps: could not create the replay objects, turned off");
                     return false;
                 }
                 s_restoreList->Close();
+                s_afterList->Close();
                 // GPU timing of the real and in-between executions (optional).
                 D3D12_QUERY_HEAP_DESC qd = { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0 };
                 D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_READBACK };
@@ -3911,9 +4101,12 @@ float4 main(float4 p : SV_Position) : SV_Target
             s_ipStats.waitMs += since(t0);
             LARGE_INTEGER tc;
             QueryPerformanceCounter(&tc);
-            ID3D12Resource* realCopy = detail::PresenterRealFrameTarget(w, h); // flushes the pending real frame first
+            // Presenter queue slots: 0 = the in-between picture, 1 = the real one (pictures of two frames ago in
+            // those slots are shown first).
+            ID3D12Resource* betweenCopy = detail::PresenterQueueTarget(0, w, h);
+            ID3D12Resource* realCopy = detail::PresenterQueueTarget(1, w, h);
             s_ipStats.captureMs += since(tc);
-            if (!realCopy)
+            if (!realCopy || !betweenCopy)
                 return false;
             LARGE_INTEGER tb;
             QueryPerformanceCounter(&tb);
@@ -4251,22 +4444,38 @@ float4 main(float4 p : SV_Position) : SV_Target
             if (!barriers.empty())
                 s_restoreList->ResourceBarrier(UINT(barriers.size()), barriers.data());
             s_restoreList->Close();
+            // After the replay front holds the in-between picture (COPY_SOURCE again at the end of the frame).
+            s_afterAllocator->Reset();
+            s_afterList->Reset(s_afterAllocator.Get(), nullptr);
+            {
+                D3D12_TEXTURE_COPY_LOCATION dst = {};
+                dst.pResource = betweenCopy;
+                dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                D3D12_TEXTURE_COPY_LOCATION src = {};
+                src.pResource = front;
+                src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                D3D12_RESOURCE_DESC rd = betweenCopy->GetDesc(), fd = front->GetDesc();
+                D3D12_BOX box = { 0, 0, 0, std::min<UINT>({ w, UINT(rd.Width), UINT(fd.Width) }), std::min<UINT>({ h, rd.Height, fd.Height }), 1 };
+                s_afterList->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+            }
+            s_afterList->Close();
             std::vector<ID3D12CommandList*> lists;
-            lists.reserve(s_replay[0].lists.size() + 2);
+            lists.reserve(s_replay[0].lists.size() + 3);
             lists.push_back(s_restoreList.Get());
             lists.insert(lists.end(), s_replay[0].lists.begin(), s_replay[0].lists.end());
+            lists.push_back(s_afterList.Get());
             if (s_resolveReplay && s_ipQueryStarted)
                 lists.push_back(s_resolveReplay.Get());
             s_queue->ExecuteCommandLists(UINT(lists.size()), lists.data());
-            // The in-between frame, without waiting for the GPU: the command processor goes on with the
-            // next frame of the game meanwhile; BeginFrame waits (WaitReplayDone) before reusing anything.
-            detail::PresentTexture(front, w, h, false);
+            // The pictures, without waiting for the GPU: the command processor goes on with the next frame of the
+            // game meanwhile; BeginFrame waits (WaitReplayDone) before reusing anything. The presenter's pacing
+            // thread shows them on the grid: the in-between picture first, the real one half a frame later.
             s_replayInFlight = true;
             s_replayTimed = true;
             QueryPerformanceCounter(&t1);
+            PaceFrame(t1.QuadPart, true, false);
             s_ipStats.passMs += double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
             s_ipStats.interpolated++;
-            detail::PresenterQueueFrame(std::clamp(s_swapIntervalMs * 0.5, 8.0, 25.0)); // the real frame, half a frame later
             return true;
         }
     }
@@ -4447,7 +4656,9 @@ float4 main(float4 p : SV_Position) : SV_Target
             LARGE_INTEGER p0, p1, pf;
             QueryPerformanceCounter(&p0);
             bool interpolated = interpolate && InterpolatedFrame(front->resource.Get(), w, h);
-            if (!interpolated)
+            if (!interpolated && interpolate && dumps.empty() && PacedRealFrame(front->resource.Get(), w, h))
+                s_replayInFlight = true;
+            else if (!interpolated)
             {
                 // Without waiting for the GPU (the next BeginFrame waits before reusing anything), except
                 // when resolve dumps are read below.
@@ -4505,6 +4716,19 @@ float4 main(float4 p : SV_Position) : SV_Target
                     s_traceReverse.Log("reversed");
                     s_traceRate.Log("speed change");
                 }
+                if (s_paceStats.frames)
+                {
+                    const PaceStats& ps = s_paceStats;
+                    LOGI("[gpu] 60 fps pacing: %llu frames, %llu pictures (%llu in-between dropped), delay %.1f ms, in-between ready after %.1f ms (max %.1f), %llu late, %llu pushed a refresh, %llu new grids, display refresh %.3f ms",
+                         (unsigned long long)ps.frames, (unsigned long long)ps.pictures, (unsigned long long)ps.dropped, ps.delayMs / double(ps.frames),
+                         ps.readySamples ? ps.readyMs / double(ps.readySamples) : 0.0, ps.readyMaxMs, (unsigned long long)ps.late, (unsigned long long)ps.pushed,
+                         (unsigned long long)ps.rebased, ps.displayMs);
+                    LOGI("[gpu] 60 fps arrival after the emulated vblank (ms) <4 %llu, 4-8 %llu, 8-12 %llu, 12-16.7 %llu, 16.7-25 %llu, 25-33 %llu, more %llu; vblanks between frames 1: %llu, 2: %llu, 3: %llu, 4+: %llu",
+                         (unsigned long long)ps.sinceVblank[0], (unsigned long long)ps.sinceVblank[1], (unsigned long long)ps.sinceVblank[2], (unsigned long long)ps.sinceVblank[3],
+                         (unsigned long long)ps.sinceVblank[4], (unsigned long long)ps.sinceVblank[5], (unsigned long long)ps.sinceVblank[6],
+                         (unsigned long long)ps.vblanks[0], (unsigned long long)ps.vblanks[1], (unsigned long long)ps.vblanks[2], (unsigned long long)ps.vblanks[3]);
+                }
+                s_paceStats = {};
                 s_ipStats = {};
             }
         }

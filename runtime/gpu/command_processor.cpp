@@ -681,12 +681,29 @@ namespace rt::gpu
         SetEvent(s_writeEvent);
     }
 
+    namespace
+    {
+        std::atomic<int64_t> s_vblankQpc{ 0 };
+        std::atomic<uint32_t> s_vblankCount{ 0 };
+    }
+
     void MarkVblank()
     {
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        s_vblankQpc = now.QuadPart;
+        s_vblankCount++;
         s_counter++;
         s_regs[REG_D1MODE_V_COUNTER] += 720;
         Interrupt(0, 2);
     }
 
     uint64_t detail::CommandProcessorIdleTicks() { return s_idleTicks.load(); }
+
+    void detail::CommandProcessorLastVblank(int64_t& qpc, uint32_t& count)
+    {
+        // Count first: a vblank in between leaves a time newer than the count, never older.
+        count = s_vblankCount.load();
+        qpc = s_vblankQpc.load();
+    }
 }

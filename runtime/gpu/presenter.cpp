@@ -25,6 +25,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include <psapi.h>
+#include <dwmapi.h>
+#pragma comment(lib, "dwmapi.lib")
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
@@ -59,15 +61,26 @@ namespace rt::gpu::detail
         uint32_t s_frameW = 1280, s_frameH = 720;  // part of s_frame holding the current picture
         uint32_t s_frameCapW = 1280, s_frameCapH = 720; // size of s_frame (larger with internal resolution > 1x)
         std::atomic<int> s_scaler{ 1 }, s_sharpness{ 60 };
-        // 60 fps (renderer.cpp InterpolatedFrame): the real frame is kept in s_frameReal and presented by the
-        // pacing thread half a frame after the in-between one. s_presentMutex serializes the presenter's
-        // command list / swap chain between the GPU thread and the pacing thread.
+        // 60 fps (renderer.cpp InterpolatedFrame): the pictures of a game frame - the in-between one(s) and the real
+        // one - are copied into queue slots and presented by the pacing thread, each at its due time. Two sets of
+        // slots: the next game frame fills the other set while this one may still be waiting to be shown.
+        // s_presentMutex serializes the presenter's command list / swap chain between the GPU thread and the
+        // pacing thread.
         std::mutex s_presentMutex;
         std::condition_variable s_pacingCv;
-        ComPtr<ID3D12Resource> s_frameReal;           // COPY_DEST between uses
-        uint32_t s_realW = 0, s_realH = 0;
-        bool s_realPending = false;
-        LARGE_INTEGER s_realDue = {};
+        constexpr uint32_t kQueueSets = 2, kQueueSlots = 4; // per set: up to 3 in-between pictures + the real one
+        struct QueuedFrame
+        {
+            ComPtr<ID3D12Resource> texture; // COPY_DEST between uses
+            uint32_t w = 0, h = 0;
+            LARGE_INTEGER due = {};
+            bool pending = false;
+            char kind = 'R';    // present dump: R real, P in-between
+            uint64_t order = 0; // presentation order
+        };
+        QueuedFrame s_queued[kQueueSets][kQueueSlots];
+        uint32_t s_queueSet = 0; // the set the next game frame fills
+        uint64_t s_queueOrder = 0;
         uint64_t s_presents = 0;                     // for the presents-per-second log
         // Frame rate overlay (F3 / menu): game frames (VdSwap) and presented frames per second.
         std::atomic<bool> s_showFps{ false };
@@ -351,7 +364,7 @@ namespace rt::gpu::detail
         }
 
         // Internal resolution above 1x: the game's frame is larger than s_width x s_height. s_frame (and
-        // s_frameReal, recreated on demand) follow the frame size. Called with s_presentMutex held, no list open.
+        // the queue slots, recreated on demand) follow the frame size. Called with s_presentMutex held, no list open.
         void EnsureFrameSize(uint32_t width, uint32_t height)
         {
             uint32_t w = std::max(width, s_width), h = std::max(height, s_height);
@@ -371,7 +384,9 @@ namespace rt::gpu::detail
                 return;
             }
             s_frame = frame;
-            s_frameReal.Reset();
+            for (auto& set : s_queued)
+                for (QueuedFrame& q : set)
+                    q.texture.Reset(); // recreated at the new size (nothing pending: shown before)
             s_frameCapW = w;
             s_frameCapH = h;
             LOGI("[gpu] game frame now %ux%u", w, h);
@@ -428,8 +443,13 @@ namespace rt::gpu::detail
                 if (SUCCEEDED(s_device->QueryInterface(IID_PPV_ARGS(&iq))))
                     iq->RegisterMessageCallback(
                         [](D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id, LPCSTR text, void*) {
-                            static std::atomic<int> logged{ 0 };
-                            if (severity <= D3D12_MESSAGE_SEVERITY_WARNING && logged++ < 200)
+                            // Errors and warnings capped separately (a flood of warnings must not hide a later error);
+                            // the clear value warnings (820/821: slower clears, harmless) are left out.
+                            static std::atomic<int> errors{ 0 }, warnings{ 0 };
+                            if (id == D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE ||
+                                id == D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE)
+                                return;
+                            if (severity <= D3D12_MESSAGE_SEVERITY_ERROR ? errors++ < 200 : severity <= D3D12_MESSAGE_SEVERITY_WARNING && warnings++ < 100)
                                 LOGW("[d3d12] %s %d: %s", severity <= D3D12_MESSAGE_SEVERITY_ERROR ? "error" : "warning", int(id), text);
                         },
                         D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie);
@@ -1156,46 +1176,77 @@ namespace rt::gpu::detail
             s_dump.written++;
         }
 
-        // Presents the queued real frame (60 fps), if any. Called with s_presentMutex held.
-        void ShowPendingFrame()
+        // The next queued picture to show (lowest order), or nullptr. Called with s_presentMutex held.
+        QueuedFrame* NextQueued()
         {
-            if (!s_realPending)
-                return;
-            s_realPending = false;
+            QueuedFrame* next = nullptr;
+            for (auto& set : s_queued)
+                for (QueuedFrame& q : set)
+                    if (q.pending && (!next || q.order < next->order))
+                        next = &q;
+            return next;
+        }
+
+        // Presents a queued picture (60 fps). Called with s_presentMutex held.
+        void ShowQueued(QueuedFrame& q)
+        {
+            q.pending = false;
             ApplyResize();
             BeginList();
-            Barrier(s_frameReal.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            Barrier(q.texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
             D3D12_TEXTURE_COPY_LOCATION dst = {};
             dst.pResource = s_frame.Get();
             dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
             D3D12_TEXTURE_COPY_LOCATION src = {};
-            src.pResource = s_frameReal.Get();
+            src.pResource = q.texture.Get();
             src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            D3D12_BOX box = { 0, 0, 0, s_realW, s_realH, 1 };
+            D3D12_BOX box = { 0, 0, 0, q.w, q.h, 1 };
             s_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
-            Barrier(s_frameReal.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-            s_frameW = s_realW;
-            s_frameH = s_realH;
+            Barrier(q.texture.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            s_frameW = q.w;
+            s_frameH = q.h;
             DumpRecord();
             Compose(false);
-            SubmitAndPresent();
-            DumpWrite('R');
+            SubmitAndPresent(false); // without waiting: the next BeginList waits (the pacing thread before locking)
+            DumpWrite(q.kind);
         }
 
-        // Presents the real frame at its due time (high resolution timer: ~0.5 ms precision).
+        // Presents every queued picture up to `order` (all by default) right away, in order. Called with
+        // s_presentMutex held.
+        void ShowPendingFrame(uint64_t order = UINT64_MAX)
+        {
+            while (QueuedFrame* q = NextQueued())
+            {
+                if (q->order > order)
+                    break;
+                ShowQueued(*q);
+            }
+        }
+
+        // Presents the queued pictures at their due times (high resolution timer: ~0.5 ms precision).
         void PacingThread()
         {
             HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
             if (!timer)
                 timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+            HANDLE gpuDone = CreateEventW(nullptr, FALSE, FALSE, nullptr);
             for (;;)
             {
                 LARGE_INTEGER due;
+                uint64_t order, fenceValue;
                 {
                     std::unique_lock lock(s_presentMutex);
-                    s_pacingCv.wait(lock, [] { return s_realPending; });
-                    due = s_realDue;
+                    s_pacingCv.wait(lock, [] { return NextQueued() != nullptr; });
+                    QueuedFrame* q = NextQueued();
+                    due = q->due;
+                    order = q->order;
+                    fenceValue = s_fenceValue;
                 }
+                // The previous present must be done with the presenter's list before it is used again: wait for it
+                // here, without the lock, or the game's GPU thread (queueing its next pictures) would wait as well.
+                if (gpuDone && s_fence && s_fence->GetCompletedValue() < fenceValue &&
+                    SUCCEEDED(s_fence->SetEventOnCompletion(fenceValue, gpuDone)))
+                    WaitForSingleObject(gpuDone, 200);
                 LARGE_INTEGER now, freq;
                 QueryPerformanceCounter(&now);
                 QueryPerformanceFrequency(&freq);
@@ -1208,47 +1259,85 @@ namespace rt::gpu::detail
                         WaitForSingleObject(timer, 100);
                 }
                 std::lock_guard lock(s_presentMutex);
-                ShowPendingFrame(); // no-op if the next game frame already presented it
+                QueuedFrame* q = NextQueued();
+                if (q && q->order == order) // else it was shown already (a newer frame flushed it)
+                    ShowQueued(*q);
             }
         }
     }
 
-    // 60 fps: texture the renderer copies the real frame into (COPY_DEST; presented later by
-    // PresenterQueueFrame). Shows a still pending real frame first, so it is free to overwrite.
-    ID3D12Resource* PresenterRealFrameTarget(uint32_t width, uint32_t height)
+    // The display's last vblank and refresh period, from the desktop compositor (IDXGIOutput::WaitForVBlank
+    // returns at once on some systems). Cheap: called once per game frame.
+    bool PresenterDisplayVblank(int64_t& qpc, double& periodTicks)
     {
-        if (!s_swapChain)
+        DWM_TIMING_INFO ti = {};
+        ti.cbSize = sizeof(ti);
+        if (FAILED(DwmGetCompositionTimingInfo(nullptr, &ti)) || !ti.qpcVBlank || !ti.qpcRefreshPeriod)
+            return false;
+        LARGE_INTEGER freq;
+        QueryPerformanceFrequency(&freq);
+        double period = double(ti.qpcRefreshPeriod);
+        if (period < double(freq.QuadPart) / 500.0 || period > double(freq.QuadPart) / 20.0) // 20..500 Hz
+            return false;
+        qpc = int64_t(ti.qpcVBlank);
+        periodTicks = period;
+        return true;
+    }
+
+    // 60 fps: the texture slot `slot` of the next game frame's pictures (COPY_DEST), for the renderer to copy a
+    // picture into. Pictures of that set still waiting (two game frames old) are shown first.
+    ID3D12Resource* PresenterQueueTarget(uint32_t slot, uint32_t width, uint32_t height)
+    {
+        if (!s_swapChain || slot >= kQueueSlots)
             return nullptr;
         std::lock_guard lock(s_presentMutex);
-        ShowPendingFrame();
+        uint64_t last = 0;
+        for (QueuedFrame& q : s_queued[s_queueSet])
+            if (q.pending)
+                last = std::max(last, q.order);
+        if (last)
+            ShowPendingFrame(last);
         EnsureFrameSize(width, height);
-        if (!s_frameReal)
+        QueuedFrame& q = s_queued[s_queueSet][slot];
+        if (!q.texture)
         {
             D3D12_RESOURCE_DESC rd = s_frame->GetDesc();
             D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
-            if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&s_frameReal))))
+            if (FAILED(s_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&q.texture))))
                 return nullptr;
         }
-        s_realW = std::min(width, s_frameCapW);
-        s_realH = std::min(height, s_frameCapH);
-        return s_frameReal.Get();
+        q.w = std::min(width, s_frameCapW);
+        q.h = std::min(height, s_frameCapH);
+        return q.texture.Get();
     }
 
-    void PresenterQueueFrame(double delayMs)
+    // 60 fps: the first `count` slots of the set hold the game frame's pictures (copies queued on the GPU); each is
+    // presented at its due time (QueryPerformanceCounter ticks; 0 = not shown), in slot order.
+    void PresenterQueueFrames(uint32_t count, const int64_t* due, const char* kinds)
     {
-        if (!s_swapChain || !s_frameReal)
+        if (!s_swapChain)
             return;
         static std::once_flag started;
         std::call_once(started, [] { std::thread(PacingThread).detach(); });
-        LARGE_INTEGER now, freq;
-        QueryPerformanceCounter(&now);
-        QueryPerformanceFrequency(&freq);
+        std::lock_guard lock(s_presentMutex);
+        s_gameFrames++;
+        for (uint32_t i = 0; i < count && i < kQueueSlots; i++)
         {
-            std::lock_guard lock(s_presentMutex);
-            s_realDue.QuadPart = now.QuadPart + int64_t(delayMs * double(freq.QuadPart) / 1000.0);
-            s_realPending = true;
+            if (!due[i])
+                continue; // not shown (dropped in-between picture)
+            QueuedFrame& q = s_queued[s_queueSet][i];
+            q.due.QuadPart = due[i];
+            q.kind = kinds[i];
+            q.order = ++s_queueOrder;
+            q.pending = true;
         }
+        s_queueSet = (s_queueSet + 1) % kQueueSets;
         s_pacingCv.notify_one();
+        if (menu::ShouldOpen() && EnsureImGui())
+        {
+            ShowPendingFrame(); // the menu draws over the last picture
+            RunMenu();
+        }
     }
 
     void PresentTexture(ID3D12Resource* texture, uint32_t width, uint32_t height, bool wait)

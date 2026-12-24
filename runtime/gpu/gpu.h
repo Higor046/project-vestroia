@@ -27,6 +27,8 @@ namespace rt::gpu
         // Time (QPC ticks) the command processor thread spent idle, waiting for the game: the room left
         // for the 60 fps in-between frames.
         uint64_t CommandProcessorIdleTicks();
+        // The last emulated vblank: QueryPerformanceCounter time and count (60 fps pacing).
+        void CommandProcessorLastVblank(int64_t& qpc, uint32_t& count);
     }
 }
 
@@ -54,8 +56,10 @@ namespace rt::gpu
         // 60 fps by interpolation (renderer.cpp InterpolatedFrame / presenter pacing thread).
         void RendererSetFps60(bool on);
         void PresenterSetFpsCounter(bool on);
-        ID3D12Resource* PresenterRealFrameTarget(uint32_t width, uint32_t height);
-        void PresenterQueueFrame(double delayMs);
+        ID3D12Resource* PresenterQueueTarget(uint32_t slot, uint32_t width, uint32_t height);
+        void PresenterQueueFrames(uint32_t count, const int64_t* due, const char* kinds);
+        // The display's last vblank (QueryPerformanceCounter time) and refresh period in ticks; false while unknown.
+        bool PresenterDisplayVblank(int64_t& qpc, double& periodTicks);
         // Shows a GPU texture (R8G8B8A8, COPY_SOURCE state on entry/exit) instead of untiling memory.
         // wait = false: returns without waiting for the GPU (the next present waits).
         void PresentTexture(ID3D12Resource* texture, uint32_t width, uint32_t height, bool wait = true);

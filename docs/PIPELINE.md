@@ -1171,6 +1171,34 @@ depende do tempo do quadro real.
   reserva sem endereço (draws sem par 1–5%, e só ~5% deles achariam par assim); efeitos que leem o quadro anterior
   (nenhum defeito nos dumps de menu, arena e batalha).
 
+#### Fase 4 feita (2026-12-23): ritmo das imagens (pacing)
+- **Medido:** os quadros do jogo chegam ao `Swap` quase sempre **< 4 ms** (com GPU pesada, 4–8 ms) depois do vblank
+  emulado (`kernel/video.cpp`, agenda exata de 16,667 ms); entre um quadro e outro passam 2 vblanks, às vezes 1
+  ou 3 (o jogo recupera um atraso). O tempo de chegada em si varia mais (mistura, CPU) — por isso a 1ª tentativa
+  (grade que segue a chegada, PLL) quase não melhorou (`…_fase4a/4b_*`).
+- **Como ficou:** cada imagem recebe o **tempo emulado** que ela representa — a real, o vblank do seu quadro; a
+  intermediária, o vblank anterior — e é mostrada um **atraso fixo** depois. Os tempos dos vblanks emulados vêm da
+  grade ideal (o thread acorda até ~1 ms atrasado, nunca adiantado; grade nova se os vblanks pararam, ex. menu de
+  pausa). O atraso cobre a intermediária pronta na GPU (90º percentil dos últimos 64 quadros, medido com os
+  timestamps + `GetClockCalibration`), ~2 ms do scaler e ¼ de refresh; sobe na hora, desce um refresh por vez
+  depois de 3 s sobrando (cada mudança custa uma imagem repetida ou descartada). Cada imagem é apresentada **no
+  meio do refresh** anterior ao vblank da tela em que deve aparecer (vblank e período do DWM,
+  `DwmGetCompositionTimingInfo`; `IDXGIOutput::WaitForVBlank` voltava na hora aqui). Duas imagens no mesmo
+  refresh: a intermediária sai; uma real vai um refresh depois.
+- **Presenter:** fila com hora marcada (2 conjuntos × 4 vagas; `PresenterQueueTarget` / `PresenterQueueFrames`),
+  servida pelo thread de pacing; ele espera a GPU **fora** da trava (senão o thread da GPU do jogo esperava junto e
+  o jogo caía para ~15–25 fps). Corte de cena (quadro sem intermediária) também passa pela fila
+  (`PacedRealFrame`). A mesma fila serve a fase 5 (3 intermediárias).
+- **Resultado** (batalha r1, 100%, forçado, com o launcher aberto usando ~9% da GPU nos dois): intervalos entre
+  apresentações no refresh certo (14–19 ms) **97–98%** (antes 78–81%); nos menus 98–99% (antes ~85%); o resto é
+  quase só buraco exato de 1 refresh (30–36 ms) quando o próprio jogo leva 3 vblanks. Na tela (DXGI): ~598/602
+  refreshes com imagem nova. Jogo a 28–31 fps (antes 23–27 na mesma condição). Custo: **atraso de ~41 ms** do vblank
+  emulado até a tela (~10 ms a mais que antes) — a margem do 90º percentil e do ¼ de refresh.
+- Camada de depuração: 0 erros (o callback agora conta erros e avisos separados e ignora os avisos 820/821 de
+  valor de clear, que enchiam o limite e podiam esconder erros). 150% sem forçar: o guarda de velocidade pausa
+  como antes; 60 fps desligado: normal. Log: `[gpu] 60 fps pacing: …` e `60 fps arrival after the emulated vblank …`.
+- Monitor do usuário: o DWM informa refresh de 16,668 ms (60 Hz).
+
 ### Feito: anti-aliasing da cena 3D (FXAA / SMAA) (2026-12-15)
 - **Opção** `[graphics] aa`: 0 desligado (padrão), 1 FXAA, 2 SMAA. Menu de pausa (vale na hora) e launcher.
 - **Onde:** no `render::Resolve`, logo depois do resolve da cena 3D — o primeiro resolve de cor do quadro
